@@ -301,10 +301,29 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 			CacheKey: proxyCfg.CacheKey(),
 		})
 	}
+	agentID, managedNode := strings.TrimSpace(n.AgentID), n.managedNodeDir()
+	saveBestEffort := func() {
+		if n.State != nil && appHome != "" {
+			_ = state.Save(appHome, n.State)
+		}
+	}
+	binDir := installDir
+	if runtime.GOOS != "windows" {
+		binDir = filepath.Join(installDir, "bin")
+	}
+
 	var summaries []string
 	var rawErrs []error
 	installed := false
 	for i, registry := range registries {
+		if i > 0 {
+			if err := os.MkdirAll(installDir, 0o755); err != nil {
+				return fmt.Errorf(i18n.T("创建 %s 安装目录失败：%w", "failed to create %s install directory: %w"), label, err)
+			}
+			if err := os.MkdirAll(npmCacheDir, 0o755); err != nil {
+				return fmt.Errorf(i18n.T("创建 npm 隔离缓存目录失败：%w", "failed to create isolated npm cache directory: %w"), err)
+			}
+		}
 		installCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		args := append(append([]string{}, prefixArgs...),
 			"install", "-g", pkgSpec, "--registry="+registry, "--prefix", installDir, "--include=optional", "--no-audit", "--no-fund")
@@ -316,20 +335,82 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 			out, runErr = runNpmInstallCommand(installCtx, installDir, cmdBin, args, extraEnv)
 		}
 		cancel()
-		if runErr == nil {
+		if runErr != nil {
+			tail := trimTail(redact.ScrubLogText(out), 300)
+			if tail != "" {
+				summaries = append(summaries, fmt.Sprintf("[%d] %s: %v (%s)", i+1, registry, runErr, tail))
+				rawErrs = append(rawErrs, fmt.Errorf("%s: %w: %s", registry, runErr, tail))
+			} else {
+				summaries = append(summaries, fmt.Sprintf("[%d] %s: %v", i+1, registry, runErr))
+				rawErrs = append(rawErrs, fmt.Errorf("%s: %w", registry, runErr))
+			}
+			if ctx.Err() != nil {
+				break
+			}
+			continue
+		}
+
+		if n.State != nil && agentID != "" {
+			tg := n.State.EnsureTarget(agentID)
+			tg.InstallKind, tg.ManagedInstall, tg.InstallDir = state.InstallKindNpm, true, installDir
+		}
+		if runtime.GOOS == "windows" {
+			if err := n.fixWindowsShims(appHome, installDir, binName, managedNode); err != nil {
+				saveBestEffort()
+				return &ui.UserError{
+					Title: i18n.Tf("加固 %s 启动脚本失败", "Failed to harden %s launcher script", label),
+					Cause: err.Error(),
+					Fix:   []string{i18n.T("请检查安全软件是否锁定了目录：", "Check whether security software locked directory: ") + installDir},
+					Err:   err,
+				}
+			}
+		}
+
+		installedBin := n.resolveInstalledBinary(binDir)
+		verCtx, verCancel := context.WithTimeout(ctx, 15*time.Second)
+		var verOut string
+		var verErr error
+		if n.Runner != nil {
+			verOut, verErr = n.Runner(verCtx, installedBin, []string{"--version"}, nil)
+		} else {
+			var probeEnv []string
+			if managedNodeBin := NodeBinDir(managedNode, runtime.GOOS); managedNodeBin != "" {
+				if cur := os.Getenv("PATH"); cur != "" {
+					probeEnv = []string{"PATH=" + managedNodeBin + string(os.PathListSeparator) + cur}
+				} else {
+					probeEnv = []string{"PATH=" + managedNodeBin}
+				}
+			}
+			verOut, verErr = cmdutil.RunVersionProbe(verCtx, installedBin, []string{"--version"}, probeEnv)
+		}
+		verCancel()
+		if verErr == nil {
 			installed = true
 			break
 		}
-		tail := trimTail(redact.ScrubLogText(out), 300)
-		if tail != "" {
-			summaries = append(summaries, fmt.Sprintf("[%d] %s: %v (%s)", i+1, registry, runErr, tail))
-			rawErrs = append(rawErrs, fmt.Errorf("%s: %w: %s", registry, runErr, tail))
-		} else {
-			summaries = append(summaries, fmt.Sprintf("[%d] %s: %v", i+1, registry, runErr))
-			rawErrs = append(rawErrs, fmt.Errorf("%s: %w", registry, runErr))
+		// If a mirror succeeded npm install (exit 0) but produced a broken install
+		// (e.g. missing platform optional binary), wipe and fail over to the next mirror.
+		if i+1 < len(registries) && ctx.Err() == nil {
+			tail := trimTail(redact.ScrubLogText(verOut), 300)
+			if tail != "" {
+				summaries = append(summaries, fmt.Sprintf("[%d] %s (verify): %v (%s)", i+1, registry, verErr, tail))
+				rawErrs = append(rawErrs, fmt.Errorf("%s (verify): %w: %s", registry, verErr, tail))
+			} else {
+				summaries = append(summaries, fmt.Sprintf("[%d] %s (verify): %v", i+1, registry, verErr))
+				rawErrs = append(rawErrs, fmt.Errorf("%s (verify): %w", registry, verErr))
+			}
+			if appHome != "" {
+				_ = fsutil.RemoveStrictDescendant(appHome, installDir)
+				_ = fsutil.RemoveStrictDescendant(appHome, npmCacheDir)
+			}
+			continue
 		}
-		if ctx.Err() != nil {
-			break
+		saveBestEffort()
+		return &ui.UserError{
+			Title: i18n.Tf("%s 安装后验证失败", "%s post-install verification failed", label),
+			Cause: i18n.Tf("执行 %s --version 失败：%v（%s）", "Failed to run %s --version: %v (%s)", installedBin, verErr, strings.TrimSpace(verOut)),
+			Fix:   []string{i18n.Tf("请尝试重新打开一个终端窗口后输入 %s --version 检查。", "Try opening a new terminal window and running %s --version to verify.", binName)},
+			Err:   verErr,
 		}
 	}
 	if !installed {
@@ -342,58 +423,6 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 				i18n.T("若输出提示权限/杀毒拦截，可临时放行用户目录：", "If output indicates permission or antivirus blocking, temporarily allow the user directory: ") + installDir,
 			},
 			Err: fmt.Errorf("%s (%w)", strings.Join(summaries, "; "), errors.Join(rawErrs...)),
-		}
-	}
-
-	agentID, managedNode := strings.TrimSpace(n.AgentID), n.managedNodeDir()
-	if n.State != nil && agentID != "" {
-		tg := n.State.EnsureTarget(agentID)
-		tg.InstallKind, tg.ManagedInstall, tg.InstallDir = state.InstallKindNpm, true, installDir
-	}
-	saveBestEffort := func() {
-		if n.State != nil && appHome != "" {
-			_ = state.Save(appHome, n.State)
-		}
-	}
-
-	binDir := installDir
-	if runtime.GOOS != "windows" {
-		binDir = filepath.Join(installDir, "bin")
-	} else if err := n.fixWindowsShims(appHome, installDir, binName, managedNode); err != nil {
-		saveBestEffort()
-		return &ui.UserError{
-			Title: i18n.Tf("加固 %s 启动脚本失败", "Failed to harden %s launcher script", label),
-			Cause: err.Error(),
-			Fix:   []string{i18n.T("请检查安全软件是否锁定了目录：", "Check whether security software locked directory: ") + installDir},
-			Err:   err,
-		}
-	}
-
-	installedBin := n.resolveInstalledBinary(binDir)
-	verCtx, verCancel := context.WithTimeout(ctx, 15*time.Second)
-	defer verCancel()
-	var verOut string
-	var verErr error
-	if n.Runner != nil {
-		verOut, verErr = n.Runner(verCtx, installedBin, []string{"--version"}, nil)
-	} else {
-		var probeEnv []string
-		if managedNodeBin := NodeBinDir(managedNode, runtime.GOOS); managedNodeBin != "" {
-			if cur := os.Getenv("PATH"); cur != "" {
-				probeEnv = []string{"PATH=" + managedNodeBin + string(os.PathListSeparator) + cur}
-			} else {
-				probeEnv = []string{"PATH=" + managedNodeBin}
-			}
-		}
-		verOut, verErr = cmdutil.RunVersionProbe(verCtx, installedBin, []string{"--version"}, probeEnv)
-	}
-	if verErr != nil {
-		saveBestEffort()
-		return &ui.UserError{
-			Title: i18n.Tf("%s 安装后验证失败", "%s post-install verification failed", label),
-			Cause: i18n.Tf("执行 %s --version 失败：%v（%s）", "Failed to run %s --version: %v (%s)", installedBin, verErr, strings.TrimSpace(verOut)),
-			Fix:   []string{i18n.Tf("请尝试重新打开一个终端窗口后输入 %s --version 检查。", "Try opening a new terminal window and running %s --version to verify.", binName)},
-			Err:   verErr,
 		}
 	}
 

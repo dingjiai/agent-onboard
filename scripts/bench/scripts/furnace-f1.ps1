@@ -210,6 +210,16 @@ try {
                 $foundUrl = (Get-Content -LiteralPath $guiUrlFile -Raw -ErrorAction SilentlyContinue).Trim()
                 if ($foundUrl) { break }
             }
+            # Native WebView2 mode intentionally skips gui.url; discover loopback listener by PID.
+            try {
+                $conn = Get-NetTCPConnection -OwningProcess $p.Id -State Listen -ErrorAction SilentlyContinue |
+                    Where-Object { $_.LocalAddress -eq '127.0.0.1' -and $_.LocalPort -gt 0 } |
+                    Select-Object -First 1
+                if ($conn) {
+                    $foundUrl = "http://127.0.0.1:$($conn.LocalPort)"
+                    break
+                }
+            } catch {}
             Start-Sleep -Milliseconds 300
         }
         $unauthCode = 0

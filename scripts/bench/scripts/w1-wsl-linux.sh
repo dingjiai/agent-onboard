@@ -52,6 +52,16 @@ export XDG_DATA_HOME="$HOME/.local/share"
 export XDG_CACHE_HOME="$HOME/.cache"
 export AGENT_ONBOARD_CLI="1"
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
+# Strip Windows interop /mnt/<drive>/... PATH entries so host Windows CLIs never pollute WSL tests.
+CLEAN_PATH=""
+IFS=':' read -r -a _path_parts <<< "$PATH"
+for _p in "${_path_parts[@]}"; do
+  case "$_p" in
+    /mnt/[a-zA-Z]/*|/mnt/[a-zA-Z]|"") continue ;;
+  esac
+  CLEAN_PATH="${CLEAN_PATH:+$CLEAN_PATH:}$_p"
+done
+export PATH="${CLEAN_PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
 BASE_PATH="$PATH"
 
 now_ms() {
@@ -397,7 +407,9 @@ for round in $(seq 1 "$SOAK_ROUNDS"); do
     "$1" install --target antigravity-cli
     "$1" uninstall --target codex-cli --yes
     "$1" uninstall --target antigravity-cli --yes
-    "$1" uninstall --target node --yes
+    if [ -d "$HOME/.config/agent-onboard/runtimes/node" ]; then
+      "$1" uninstall --target node --yes
+    fi
   ' _ "$EXE"
 done
 

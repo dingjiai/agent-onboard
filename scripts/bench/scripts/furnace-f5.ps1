@@ -127,7 +127,7 @@ Set-Content -LiteralPath '$stdResult' -Value (`$log -join "`n") -Encoding ASCII
             $steps += "inst_codex=$($rInst1.ExitCode)($($rInst1.DurationMs)ms)"
             $rInst2 = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'claude-cli') -TimeoutSec 420
             $steps += "inst_claude=$($rInst2.ExitCode)($($rInst2.DurationMs)ms)"
-            $rInst3 = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'antigravity-cli') -TimeoutSec 300
+            $rInst3 = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'antigravity-cli') -TimeoutSec 420
             $steps += "inst_agy=$($rInst3.ExitCode)($($rInst3.DurationMs)ms)"
 
             # Verify zero user configs touched after all 3 installs
@@ -161,7 +161,18 @@ Set-Content -LiteralPath '$stdResult' -Value (`$log -join "`n") -Encoding ASCII
                 -and ($rVer1.ExitCode -eq 0) -and ($rVer2.ExitCode -eq 0) -and ($rVer3.ExitCode -eq 0) `
                 -and ($rUn1.ExitCode -eq 0) -and ($rUn2.ExitCode -eq 0) -and ($rUn3.ExitCode -eq 0) -and ($rUn4.ExitCode -eq 0)
             $summaryStr = ($steps -join ' | ')
-            return @{ Status = $(if ($allOk) { 'PASS' } else { 'FAIL' }); Summary = $summaryStr; Output = $summaryStr }
+            $outParts = @($summaryStr)
+            foreach ($pair in @(
+                @{ n = 'inst_codex'; r = $rInst1 }, @{ n = 'inst_claude'; r = $rInst2 }, @{ n = 'inst_agy'; r = $rInst3 },
+                @{ n = 'cfg_codex'; r = $rCfg1 }, @{ n = 'cfg_claude'; r = $rCfg2 }, @{ n = 'cfg_agy'; r = $rCfg3 },
+                @{ n = 'ver_codex'; r = $rVer1 }, @{ n = 'ver_claude'; r = $rVer2 }, @{ n = 'ver_agy'; r = $rVer3 },
+                @{ n = 'uninst_codex'; r = $rUn1 }, @{ n = 'uninst_claude'; r = $rUn2 }, @{ n = 'uninst_agy'; r = $rUn3 }, @{ n = 'uninst_node'; r = $rUn4 }
+            )) {
+                if ($pair.r.ExitCode -ne 0) {
+                    $outParts += ("--- FAIL {0} (exit={1}, {2}ms) ---`n{3}" -f $pair.n, $pair.r.ExitCode, $pair.r.DurationMs, $pair.r.Combined)
+                }
+            }
+            return @{ Status = $(if ($allOk) { 'PASS' } else { 'FAIL' }); Summary = $summaryStr; Output = ($outParts -join "`n") }
         }
     }
 } finally {

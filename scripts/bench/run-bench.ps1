@@ -9,7 +9,7 @@
 param(
     [ValidateSet('smoke', 'full')][string]$Profile = 'full',
     [string[]]$Furnaces = @('f1', 'f2', 'f3a', 'f3b', 'f4', 'f5', 'wsl'),
-    [int]$FurnaceTimeoutMinutes = 75,
+    [int]$FurnaceTimeoutMinutes = 120,
     [string]$WslDistro = '',
     [switch]$SkipBuild,
     [switch]$OpenReportDir

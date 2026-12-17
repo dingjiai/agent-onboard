@@ -111,11 +111,12 @@ try {
     }
 
     # 5. Slow + Throttled + Mid-Stream TCP Drop Proxy (tests resumable download & retry!)
-    $flaky = Start-BenchFaultProxy -Port 18892 -LatencyMs 600 -ThrottleKB 400 -DropFirstKB 512 -DropCount 2
+    # Windows agy.exe is ~296 MB; 1200 KB/s (~250s transfer) exercises throttling + 2 TCP drops + Range resume inside 480s.
+    $flaky = Start-BenchFaultProxy -Port 18892 -LatencyMs 600 -ThrottleKB 1200 -DropFirstKB 512 -DropCount 2
     try {
         Reset-SandboxAppState
         $flakyEnv = @{ HTTP_PROXY = $flaky.ProxyURL; HTTPS_PROXY = $flaky.ProxyURL }
-        Invoke-BenchCase -CaseId 'f3a-flaky-throttle-drop-install-agy' -Suite 'f3a' -Dimension 'network-flaky' -Target 'antigravity-cli' -NetworkProfile 'latency600ms-400kbps-drop2' -AssertZeroConfigWrite -Body {
+        Invoke-BenchCase -CaseId 'f3a-flaky-throttle-drop-install-agy' -Suite 'f3a' -Dimension 'network-flaky' -Target 'antigravity-cli' -NetworkProfile 'latency600ms-1200kbps-drop2' -AssertZeroConfigWrite -Body {
             $r = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'antigravity-cli') -Env $flakyEnv -TimeoutSec 480
             return @{ Status = $(if ($r.ExitCode -eq 0) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "flaky+drop agy install exit=$($r.ExitCode) $($r.DurationMs)ms"; Output = $r.Combined }
         }

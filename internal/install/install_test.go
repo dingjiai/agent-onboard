@@ -2313,3 +2313,79 @@ func TestNodeInstallerUnixTarGzDarwinAndLinux(t *testing.T) {
 		})
 	}
 }
+
+func TestNpmPackageInstallerVerifyFailureFailoverToNextRegistry(t *testing.T) {
+	appHome := t.TempDir()
+	nodeDir := RuntimeDir(appHome, "node")
+	npmCliDir := filepath.Join(nodeDir, "node_modules", "npm", "bin")
+	if err := os.MkdirAll(npmCliDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nodeBin := "node"
+	if runtime.GOOS == "windows" {
+		nodeBin = "node.exe"
+	} else {
+		if err := os.MkdirAll(filepath.Join(nodeDir, "bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		nodeBin = filepath.Join("bin", "node")
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, nodeBin), []byte("fake"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(npmCliDir, "npm-cli.js"), []byte("fake"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	installDir := ManagedInstallDir(appHome, "agents/codex-cli/npm")
+	marker := filepath.Join(installDir, "broken-optional-dep.txt")
+	pathStore := &memPathStore{}
+	st := state.New("0.2.0")
+
+	var triedRegistries []string
+	var sawCleanDirOnSecond bool
+	inst := &NpmPackageInstaller{
+		AppHome:       appHome,
+		InstallDir:    installDir,
+		PackageName:   "@openai/codex",
+		BinaryName:    "codex",
+		AgentID:       "codex-cli",
+		State:         st,
+		NpmRegistries: []string{"https://mirror1.example/npm", "https://mirror2.example/npm"},
+		PathStore:     pathStore,
+		Runner: func(_ context.Context, _ string, args, _ []string) (string, error) {
+			joined := strings.Join(args, " ")
+			if strings.Contains(joined, "install -g") {
+				for _, a := range args {
+					if strings.HasPrefix(a, "--registry=") {
+						reg := strings.TrimPrefix(a, "--registry=")
+						triedRegistries = append(triedRegistries, reg)
+						if reg == "https://mirror1.example/npm" {
+							_ = os.WriteFile(marker, []byte("corrupt"), 0o644)
+						} else if _, err := os.Stat(marker); errors.Is(err, os.ErrNotExist) {
+							sawCleanDirOnSecond = true
+						}
+					}
+				}
+				return "added 1 package", nil
+			}
+			if len(triedRegistries) == 1 {
+				return "Error: Missing optional dependency @openai/codex-linux-x64", errors.New("exit status 1")
+			}
+			return "codex-cli 0.1.0\n", nil
+		},
+	}
+
+	if err := inst.Install(context.Background()); err != nil {
+		t.Fatalf("Install should fail over to mirror2 after verify failure, got: %v", err)
+	}
+	if len(triedRegistries) != 2 || triedRegistries[0] != "https://mirror1.example/npm" || triedRegistries[1] != "https://mirror2.example/npm" {
+		t.Fatalf("triedRegistries = %v, want [mirror1, mirror2]", triedRegistries)
+	}
+	if !sawCleanDirOnSecond {
+		t.Fatalf("expected broken installDir to be cleaned before retrying mirror2")
+	}
+	if !strings.Contains(pathStore.val, installDir) {
+		t.Fatalf("expected PATH updated after mirror2 verified, got %q", pathStore.val)
+	}
+}
