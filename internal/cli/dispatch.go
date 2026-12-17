@@ -242,33 +242,15 @@ func printClaudePortableGitBashHintIfNeeded(eng *engine.Engine) {
 	if info, err := os.Stat(managedBash); err != nil || info.IsDir() {
 		return
 	}
-	if hasStandardSystemGitBash(eng) {
+	if _, hasSystemGitBash := install.DetectGitBashWithEnv("", eng.LookupEnvFn, nil); hasSystemGitBash {
 		return
 	}
+	psEscaped := strings.ReplaceAll(managedBash, "'", "''")
 	eng.UI.Info(i18n.Tf(
 		"提示：当前仅检测到托管便携版 Git Bash；如直接运行 claude 提示找不到 bash，请先在当前终端执行 $env:CLAUDE_CODE_GIT_BASH_PATH = '%s'，或通过 agent-onboard gui 启动（自动注入）。",
 		"Tip: Only managed Portable Git Bash was detected; if running `claude` directly cannot find bash, run `$env:CLAUDE_CODE_GIT_BASH_PATH = '%s'` in your terminal or launch via `agent-onboard gui`.",
-		managedBash,
+		psEscaped,
 	))
-}
-
-func hasStandardSystemGitBash(eng *engine.Engine) bool {
-	var cands []string
-	if pf := cliLookupEnv(eng, "ProgramFiles"); pf != "" {
-		cands = append(cands, filepath.Join(pf, "Git", "bin", "bash.exe"), filepath.Join(pf, "Git", "usr", "bin", "bash.exe"))
-	}
-	if pf86 := cliLookupEnv(eng, "ProgramFiles(x86)"); pf86 != "" {
-		cands = append(cands, filepath.Join(pf86, "Git", "bin", "bash.exe"), filepath.Join(pf86, "Git", "usr", "bin", "bash.exe"))
-	}
-	if localApp := cliLookupEnv(eng, "LOCALAPPDATA"); localApp != "" {
-		cands = append(cands, filepath.Join(localApp, "Programs", "Git", "bin", "bash.exe"), filepath.Join(localApp, "Programs", "Git", "usr", "bin", "bash.exe"))
-	}
-	for _, p := range cands {
-		if info, err := os.Stat(p); err == nil && !info.IsDir() {
-			return true
-		}
-	}
-	return false
 }
 
 func printPostConfigureHintIfNeeded(eng *engine.Engine, agentID string) {

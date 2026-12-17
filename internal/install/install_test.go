@@ -2683,3 +2683,29 @@ func TestUninstallExternalSingleBinaryMismatchFormatZHAndEN(t *testing.T) {
 		}
 	}
 }
+
+func TestRunBoundedVersionProbeForwardsExtraEnvWhenRunnerNil(t *testing.T) {
+	dir := t.TempDir()
+	var script string
+	if runtime.GOOS == "windows" {
+		script = filepath.Join(dir, "echo_probe_env.cmd")
+		body := "@echo off\r\necho %AO_PROBE_MARKER%\r\n"
+		if err := os.WriteFile(script, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		script = filepath.Join(dir, "echo_probe_env.sh")
+		body := "#!/bin/sh\necho \"$AO_PROBE_MARKER\"\n"
+		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out, err := runBoundedVersionProbe(context.Background(), nil, 5*time.Second, script, nil, []string{"AO_PROBE_MARKER=forwarded-ok"})
+	if err != nil {
+		t.Fatalf("runBoundedVersionProbe failed: %v (out=%q)", err, out)
+	}
+	if out != "forwarded-ok" {
+		t.Fatalf("runBoundedVersionProbe out = %q, want %q", out, "forwarded-ok")
+	}
+}

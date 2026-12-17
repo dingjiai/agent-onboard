@@ -387,3 +387,43 @@ extract_model = "o4-mini"
 		t.Fatalf("official memories.extract_model must be preserved, got %+v", docOff)
 	}
 }
+
+func TestCodexPrepareOfficialLoginNoOAuthWithUserProviderTableIsUnconfigured(t *testing.T) {
+	home := t.TempDir()
+	w := NewCodexWriter(home)
+	cfgPath := filepath.Join(home, configFileName)
+	seed := `model = "gpt-5.4"
+model_provider = "dingji"
+
+[model_providers.dingji]
+name = "dingji"
+base_url = "https://relay.example.com/v1"
+experimental_bearer_token = "sk-dingji-relay-123456"
+requires_openai_auth = false
+`
+	if err := os.WriteFile(cfgPath, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := w.PrepareOfficialLogin()
+	if err != nil || len(res.WrittenPaths) != 1 {
+		t.Fatalf("PrepareOfficialLogin = (%+v, %v), want 1 written path", res, err)
+	}
+	raw, _ := os.ReadFile(cfgPath)
+	doc, _ := config.ParseTOMLDoc(raw, configFileName)
+	if _, hasProvider := doc["model_provider"]; hasProvider {
+		t.Fatalf("expected model_provider cleared, got %+v", doc)
+	}
+	if _, hasModel := doc["model"]; hasModel {
+		t.Fatalf("expected model cleared, got %+v", doc)
+	}
+	providers, _ := doc["model_providers"].(map[string]any)
+	if _, exists := providers["dingji"]; !exists {
+		t.Fatalf("user-authored [model_providers.dingji] must be preserved, got %+v", doc)
+	}
+	// With no OAuth session and model_provider unset, InspectAuth must NOT treat the unreferenced
+	// [model_providers.dingji] table as active API-key routing.
+	st, err := w.InspectAuth()
+	if err != nil || st.State != config.CredUnconfigured || st.KeyConfigured {
+		t.Fatalf("InspectAuth after PrepareOfficialLogin (no OAuth) = (%+v, %v), want CredUnconfigured", st, err)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/provider"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -133,11 +134,18 @@ func (r *Runner) RenderTestConfigResult(res *TestConfigResult) {
 
 	addrSub := i18n.Tf("耗时 %d ms", "Latency %d ms", res.LatencyMs)
 	if res.AuthMode != "" {
-		if res.AuthMode == provider.AuthModeBearer {
-			addrSub += i18n.T(" · 鉴权 Bearer", " · Auth Bearer")
-		} else {
-			addrSub += i18n.T(" · 鉴权 ", " · Auth ") + res.AuthMode
+		authLabel := res.AuthMode
+		switch res.AuthMode {
+		case provider.AuthModeBearer:
+			authLabel = "Bearer"
+		case provider.AuthModeXAPIKey:
+			if res.AgentID == catalog.ComponentAntigravityCLI {
+				authLabel = "x-goog-api-key"
+			} else {
+				authLabel = "x-api-key"
+			}
 		}
+		addrSub += i18n.T(" · 鉴权 ", " · Auth ") + authLabel
 	}
 	if res.URLCorrected {
 		addrSub = i18n.Tf("已自动补全接口地址为：%s（%s）", "Normalized URL: %s (%s)", res.BaseURL, addrSub)

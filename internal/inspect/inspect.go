@@ -222,56 +222,6 @@ type ComponentUpdateInfo struct {
 	UpdateFailed    bool   `json:"update_failed"`
 }
 
-// InstallComponentInfo describes a user-selectable installable component (Target or runtime/recommended tool).
-type InstallComponentInfo struct {
-	ID           string `json:"id"`
-	Kind         string `json:"kind"`
-	TargetID     string `json:"target_id,omitempty"`
-	DisplayName  string `json:"display_name"`
-	Description  string `json:"description"`
-	Installed    bool   `json:"installed"`
-	Managed      bool   `json:"managed,omitempty"`
-	Version      string `json:"version,omitempty"`
-	Location     string `json:"location,omitempty"`
-	RequiresNode bool   `json:"requires_node"`
-}
-
-// ListInstallableComponents returns the ordered list of selectable components along with read-only status.
-func (r *Runner) ListInstallableComponents(ctx context.Context) []InstallComponentInfo {
-	targetOS := r.resolvedTargetOS(nil)
-	st := r.loadStateReadOnlyBestEffort()
-	var list []InstallComponentInfo
-	for _, a := range r.registry().List() {
-		meta := a.Meta()
-		if recipe, ok := catalog.GetTargetRecipe(meta.ID); ok && !recipe.SupportsPlatform(targetOS) {
-			continue
-		}
-		var pr ComponentProbeResult
-		if spec, ok := catalog.GetComponent(meta.ID); ok && spec.SupportsPlatform(targetOS) {
-			pr = r.probeComponentWithState(ctx, spec, targetOS, st, nil, nil)
-		} else {
-			pr = r.ProbeComponent(ctx, meta.ID)
-		}
-		list = append(list, InstallComponentInfo{
-			ID: meta.ID, Kind: string(meta.Kind), TargetID: meta.ID, DisplayName: meta.DisplayName,
-			Description: meta.ShortDesc, Installed: pr.Installed, Managed: pr.Managed,
-			Version: pr.Version, Location: pr.Location, RequiresNode: agent.RequiredNodeMinVersion(meta.ID) != "",
-		})
-	}
-	for _, id := range []string{catalog.ComponentGit, catalog.ComponentPwsh, catalog.ComponentWT} {
-		spec, ok := catalog.GetComponent(id)
-		if !ok || !spec.SupportsPlatform(targetOS) {
-			continue
-		}
-		pr := r.probeComponentWithState(ctx, spec, targetOS, st, nil, nil)
-		list = append(list, InstallComponentInfo{
-			ID: spec.ID, Kind: string(spec.Role), DisplayName: spec.DisplayName,
-			Installed: pr.Installed, Managed: pr.Managed, Version: pr.Version, Location: pr.Location,
-		})
-	}
-	return list
-}
-
 // InspectDevice performs a fast, strictly read-only inspection without remote update queries.
 func (r *Runner) InspectDevice(ctx context.Context) (*DeviceSummary, error) {
 	return r.InspectDeviceWithOptions(ctx, InspectOptions{})

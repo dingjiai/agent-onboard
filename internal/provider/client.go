@@ -435,7 +435,9 @@ func NormalizeAnthropicBaseURL(raw string) (string, error) {
 	return base, nil
 }
 
-// NormalizeGeminiBaseURL normalizes BaseURL and strips trailing "/v1beta/models", "/v1beta", or "/v1".
+// NormalizeGeminiBaseURL normalizes BaseURL and strips pasted Gemini action endpoints
+// (":generateContent" / ":streamGenerateContent") as well as repeated trailing
+// "/v1beta/models", "/v1beta", or trailing "/v1".
 func NormalizeGeminiBaseURL(raw string) (string, error) {
 	base, err := NormalizeBaseURL(raw)
 	if err != nil {
@@ -445,13 +447,37 @@ func NormalizeGeminiBaseURL(raw string) (string, error) {
 	if err != nil {
 		return base, nil
 	}
-	p := strings.TrimRight(u.Path, "/")
+	origPath := strings.TrimRight(u.Path, "/")
+	p := origPath
 	low := strings.ToLower(p)
-	for _, suffix := range []string{"/v1beta/models", "/v1beta", "/v1"} {
-		if strings.HasSuffix(low, suffix) {
-			u.Path = strings.TrimRight(p[:len(p)-len(suffix)], "/")
-			return strings.TrimRight(u.String(), "/"), nil
+	if strings.HasSuffix(low, ":generatecontent") || strings.HasSuffix(low, ":streamgeneratecontent") {
+		if idx := strings.LastIndex(low, "/models/"); idx >= 0 {
+			p = strings.TrimRight(p[:idx], "/")
+		} else if idx := strings.LastIndex(p, "/"); idx >= 0 {
+			p = strings.TrimRight(p[:idx], "/")
 		}
+		low = strings.ToLower(p)
+	}
+	for {
+		trimmed := false
+		for _, suffix := range []string{"/v1beta/models", "/v1beta"} {
+			if strings.HasSuffix(low, suffix) {
+				p = strings.TrimRight(p[:len(p)-len(suffix)], "/")
+				low = strings.ToLower(p)
+				trimmed = true
+				break
+			}
+		}
+		if !trimmed {
+			break
+		}
+	}
+	if strings.HasSuffix(low, "/v1") {
+		p = strings.TrimRight(p[:len(p)-3], "/")
+	}
+	if p != origPath {
+		u.Path = p
+		return strings.TrimRight(u.String(), "/"), nil
 	}
 	return base, nil
 }

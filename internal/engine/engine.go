@@ -56,7 +56,6 @@ type (
 	InstalledEnvItem        = inspect.InstalledEnvItem
 	DeviceSummary           = inspect.DeviceSummary
 	ComponentUpdateInfo     = inspect.ComponentUpdateInfo
-	InstallComponentInfo    = inspect.InstallComponentInfo
 	InstallOptions          = setup.InstallOptions
 	ComponentProbe          = setup.ComponentProbe
 	ComponentInstallResult  = setup.ComponentInstallResult
@@ -347,10 +346,6 @@ func (e *Engine) resolveTargetAgent(flagVal string, warnFallback bool) (agent.Ad
 
 func (e *Engine) EnsureDefaults() error { return e.ensureDefaults() }
 
-func (e *Engine) ConfiguredAgents() []agent.Adapter { return e.configuredAgents() }
-
-func (e *Engine) AuthenticatedAgents() []agent.Adapter { return e.authenticatedAgents() }
-
 func (e *Engine) InspectAuth(a agent.Adapter) (config.AuthStatus, bool) {
 	return e.cfgflowRunner().InspectAuth(a)
 }
@@ -477,23 +472,6 @@ func (e *Engine) configuredAgents() []agent.Adapter {
 	return out
 }
 
-func (e *Engine) authenticatedAgents() []agent.Adapter {
-	var out []agent.Adapter
-	seenScope := map[string]struct{}{}
-	cfg := e.cfgflowRunner()
-	for _, a := range e.registry().List() {
-		scope := authScopeForAdapter(a)
-		if _, dup := seenScope[scope]; dup {
-			continue
-		}
-		if cfg.HasAnyAuth(a) {
-			seenScope[scope] = struct{}{}
-			out = append(out, a)
-		}
-	}
-	return out
-}
-
 // --- Orthogonal subpackage runner factories ---
 
 func (e *Engine) inspectRunner() *inspect.Runner {
@@ -611,10 +589,6 @@ func (e *Engine) RenderDeviceSummary(s *DeviceSummary, showAdvanced bool) {
 func (e *Engine) RunDoctorWithOptions(ctx context.Context, opts DoctorOptions) (rep *detect.Report, err error) {
 	err = e.withDefaults(func() error { rep, err = e.inspectRunner().RunDoctorWithOptions(ctx, opts); return err })
 	return
-}
-func (e *Engine) ListInstallableComponents(ctx context.Context) []InstallComponentInfo {
-	_ = e.ensureDefaults()
-	return e.inspectRunner().ListInstallableComponents(ctx)
 }
 func (e *Engine) RunInstallWithOptions(ctx context.Context, opts InstallOptions) (*detect.Report, error) {
 	a, err := e.resolveFor(opts.Agent)
@@ -819,22 +793,12 @@ func (e *Engine) RunVerifyWithOptions(ctx context.Context, opts VerifyOptions) e
 func (e *Engine) RenderTestConfigResult(res *TestConfigResult) {
 	e.netprobeRunner().RenderTestConfigResult(res)
 }
-func (e *Engine) BuildWorkspaceEnv(req WorkspaceLaunchRequest) []string {
-	return e.launchRunner().BuildWorkspaceEnv(req)
-}
 func (e *Engine) LaunchWorkspace(ctx context.Context, agentID string) (dir string, err error) {
 	err = e.withDefaults(func() error { dir, err = e.launchRunner().LaunchWorkspace(ctx, agentID); return err })
 	return
 }
 func (e *Engine) LaunchTarget(ctx context.Context, targetID string) (string, error) {
 	return e.LaunchClient(ctx, targetID, targetID)
-}
-func (e *Engine) LaunchTargetDetailed(ctx context.Context, targetID string) (res launch.LaunchResult, err error) {
-	err = e.withDefaults(func() error {
-		res, err = e.launchRunner().LaunchClientDetailed(ctx, targetID, targetID, false)
-		return err
-	})
-	return
 }
 func (e *Engine) LaunchClient(ctx context.Context, agentID, clientID string) (res string, err error) {
 	err = e.withDefaults(func() error { res, err = e.launchRunner().LaunchClient(ctx, agentID, clientID, false); return err })

@@ -19,9 +19,9 @@ var userHomeDirFn = os.UserHomeDir
 // Compile-time interface assertions.
 var _ config.Writer = (*CodexWriter)(nil)
 
-// CodexWriter manages ~/.codex/config.toml using stable pelletier/go-toml/v2 and
-// immutable first-touch .bak snapshots. It never writes or mutates ~/.codex/auth.json
-// so official OAuth sessions remain physically isolated.
+// CodexWriter manages ~/.codex/config.toml using stable pelletier/go-toml/v2.
+// It never writes or mutates ~/.codex/auth.json so official OAuth sessions remain
+// physically isolated.
 type CodexWriter struct {
 	Home      string
 	LookupEnv func(name string) string
@@ -371,15 +371,6 @@ func (w *CodexWriter) resolveReadOnlyState() (codexReadOnlyState, error) {
 		topBase = mapStr(doc, "openai_base_url")
 		if providers, ok := doc["model_providers"].(map[string]any); ok {
 			sec := findProviderSection(providers, st.rawProvider)
-			// When model_provider is omitted and no OAuth session is present, fall back to a sole
-			// custom provider table containing connection settings so hand-edited configs work out of the box.
-			if sec == nil && st.rawProvider == "" && !st.oauthPresent && len(providers) == 1 {
-				for _, v := range providers {
-					if cand, ok := v.(map[string]any); ok && (mapStr(cand, "base_url") != "" || mapStr(cand, "experimental_bearer_token") != "" || mapStr(cand, "env_key") != "") {
-						sec = cand
-					}
-				}
-			}
 			if sec != nil {
 				secBaseURL = mapStr(sec, "base_url")
 				bearerToken = mapStr(sec, "experimental_bearer_token")

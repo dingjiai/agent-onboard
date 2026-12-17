@@ -579,14 +579,3 @@ func (r *Runner) HasAPIKey(a agent.Adapter) bool {
 	cfg, err := w.ReadCurrent()
 	return err == nil && cfg != nil && strings.TrimSpace(cfg.BaseURL) != "" && strings.TrimSpace(cfg.APIKey) != ""
 }
-
-// HasAnyAuth reports whether adapter is configured with either an API Key or an official OAuth session.
-func (r *Runner) HasAnyAuth(a agent.Adapter) bool {
-	if a == nil {
-		return false
-	}
-	if st, ok := r.InspectAuth(a); ok {
-		return st.State == config.CredAPIKey || st.State == config.CredOfficialOAuth
-	}
-	return r.HasAPIKey(a)
-}

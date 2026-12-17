@@ -107,6 +107,15 @@ func DetectGitBashIn(appHome string, lookPath func(string) (string, error)) (str
 	return detectGitBashInWith(appHome, os.Getenv, lookPath, os.Stat)
 }
 
+// DetectGitBashWithEnv is like DetectGitBashIn with an injectable env lookup; a nil lookPath
+// skips PATH lookup and probes only CLAUDE_CODE_GIT_BASH_PATH, appHome, and standard system Git directories.
+func DetectGitBashWithEnv(appHome string, getenv func(string) string, lookPath func(string) (string, error)) (string, bool) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	return detectGitBashInWith(appHome, getenv, lookPath, os.Stat)
+}
+
 func detectGitBashWith(
 	getenv func(string) string,
 	lookPath func(string) (string, error),

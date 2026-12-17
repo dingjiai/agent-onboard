@@ -34,6 +34,26 @@ func TestNormalizeBaseURLCandidatesAndTransportClassification(t *testing.T) {
 		t.Fatalf("NormalizeAnthropicBaseURL = %q, err=%v", anth, err)
 	}
 
+	if got := ProtocolMeta[ProtocolOpenAIResponses].DefaultModel; got != "gpt-5-codex" {
+		t.Fatalf("ProtocolMeta[ProtocolOpenAIResponses].DefaultModel = %q, want gpt-5-codex", got)
+	}
+
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent", "https://generativelanguage.googleapis.com"},
+		{"https://relay.example.com/gemini/v1beta/models/gemini-3-flash:streamGenerateContent/", "https://relay.example.com/gemini"},
+		{"https://relay.example.com/v1beta/v1beta", "https://relay.example.com"},
+		{"https://relay.example.com/proxy/v1beta/v1beta/models/", "https://relay.example.com/proxy"},
+		{"https://relay.example.com/api/v1", "https://relay.example.com/api"},
+	} {
+		gem, err := NormalizeGeminiBaseURL(tc.raw)
+		if err != nil || gem != tc.want {
+			t.Fatalf("NormalizeGeminiBaseURL(%q) = (%q, %v), want %q", tc.raw, gem, err, tc.want)
+		}
+	}
+
 	for _, bad := range []string{
 		"https://api.example.com/v1?key=1",
 		"https://api.example.com/v1#frag",

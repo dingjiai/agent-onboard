@@ -10,7 +10,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 )
 
-func TestCodexWriterMergePreservesUserTablesAndRestoresFirstTouchBak(t *testing.T) {
+func TestCodexWriterMergePreservesUserTablesAndIsolatedAuth(t *testing.T) {
 	dir := t.TempDir()
 	origTOML := `approval_policy = "on-request"
 
@@ -90,7 +90,7 @@ experimental_bearer_token = "sk-legacy-plaintext"
 		t.Fatalf("ReadCurrent = %+v", cur)
 	}
 
-	// Second Write updates live config without overwriting initial .bak snapshots!
+	// Second Write updates live config while keeping auth.json untouched.
 	res2, err := w.Write(config.WriteOptions{
 		BaseURL:  "https://api.second.com/v1",
 		APIKey:   "sk-second-key",

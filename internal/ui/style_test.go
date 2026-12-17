@@ -131,7 +131,6 @@ func TestBorderlessMenuTiersSpacingAndRenderError(t *testing.T) {
 	items := []MenuItem{
 		{Key: "1", Title: "安装组件", Desc: "Codex / Claude / Antigravity", Tier: MenuTierPrimary},
 		{Key: "2", Title: "检查升级", Desc: "已装助手、运行依赖与工具本体"},
-		{Key: "3", Title: "辅助检查", Desc: "二级青色", Tier: MenuTierSecondary},
 		{Key: "4", Title: "账号配置", Desc: "API Key / 官方登录 / 测连通", Badge: "可选", BadgeStatus: StatusOK, SpaceBefore: true, Tier: MenuTierMuted},
 		{Key: "0", Title: "退出"},
 	}
@@ -154,10 +153,6 @@ func TestBorderlessMenuTiersSpacingAndRenderError(t *testing.T) {
 	// Default: bold cyan key & bold white title.
 	if !strings.Contains(got, ansiBoldCyn+"[2]"+ansiReset+" "+ansiBoldWht+"检查升级") {
 		t.Fatalf("expected MenuTierDefault bold cyan key and bold white title:\n%q", got)
-	}
-	// Secondary: non-bold cyan key & unstyled title.
-	if !strings.Contains(got, ansiCyan+"[3]"+ansiReset+" 辅助检查") {
-		t.Fatalf("expected MenuTierSecondary non-bold cyan key and default-fg title:\n%q", got)
 	}
 	// SpaceBefore inserts a blank line before [4] and Muted styles key/title/badge without nesting ansiDim.
 	if !strings.Contains(got, "\n\n  "+ansiDim+"[4]"+ansiReset+" "+ansiDim+"账号配置") {

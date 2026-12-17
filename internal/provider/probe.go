@@ -35,7 +35,7 @@ var ProtocolMeta = map[Protocol]ProtocolSpec{
 	ProtocolOpenAIResponses: {
 		Protocol:        ProtocolOpenAIResponses,
 		DisplayName:     "OpenAI Responses API (/v1/responses)",
-		DefaultModel:    "gpt-4o",
+		DefaultModel:    "gpt-5-codex",
 		VerifyPath:      "/responses",
 		ModelsProbePath: "/models",
 	},

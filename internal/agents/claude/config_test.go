@@ -11,7 +11,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 )
 
-func TestClaudeWriterSiblingStateAndFirstTouchBakRestore(t *testing.T) {
+func TestClaudeWriterSiblingStateAndKeyFingerprint(t *testing.T) {
 	fakeUserHome := t.TempDir()
 	origHomeFn := userHomeDirFn
 	userHomeDirFn = func() (string, error) { return fakeUserHome, nil }
@@ -134,8 +134,7 @@ func TestClaudeWriterExistingConfigPreservationAndAuthTokenWarning(t *testing.T)
 		t.Fatalf("expected conflicting ANTHROPIC_AUTH_TOKEN removed from settings.json: %s", string(rawAfterXKey))
 	}
 
-	// Repeat Write in Bearer mode: must write ANTHROPIC_AUTH_TOKEN, delete ANTHROPIC_API_KEY,
-	// and preserve initial settings.json.bak.
+	// Repeat Write in Bearer mode: must write ANTHROPIC_AUTH_TOKEN and delete ANTHROPIC_API_KEY.
 	if _, err := w.Write(config.WriteOptions{
 		BaseURL:  "https://open.bigmodel.cn/api/anthropic",
 		APIKey:   "zhipu-bearer-token-123456",

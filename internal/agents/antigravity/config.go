@@ -571,15 +571,19 @@ func buildGatewayModelEntry(existingDoc map[string]any, modelID string) map[stri
 	}
 	if !isBuiltinModelFamily(modelID) {
 		maxTok, hasMaxTok := jsonPositiveInt(entry["maxTokens"])
-		if !hasMaxTok {
+		if !hasMaxTok || maxTok < 2 {
 			maxTok = defaultNonBuiltinMaxTokens
 			entry["maxTokens"] = maxTok
 		}
-		if _, hasMaxOut := jsonPositiveInt(entry["maxOutputTokens"]); !hasMaxOut {
-			maxOut := defaultNonBuiltinMaxOutputTokens
-			if half := maxTok / 2; half > 0 && maxOut > half {
-				maxOut = half
-			}
+		maxOut, hasMaxOut := jsonPositiveInt(entry["maxOutputTokens"])
+		if !hasMaxOut {
+			maxOut = defaultNonBuiltinMaxOutputTokens
+		}
+		if half := maxTok / 2; maxOut > half {
+			maxOut = half
+			hasMaxOut = false
+		}
+		if !hasMaxOut {
 			entry["maxOutputTokens"] = maxOut
 		}
 	}

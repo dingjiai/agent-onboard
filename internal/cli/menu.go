@@ -423,8 +423,16 @@ func overviewRowIcon(st ui.StatusKind) string {
 	}
 }
 
-func formatCitizenOverviewLines(eng *engine.Engine, summary *engine.DeviceSummary, tg engine.TargetStatus) []string {
-	rows := buildCitizenOverviewRows(eng, summary, tg)
+func backMenuItem() ui.MenuItem {
+	return ui.MenuItem{
+		Key:         "0",
+		Title:       i18n.T("返回上一级", "Back"),
+		SpaceBefore: true,
+		Tier:        ui.MenuTierMuted,
+	}
+}
+
+func formatOverviewRows(rows []ui.CardRow) []string {
 	maxLabel := 0
 	for _, r := range rows {
 		maxLabel = max(maxLabel, ui.DisplayWidth(r.Label))
@@ -442,6 +450,10 @@ func formatCitizenOverviewLines(eng *engine.Engine, summary *engine.DeviceSummar
 		lines = append(lines, label+"  "+val)
 	}
 	return lines
+}
+
+func formatCitizenOverviewLines(eng *engine.Engine, summary *engine.DeviceSummary, tg engine.TargetStatus) []string {
+	return formatOverviewRows(buildCitizenOverviewRows(eng, summary, tg))
 }
 
 func buildCitizenOverviewRows(eng *engine.Engine, summary *engine.DeviceSummary, tg engine.TargetStatus) []ui.CardRow {
@@ -1031,23 +1043,7 @@ func formatAccountOverviewLines(eng *engine.Engine, tg engine.TargetStatus) []st
 		})
 	}
 
-	maxLabel := 0
-	for _, r := range rows {
-		maxLabel = max(maxLabel, ui.DisplayWidth(r.Label))
-	}
-	lines := make([]string, 0, len(rows))
-	for _, r := range rows {
-		label := ui.PadRightDisplay(r.Label, maxLabel)
-		val := r.Value
-		if icon := overviewRowIcon(r.Status); icon != "" {
-			val = icon + " " + val
-		}
-		if r.Subtext != "" {
-			val += "  " + r.Subtext
-		}
-		lines = append(lines, label+"  "+val)
-	}
-	return lines
+	return formatOverviewRows(rows)
 }
 
 func runCitizenAPIKeyAction(ctx context.Context, eng *engine.Engine, adapter agent.Adapter, tg engine.TargetStatus) (acted bool, readErr error, err error) {
@@ -1057,7 +1053,7 @@ func runCitizenAPIKeyAction(ctx context.Context, eng *engine.Engine, adapter age
 			{Key: "1", Title: i18n.T("秒切回保险箱已存 API Key", "Switch back to vaulted API Key"), Desc: i18n.T("推荐，免重填直接切回第三方 API Key", "Recommended; switch back without re-entering credentials"), Tier: ui.MenuTierPrimary},
 			{Key: "2", Title: i18n.T("重新配置 BaseURL 与 Key", "Configure new Base URL & Key"), Desc: i18n.T("离线原样安全写入（不发网络请求）", "Offline verbatim save (no network requests)")},
 			{Key: "3", Title: i18n.T("自行配置（查看路径）", "Manual Setup (Show Paths)"), Desc: i18n.T("仅展示配置文件所在路径，不做任何写入", "Show config file paths only without writing anything")},
-			{Key: "0", Title: i18n.T("返回上一级", "Back"), SpaceBefore: true, Tier: ui.MenuTierMuted},
+			backMenuItem(),
 		}
 		eng.UI.ClearScreen()
 		eng.UI.MenuWithOverview("← "+tg.DisplayName+" · "+i18n.T("第三方 API Key", "Third-Party API Key"), "", nil, items)
@@ -1103,7 +1099,7 @@ func runCitizenVerifyAction(ctx context.Context, eng *engine.Engine, tg engine.T
 		items := []ui.MenuItem{
 			{Key: "1", Title: i18n.T("检测当前已保存配置", "Test Saved Config"), Desc: i18n.T("纯内存探测本地配置的连通性与可用模型", "In-memory check of saved endpoint and models")},
 			{Key: "2", Title: i18n.T("检测临时 URL + Key", "Test Temporary URL + Key"), Desc: i18n.T("纯内存临时检测，不改动本地配置", "In-memory test without changing local config")},
-			{Key: "0", Title: i18n.T("返回上一级", "Back"), SpaceBefore: true, Tier: ui.MenuTierMuted},
+			backMenuItem(),
 		}
 		eng.UI.MenuWithOverview("← "+tg.DisplayName+" · "+i18n.T("检测连通", "Test Connection"), "", nil, items)
 		choice, rErr := promptNumberChoice(eng.UI, i18n.T("\n  请选择 [0-2]: ", "\n  Select [0-2]: "), 2)
@@ -1153,7 +1149,7 @@ func runCitizenAccountMenu(ctx context.Context, eng *engine.Engine, targetID, fa
 			{Key: "1", Title: i18n.T("官方账号", "Official Account"), Desc: oauthDesc},
 			{Key: "2", Title: i18n.T("第三方 API Key", "Third-Party API Key"), Desc: apiKeyDesc},
 			{Key: "3", Title: i18n.T("检测连通", "Test Connection"), Desc: i18n.T("纯内存测当前配置或临时 Key（不改配置）", "In-memory test of saved or temporary URL + Key")},
-			{Key: "0", Title: i18n.T("返回上一级", "Back"), SpaceBefore: true, Tier: ui.MenuTierMuted},
+			backMenuItem(),
 		}
 
 		eng.UI.ClearScreen()
@@ -1315,7 +1311,7 @@ func runOfficialLoginForAdapter(ctx context.Context, eng *engine.Engine, adapter
 		items := []ui.MenuItem{
 			{Key: "1", Title: i18n.T("秒切回本地已登录官方账号", "Switch back to local official session"), Desc: i18n.T("推荐，原 API Key 自动存入保险箱", "Recommended; current API Key saved to vault"), Tier: ui.MenuTierPrimary},
 			{Key: "2", Title: i18n.T("重新登录 / 切换其他官方账号", "Re-login / switch official account"), Desc: i18n.T("检测连通并打开官方登录流程", "Check connectivity and launch login")},
-			{Key: "0", Title: i18n.T("返回", "Back"), SpaceBefore: true},
+			backMenuItem(),
 		}
 		eng.UI.Menu(i18n.Tf("检测到 %s 本地官方凭证", "Local %s Official Session Detected", adapter.Meta().DisplayName), "", items)
 		ch, rErr := eng.UI.PromptKey(i18n.T("\n  请选择 [1/2/0，回车默认 1]: ", "\n  Select [1/2/0, Enter for 1]: "), "012", true)
@@ -1381,7 +1377,7 @@ func runConfigureForAdapter(ctx context.Context, eng *engine.Engine, target agen
 	modeItems := []ui.MenuItem{
 		{Key: "1", Title: i18n.T("工具帮我配置", "Guided Setup"), Desc: i18n.T("输入 BaseURL 与 API Key，离线原样安全写入（不发网络请求）", "Enter Base URL and API Key; offline verbatim save (no network requests)"), Badge: i18n.T("推荐", "Recommended"), BadgeStatus: ui.StatusOK},
 		{Key: "2", Title: i18n.T("自行配置（跳过）", "Manual Setup (Skip)"), Desc: i18n.T("仅展示配置文件所在路径，不做任何写入", "Show config file paths only without writing anything")},
-		{Key: "0", Title: i18n.T("返回", "Back"), SpaceBefore: true},
+		backMenuItem(),
 	}
 	eng.UI.ClearScreen()
 	eng.UI.Menu(i18n.Tf("配置 %s — 选择方式", "Configure %s — Choose Mode", meta.DisplayName), "", modeItems)

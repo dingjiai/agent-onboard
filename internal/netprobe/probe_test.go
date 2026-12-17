@@ -23,6 +23,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/profile"
+	"github.com/dingjiai/agent-onboard/internal/provider"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -709,5 +710,40 @@ func TestRunVerifyHTTP429RateLimitReturnsDedicatedFix(t *testing.T) {
 	rendered := out.String()
 	if !strings.Contains(rendered, "限流") && !strings.Contains(strings.ToLower(rendered), "rate") {
 		t.Fatalf("expected rendered verdict subtext to mention rate limit, got:\n%s", rendered)
+	}
+}
+
+func TestRenderTestConfigResultAuthLabel(t *testing.T) {
+	cases := []struct {
+		name      string
+		agentID   string
+		authMode  string
+		wantLabel string
+		forbidRaw string
+	}{
+		{"antigravity_x_goog", catalog.ComponentAntigravityCLI, provider.AuthModeXAPIKey, "x-goog-api-key", "x_api_key"},
+		{"claude_x_api_key", catalog.ComponentClaudeCLI, provider.AuthModeXAPIKey, "x-api-key", "x_api_key"},
+		{"bearer", catalog.ComponentAntigravityCLI, provider.AuthModeBearer, "Bearer", "x_api_key"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			r := &Runner{UI: ui.NewPrinter(strings.NewReader(""), &out, &out)}
+			r.RenderTestConfigResult(&TestConfigResult{
+				AgentID:   tc.agentID,
+				BaseURL:   "https://relay.example.com",
+				AuthMode:  tc.authMode,
+				GatewayOK: true,
+				ChatOK:    true,
+				LatencyMs: 42,
+			})
+			got := out.String()
+			if !strings.Contains(got, tc.wantLabel) {
+				t.Fatalf("expected auth label %q in rendered output, got:\n%s", tc.wantLabel, got)
+			}
+			if tc.forbidRaw != "" && strings.Contains(got, tc.forbidRaw) {
+				t.Fatalf("rendered output must not leak raw %q:\n%s", tc.forbidRaw, got)
+			}
+		})
 	}
 }

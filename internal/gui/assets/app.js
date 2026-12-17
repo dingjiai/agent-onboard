@@ -2814,7 +2814,7 @@
     });
   });
 
-  // Card 2 [Save Config]: Pure offline verbatim atomic backup & write (zero HTTP)
+  // Card 2 [Save Config]: Pure offline verbatim atomic write (zero HTTP)
   const saveConfigAction = async ({ presetExplicit = false } = {}) => {
     const tg = currentTargetObj();
     if (!tg || state.busy) return false;

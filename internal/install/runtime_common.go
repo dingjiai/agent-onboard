@@ -120,7 +120,7 @@ func runBoundedVersionProbe(
 		}
 		return cmdutil.FirstVersionLine([]byte(out), nil), nil
 	}
-	return cmdutil.RunVersionProbe(probeCtx, binPath, args, nil)
+	return cmdutil.RunVersionProbe(probeCtx, binPath, args, extraEnv)
 }
 
 // replaceDirectoryAtomically swaps stageDir into targetDir without deleting targetDir first.

@@ -490,25 +490,43 @@ func TestAntigravityGatewayResolutionAuthModesModelsMigrationAndConflicts(t *tes
 			t.Fatalf("expected non-builtin model defaults, got %+v", mEntry2)
 		}
 
-		// 3. Preserves user-edited maxTokens/maxOutputTokens on subsequent save.
-		mEntry2["maxTokens"] = 65536
-		mEntry2["maxOutputTokens"] = 8192
-		patched, _ := json.Marshal(doc2)
-		_ = os.WriteFile(w.gatewayConfigPath(), patched, 0o600)
-		if _, err := w.Write(config.WriteOptions{
-			BaseURL:  "https://relay.example.com",
-			APIKey:   "sk-bearer-token-12345",
-			AuthMode: config.AuthModeBearer,
-			Model:    "deepseek-r1",
-		}); err != nil {
-			t.Fatalf("Write(preserve user model limits): %v", err)
-		}
-		raw3, _ := os.ReadFile(w.gatewayConfigPath())
-		var doc3 map[string]any
-		_ = json.Unmarshal(raw3, &doc3)
-		mEntry3 := doc3["models"].(map[string]any)["list"].([]any)[0].(map[string]any)
-		if mEntry3["maxTokens"] != float64(65536) || mEntry3["maxOutputTokens"] != float64(8192) {
-			t.Fatalf("expected user-edited limits preserved, got %+v", mEntry3)
+		// 3. Preserves valid user-edited limits (including exact 2:1 boundary 64000/32000),
+		// clamps invalid maxOutputTokens > maxTokens/2, and replaces invalid maxTokens < 2.
+		for _, tc := range []struct {
+			name       string
+			inMax      any
+			inMaxOut   any
+			wantMax    float64
+			wantMaxOut float64
+		}{
+			{"valid_ratio_preserved", 64000, 32000, 64000, 32000},
+			{"invalid_ratio_clamped", 48000, 32000, 48000, 24000},
+			{"tiny_max_tokens_fallback", 1, nil, float64(defaultNonBuiltinMaxTokens), float64(defaultNonBuiltinMaxOutputTokens)},
+		} {
+			mEntry2["maxTokens"] = tc.inMax
+			if tc.inMaxOut == nil {
+				delete(mEntry2, "maxOutputTokens")
+			} else {
+				mEntry2["maxOutputTokens"] = tc.inMaxOut
+			}
+			patched, _ := json.Marshal(doc2)
+			_ = os.WriteFile(w.gatewayConfigPath(), patched, 0o600)
+			if _, err := w.Write(config.WriteOptions{
+				BaseURL:  "https://relay.example.com",
+				APIKey:   "sk-bearer-token-12345",
+				AuthMode: config.AuthModeBearer,
+				Model:    "deepseek-r1",
+			}); err != nil {
+				t.Fatalf("Write(%s): %v", tc.name, err)
+			}
+			raw3, _ := os.ReadFile(w.gatewayConfigPath())
+			var doc3 map[string]any
+			_ = json.Unmarshal(raw3, &doc3)
+			mEntry3 := doc3["models"].(map[string]any)["list"].([]any)[0].(map[string]any)
+			if mEntry3["maxTokens"] != tc.wantMax || mEntry3["maxOutputTokens"] != tc.wantMaxOut {
+				t.Fatalf("%s: got maxTokens=%v maxOutputTokens=%v, want %v/%v",
+					tc.name, mEntry3["maxTokens"], mEntry3["maxOutputTokens"], tc.wantMax, tc.wantMaxOut)
+			}
 		}
 
 		// 4. PrepareOfficialLogin deletes gateway + models while preserving unrelated plugins key.

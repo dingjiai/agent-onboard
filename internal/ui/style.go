@@ -50,10 +50,9 @@ type CardRow struct {
 type MenuTier string
 
 const (
-	MenuTierDefault   MenuTier = ""
-	MenuTierPrimary   MenuTier = "primary"
-	MenuTierSecondary MenuTier = "secondary"
-	MenuTierMuted     MenuTier = "muted"
+	MenuTierDefault MenuTier = ""
+	MenuTierPrimary MenuTier = "primary"
+	MenuTierMuted   MenuTier = "muted"
 )
 
 type MenuItem struct {
@@ -330,8 +329,6 @@ func (p *Printer) MenuItems(items []MenuItem) {
 			case MenuTierPrimary:
 				keyPart = ansiBoldGrn + keyPart + ansiReset
 				titlePart = ansiBoldGrn + titlePart + ansiReset
-			case MenuTierSecondary:
-				keyPart = ansiCyan + keyPart + ansiReset
 			case MenuTierMuted:
 				keyPart = ansiDim + keyPart + ansiReset
 				titlePart = ansiDim + titlePart + ansiReset
