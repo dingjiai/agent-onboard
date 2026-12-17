@@ -85,11 +85,16 @@ func TestAntigravityPlatformKeyAndInstall(t *testing.T) {
 		{"darwin", "arm64", "agy", unixBin},
 	} {
 		st, ps := state.New("test"), &agyTestPathStore{}
+		var lastDone int64
 		res, err := InstallAntigravityCLI(context.Background(), st, AntigravityInstallOptions{
 			AppHome: t.TempDir(), ManifestBaseURL: srv.URL + "/manifests", TargetOS: tc.goos, TargetArch: tc.arch, HTTPClient: srv.Client(), PathStore: ps,
+			Progress: func(done, _ int64) { lastDone = done },
 		})
 		if err != nil || res.Version != "1.5.29" || filepath.Base(res.BinaryPath) != tc.wantFile {
 			t.Fatalf("%s install = (%+v, %v)", tc.goos, res, err)
+		}
+		if lastDone <= 0 {
+			t.Fatalf("%s expected progress callback to report downloaded bytes", tc.goos)
 		}
 		got, err := os.ReadFile(res.BinaryPath)
 		if err != nil || !bytes.Equal(got, tc.wantBytes) || !strings.Contains(ps.val, res.InstallDir) {

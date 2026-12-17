@@ -373,7 +373,7 @@ function Invoke-BenchCase {
     $sw.Stop()
 
     $diskAfter = Get-DirectorySizeMB $appHome
-    $npmCacheMB = Get-DirectorySizeMB (Join-Path $appHome 'npm-cache')
+    $npmCacheMB = Get-DirectorySizeMB (Join-Path $appHome 'cache\npm-cache')
     $cfgAfter  = Get-ConfigDigestMap
     $cfgDiffs  = Compare-DigestMap -Before $cfgBefore -After $cfgAfter
     $cfgDiffStr = ($cfgDiffs -join '; ')

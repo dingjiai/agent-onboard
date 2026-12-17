@@ -44,6 +44,7 @@ type AntigravityInstallOptions struct {
 	IsMusl          bool
 	HTTPClient      *http.Client
 	PathStore       PathStore
+	Progress        download.ProgressFunc
 }
 
 type AntigravityInstallResult struct {
@@ -190,7 +191,7 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 	defer os.RemoveAll(stageDir)
 
 	dlPath := filepath.Join(stageDir, "payload")
-	if err := downloadAndVerifySHA512(ctx, dlClient, manifest.URL, dlPath, manifest.SHA512); err != nil {
+	if err := downloadAndVerifySHA512(ctx, dlClient, manifest.URL, dlPath, manifest.SHA512, opts.Progress); err != nil {
 		return nil, wrapAntigravityDownloadError(
 			i18n.T("下载或校验 Antigravity CLI 安装包失败", "Failed to download or verify Antigravity CLI package"),
 			err,
@@ -238,13 +239,14 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 	return &AntigravityInstallResult{Version: manifest.Version, InstallDir: managedDir, BinaryPath: binPath}, nil
 }
 
-func downloadAndVerifySHA512(ctx context.Context, client *http.Client, rawURL, destPath, wantSHA512 string) error {
+func downloadAndVerifySHA512(ctx context.Context, client *http.Client, rawURL, destPath, wantSHA512 string, progress download.ProgressFunc) error {
 	if err := download.FetchFile(ctx, download.Options{
 		URL:        rawURL,
 		DestPath:   destPath,
 		SkipSHA256: true,
 		HTTPClient: client,
 		MaxRetries: 3,
+		Progress:   progress,
 	}); err != nil {
 		return err
 	}

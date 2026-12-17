@@ -45,7 +45,7 @@ try {
         Reset-SandboxAppState
         Invoke-BenchCase -CaseId "f2-r$round-race-all-codex" -Suite 'f2' -Round $round -Dimension 'mirror-race' -Target 'codex-cli' -Mirror 'all-open-race' -AssertZeroConfigWrite -Body {
             $r = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'codex-cli') -TimeoutSec 420
-            $cacheMB = Get-DirectorySizeMB (Join-Path $env:LOCALAPPDATA 'agent-onboard\npm-cache')
+            $cacheMB = Get-DirectorySizeMB (Join-Path $env:LOCALAPPDATA 'agent-onboard\cache\npm-cache')
             $ok = ($r.ExitCode -eq 0) -and ($cacheMB -lt 1.0)
             return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "race install exit=$($r.ExitCode) npmCacheMB=$cacheMB"; Output = $r.Combined }
         }
@@ -72,7 +72,7 @@ try {
                 Set-HostsBlocklist -HostsToBlock $block
                 Invoke-BenchCase -CaseId "f2-r$round-npm-$($nr.name)-$agent" -Suite 'f2' -Round $round -Dimension 'mirror-npm' -Target $agent -Mirror $nr.name -NetworkProfile 'single-mirror' -AssertZeroConfigWrite -Body {
                     $r = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', $agent) -TimeoutSec 420
-                    $cacheMB = Get-DirectorySizeMB (Join-Path $env:LOCALAPPDATA 'agent-onboard\npm-cache')
+                    $cacheMB = Get-DirectorySizeMB (Join-Path $env:LOCALAPPDATA 'agent-onboard\cache\npm-cache')
                     $ok = ($r.ExitCode -eq 0) -and ($cacheMB -lt 1.0)
                     return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "npm=$($nr.name) exit=$($r.ExitCode) cacheMB=$cacheMB"; Output = $r.Combined }
                 }

@@ -582,18 +582,18 @@ func TestInstallRefusalIncludesLocationMinVersionAndFix(t *testing.T) {
 			})},
 			PreflightFn: func(context.Context, string, bool) (*detect.Report, map[string]*agent.DetectResult, error) {
 				return &detect.Report{
-						OS:          detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Supported: true},
-						NodeFound:   true,
-						NodeVersion: "v22.14.0",
-					}, map[string]*agent.DetectResult{
-						catalog.ComponentCodexCLI: {
-							TargetID:  catalog.ComponentCodexCLI,
-							Installed: true,
-							Managed:   false,
-							Version:   "0.118.0",
-							Location:  extBin,
-						},
-					}, nil
+					OS:          detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Supported: true},
+					NodeFound:   true,
+					NodeVersion: "v22.14.0",
+				}, map[string]*agent.DetectResult{
+					catalog.ComponentCodexCLI: {
+						TargetID:  catalog.ComponentCodexCLI,
+						Installed: true,
+						Managed:   false,
+						Version:   "0.118.0",
+						Location:  extBin,
+					},
+				}, nil
 			},
 		}
 

@@ -122,13 +122,14 @@ try {
         $bloat += $cnDir # intentional duplicate
         Set-UserPathValue (($bloat -join ';') + ';' + $origPath)
 
-        Invoke-BenchCase -CaseId 'f4-chinese-space-path-and-bloated-hkcu-path' -Suite 'f4' -Dimension 'dirty-system' -Target 'node' -AssertZeroConfigWrite -Body {
+        Invoke-BenchCase -CaseId 'f4-chinese-space-path-and-bloated-hkcu-path' -Suite 'f4' -Dimension 'dirty-system' -Target 'codex-cli' -AssertZeroConfigWrite -Body {
             Reset-SandboxAppState -KeepUserConfigs
             $r1 = Invoke-BenchProcess -FilePath $cnExe -Arguments @('doctor', '--json') -TimeoutSec 60 -WorkingDirectory $cnDir
-            $r2 = Invoke-BenchProcess -FilePath $cnExe -Arguments @('install', '--target', 'node') -TimeoutSec 300 -WorkingDirectory $cnDir
-            $r3 = Invoke-BenchProcess -FilePath $cnExe -Arguments @('uninstall', '--target', 'node', '--yes') -TimeoutSec 60 -WorkingDirectory $cnDir
-            $ok = ($r1.ExitCode -eq 0) -and ($r2.ExitCode -eq 0) -and ($r3.ExitCode -eq 0)
-            return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r2.ExitCode; Summary = "doctor=$($r1.ExitCode) install=$($r2.ExitCode) uninstall=$($r3.ExitCode)"; Output = ($r1.Combined + "`n---`n" + $r2.Combined + "`n---`n" + $r3.Combined) }
+            $r2 = Invoke-BenchProcess -FilePath $cnExe -Arguments @('install', '--target', 'codex-cli') -TimeoutSec 420 -WorkingDirectory $cnDir
+            $r3 = Invoke-BenchProcess -FilePath $cnExe -Arguments @('uninstall', '--target', 'codex-cli', '--yes') -TimeoutSec 60 -WorkingDirectory $cnDir
+            $r4 = Invoke-BenchProcess -FilePath $cnExe -Arguments @('uninstall', '--target', 'node', '--yes') -TimeoutSec 60 -WorkingDirectory $cnDir
+            $ok = ($r1.ExitCode -eq 0) -and ($r2.ExitCode -eq 0) -and ($r3.ExitCode -eq 0) -and ($r4.ExitCode -eq 0)
+            return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r2.ExitCode; Summary = "doctor=$($r1.ExitCode) install=$($r2.ExitCode) uninst_codex=$($r3.ExitCode) uninst_node=$($r4.ExitCode)"; Output = ($r1.Combined + "`n---`n" + $r2.Combined + "`n---`n" + $r3.Combined + "`n---`n" + $r4.Combined) }
         }
     } finally {
         Set-UserPathValue $origPath

@@ -125,8 +125,8 @@ record_result() {
   ts="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
   local app_dir="$HOME/.config/agent-onboard"
   local cache_mb="0"
-  if [ -d "$app_dir/npm-cache" ]; then
-    cache_mb="$(du -sm "$app_dir/npm-cache" 2>/dev/null | awk '{print $1}')"
+  if [ -d "$app_dir/cache/npm-cache" ]; then
+    cache_mb="$(du -sm "$app_dir/cache/npm-cache" 2>/dev/null | awk '{print $1}')"
   fi
   printf '{"timestamp":"%s","platform":"wsl-linux","furnace":"wsl","case_id":"%s","suite":"%s","round":%s,"dimension":"%s","target":"%s","mirror":"%s","network_profile":"%s","status":"%s","duration_ms":%s,"exit_code":%s,"disk_delta_mb":0,"npm_cache_mb":%s,"config_diff":"","path_diff":"","leak_check_pass":%s,"summary":"%s","error_snippet":"%s","artifact_path":"%s"}\n' \
     "$ts" "$(json_escape "$case_id")" "$(json_escape "$suite")" "$round" "$(json_escape "$dim")" \
@@ -218,7 +218,7 @@ run_case "wsl-doctor-clean-json" "inspect" "" "" "direct" 1 1 1 "$EXE" doctor --
 # 3. Install all 3 Linux targets (assert ZERO user config writes!)
 run_case "wsl-install-codex-cli" "install" "codex-cli" "all-open-race" "direct" 1 1 1 "$EXE" install --target codex-cli
 run_case "wsl-install-claude-cli" "install" "claude-cli" "all-open-race" "direct" 1 1 1 "$EXE" install --target claude-cli
-run_case "wsl-install-antigravity-cli" "install" "antigravity-cli" "google-cloudrun" "direct" 1 1 1 "$EXE" install --target antigravity-cli
+run_case "wsl-install-antigravity-cli" "install" "antigravity-cli" "google-cloudrun" "direct" 1 1 1 timeout 300 "$EXE" install --target antigravity-cli
 
 # 4. Offline verbatim configure & pure in-memory verify across all 3 protocols
 run_case "wsl-configure-codex" "configure" "codex-cli" "" "direct" 1 0 1 env AGENT_ONBOARD_API_KEY="$SECRET_CODEX" "$EXE" configure --target codex-cli --yes --base-url "$MOCK_HTTP/mode/ok/v1" --model gpt-5.4
@@ -394,8 +394,8 @@ run_case "wsl-deadproxy-update-check" "network-proxy" "self" "" "dead-proxy-refu
 
 reset_app_state 0
 start_proxy 18912 -latency-ms 500 -throttle-kbps 400 -drop-first-kb 512 -drop-count 1
-run_case "wsl-flaky-drop-install-node" "network-flaky" "node" "domestic-race" "latency500ms-drop1" 1 1 1 \
-  env HTTP_PROXY="http://127.0.0.1:18912" HTTPS_PROXY="http://127.0.0.1:18912" "$EXE" install --target node
+run_case "wsl-flaky-drop-install-codex" "network-flaky" "codex-cli" "domestic-race" "latency500ms-drop1" 1 1 1 \
+  env HTTP_PROXY="http://127.0.0.1:18912" HTTPS_PROXY="http://127.0.0.1:18912" "$EXE" install --target codex-cli
 [ -n "$PROXY_PID" ] && kill "$PROXY_PID" 2>/dev/null || true
 PROXY_PID=""
 

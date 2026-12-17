@@ -291,6 +291,7 @@ func (r *Runner) installAntigravityCLILocked(ctx context.Context) (ComponentInst
 		IsMusl:     isMusl,
 		HTTPClient: dlClient,
 		PathStore:  r.PathStore,
+		Progress:   r.progressLogger(i18n.T("Antigravity CLI 下载进度", "Antigravity CLI download progress")),
 	})
 	if err != nil {
 		return ComponentInstallResult{ID: catalog.ComponentAntigravityCLI, DisplayName: "Antigravity CLI", Success: false, Detail: err.Error()}, err

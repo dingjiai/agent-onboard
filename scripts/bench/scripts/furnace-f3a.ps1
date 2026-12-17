@@ -111,14 +111,14 @@ try {
     }
 
     # 5. Slow + Throttled + Mid-Stream TCP Drop Proxy (tests resumable download & retry!)
-    # Portable Node.js zip (~30 MB from domestic mirrors) exercises throttling + 2 TCP drops + Range resume inside 300s without VPN dependency.
+    # Installing codex-cli pulls Portable Node.js zip (~39 MB) + npm package from domestic mirrors, exercising throttling + 2 TCP drops + Range resume without VPN dependency.
     $flaky = Start-BenchFaultProxy -Port 18892 -LatencyMs 600 -ThrottleKB 400 -DropFirstKB 512 -DropCount 2
     try {
         Reset-SandboxAppState
         $flakyEnv = @{ HTTP_PROXY = $flaky.ProxyURL; HTTPS_PROXY = $flaky.ProxyURL }
-        Invoke-BenchCase -CaseId 'f3a-flaky-throttle-drop-install-node' -Suite 'f3a' -Dimension 'network-flaky' -Target 'node' -NetworkProfile 'latency600ms-400kbps-drop2' -AssertZeroConfigWrite -Body {
-            $r = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'node') -Env $flakyEnv -TimeoutSec 300
-            return @{ Status = $(if ($r.ExitCode -eq 0) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "flaky+drop node install exit=$($r.ExitCode) $($r.DurationMs)ms"; Output = $r.Combined }
+        Invoke-BenchCase -CaseId 'f3a-flaky-throttle-drop-install-codex' -Suite 'f3a' -Dimension 'network-flaky' -Target 'codex-cli' -NetworkProfile 'latency600ms-400kbps-drop2' -AssertZeroConfigWrite -Body {
+            $r = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'codex-cli') -Env $flakyEnv -TimeoutSec 420
+            return @{ Status = $(if ($r.ExitCode -eq 0) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "flaky+drop codex install exit=$($r.ExitCode) $($r.DurationMs)ms"; Output = $r.Combined }
         }
     } finally {
         try { $flaky.Process.Kill() } catch {}
