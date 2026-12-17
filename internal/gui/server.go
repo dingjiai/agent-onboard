@@ -244,7 +244,37 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("/api/heartbeat", s.withAuth(http.MethodPost, s.handleHeartbeat))
 	mux.HandleFunc("/api/shutdown", s.withAuth(http.MethodPost, s.handleShutdown))
 
-	s.httpServer = &http.Server{Handler: s.hostGuard(mux), ReadHeaderTimeout: 10 * time.Second}
+	// Track unused StateNew connections (e.g., browser/http.Transport speculative
+	// preconnects) so Shutdown closes them immediately instead of waiting for
+	// net/http's 5s StateNew grace period to outlast our 3s Shutdown timeout.
+	var newConnsMu sync.Mutex
+	newConns := make(map[net.Conn]struct{})
+	s.httpServer = &http.Server{
+		Handler:           s.hostGuard(mux),
+		ReadHeaderTimeout: 10 * time.Second,
+		ConnState: func(c net.Conn, st http.ConnState) {
+			newConnsMu.Lock()
+			if st == http.StateNew {
+				if s.closing.Load() {
+					newConnsMu.Unlock()
+					_ = c.Close()
+					return
+				}
+				newConns[c] = struct{}{}
+			} else {
+				delete(newConns, c)
+			}
+			newConnsMu.Unlock()
+		},
+	}
+	s.httpServer.RegisterOnShutdown(func() {
+		newConnsMu.Lock()
+		for c := range newConns {
+			_ = c.Close()
+			delete(newConns, c)
+		}
+		newConnsMu.Unlock()
+	})
 
 	falseVal := false
 	p := ui.NewPrinter(strings.NewReader(""), s.hub, s.hub)
@@ -351,6 +381,9 @@ func (s *Server) Close() error {
 	s.shutdownOnce.Do(func() {
 		// Mark closing BEFORE win.Close() so canClose() returns true and never deadlocks.
 		s.closing.Store(true)
+		// Disable keep-alives before waking in-flight handlers via shutdownCh so
+		// connections exit serve() instead of looping back into readRequest().
+		s.httpServer.SetKeepAlivesEnabled(false)
 		s.clearUpdateCache()
 
 		s.nativeMu.Lock()
@@ -391,6 +424,9 @@ func (s *Server) Close() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		closeErr = s.httpServer.Shutdown(ctx)
+		if closeErr != nil {
+			_ = s.httpServer.Close()
+		}
 
 		s.stageMu.Lock()
 		if s.stagedUpdate != nil {
