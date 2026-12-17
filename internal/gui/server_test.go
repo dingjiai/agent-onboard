@@ -2026,6 +2026,71 @@ func TestGUIUpdateEndpointSelfUpdateOnly(t *testing.T) {
 			t.Fatalf("expected download in unwritable dir to fail with writable-dir hint, got %s", recDl.Body.String())
 		}
 	})
+
+	t.Run("update errors scrub secrets and session token from both UI logs and JSON", func(t *testing.T) {
+		const secretKey = "sk-gui-update-secret-9876543210"
+		const sessTok = "gui-session-secret-token-abcdef1234567890"
+		direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Alive: true}
+		errClient := &http.Client{
+			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, fmt.Errorf("upstream failed token=%s Bearer %s", sessTok, secretKey)
+			}),
+		}
+
+		for _, tc := range []struct {
+			name      string
+			unwritten bool
+		}{
+			{name: "writable_dir", unwritten: false},
+			{name: "unwritable_dir", unwritten: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				appHome := t.TempDir()
+				exePath := filepath.Join(t.TempDir(), "agent-onboard.exe")
+				if tc.unwritten {
+					blocker := filepath.Join(t.TempDir(), "blocked")
+					if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					exePath = filepath.Join(blocker, "agent-onboard.exe")
+				} else if err := os.WriteFile(exePath, []byte("exe"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+
+				var logOut bytes.Buffer
+				printer := ui.NewPrinter(strings.NewReader(""), &logOut, &logOut)
+				printer.RegisterSecret(secretKey)
+				eng := &engine.Engine{
+					Version:           "0.2.0",
+					UI:                printer,
+					Registry:          agent.NewRegistry(codex.NewCLI()),
+					AppHome:           appHome,
+					UpdateManifestURL: "https://example.invalid/manifest.json",
+					HTTPClient:        errClient,
+					ProxyOverride:     &direct,
+					ExePathFn:         func() (string, error) { return exePath, nil },
+				}
+				srv, err := NewServer(Options{Engine: eng, NoOpen: true, Token: sessTok})
+				if err != nil {
+					t.Fatalf("NewServer: %v", err)
+				}
+				t.Cleanup(func() { _ = srv.Close() })
+
+				rec := httptest.NewRecorder()
+				srv.handleUpdate(rec, httptest.NewRequest(http.MethodPost, "/api/update", strings.NewReader(`{}`)))
+				body := rec.Body.String()
+				logged := logOut.String()
+				for _, leak := range []string{secretKey, sessTok} {
+					if strings.Contains(body, leak) {
+						t.Fatalf("JSON error leaked %q: %s", leak, body)
+					}
+					if strings.Contains(logged, leak) {
+						t.Fatalf("UI log leaked %q: %s", leak, logged)
+					}
+				}
+			})
+		}
+	})
 }
 
 func TestGUIUpdatesOnlyDoesNotMutateUpdateBaseTargets(t *testing.T) {

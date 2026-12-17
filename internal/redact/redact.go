@@ -76,6 +76,7 @@ var DefaultSecretEnvVars = []string{
 	"ANTHROPIC_AUTH_TOKEN",
 	"CLAUDE_CODE_OAUTH_TOKEN",
 	"GEMINI_API_KEY",
+	"AGY_LLM_GATEWAY_API_KEY",
 }
 
 // CollectEnvSecrets merges explicit secrets with values from DefaultSecretEnvVars,

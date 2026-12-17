@@ -435,7 +435,7 @@ func (r *Runner) installNpmTargetLocked(
 						Cause: i18n.Tf("当前生效的是外部安装的副本%s，普通安装不会自动覆盖或切换默认入口。", "The active copy is an external installation%s; standard install will not overwrite or switch your default command automatically.", locNote),
 						Fix: []string{
 							i18n.T("若希望继续使用当前外部副本，请通过原安装方式（如全局 npm）更新。", "To keep using this external copy, update it through its original installation method (such as global npm)."),
-							i18n.T("若希望由 agent-onboard 接管，请在图形界面组件详情或运行 agent-onboard --cli 进入「[2] 检查更新」后明确选择「另装并切换」。", "To switch to a managed copy, open component details in the GUI or run `agent-onboard --cli` -> [2] Check Updates and explicitly choose 'Install and switch'."),
+							i18n.Tf("若希望由 agent-onboard 接管，请在图形界面组件详情或运行 agent-onboard --cli 进入 %s 菜单后选择「[1]」切换为托管版。", "To switch to a managed copy, open component details in the GUI or run `agent-onboard --cli`, select %s, and choose [1] to switch to a managed copy.", meta.DisplayName),
 						},
 					}
 				}

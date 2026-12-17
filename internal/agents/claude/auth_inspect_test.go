@@ -282,4 +282,64 @@ func TestClaudeInspectAuthStates(t *testing.T) {
 			t.Fatalf("expected PrepareOfficialLogin env conflict warning even without settings.json, got prep=%+v err=%v", prep, err)
 		}
 	})
+
+	t.Run("symmetric_floor_conflicts_for_cloud_switches_skip_auth_and_top_keys", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			settings string
+			wantKey  string
+		}{
+			{"api_key_helper", `{"apiKeyHelper":"/usr/bin/key.sh"}`, "apiKeyHelper"},
+			{"api_base_url", `{"apiBaseUrl":"https://legacy.example.com"}`, "apiBaseUrl"},
+			{"use_gateway", `{"env":{"CLAUDE_CODE_USE_GATEWAY":"1"}}`, "CLAUDE_CODE_USE_GATEWAY"},
+			{"use_mantle", `{"env":{"CLAUDE_CODE_USE_MANTLE":"true"}}`, "CLAUDE_CODE_USE_MANTLE"},
+			{"skip_bedrock_auth", `{"env":{"CLAUDE_CODE_SKIP_BEDROCK_AUTH":"1"}}`, "CLAUDE_CODE_SKIP_BEDROCK_AUTH"},
+		} {
+			t.Run("oauth_with_"+tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				_ = os.WriteFile(filepath.Join(dir, credentialsFileName), []byte(`{"claudeAiOauth":{"accessToken":"oat-valid"}}`), 0o600)
+				_ = os.WriteFile(filepath.Join(dir, settingsFileName), []byte(tc.settings), 0o600)
+				w := NewClaudeWriter(dir)
+				w.StatePath = filepath.Join(dir, stateFileName)
+				w.LookupEnv = func(string) string { return "" }
+				st, err := w.InspectAuth()
+				if err != nil || st.State != config.CredConflict || !strings.Contains(st.ConflictReason, tc.wantKey) {
+					t.Fatalf("InspectAuth(%s + OAuth) = (%+v, %v), want CredConflict mentioning %s", tc.name, st, err, tc.wantKey)
+				}
+				if _, err := w.PrepareOfficialLogin(); err != nil {
+					t.Fatalf("PrepareOfficialLogin(%s): %v", tc.name, err)
+				}
+				if stAfter, err := w.InspectAuth(); err != nil || stAfter.State != config.CredOfficialOAuth {
+					t.Fatalf("InspectAuth after PrepareOfficialLogin(%s) = (%+v, %v), want CredOfficialOAuth", tc.name, stAfter, err)
+				}
+			})
+		}
+
+		// Complete API Key + CLAUDE_CODE_USE_GATEWAY -> CredConflict before Write, CredAPIKey after Write.
+		dirAPI := t.TempDir()
+		_ = os.WriteFile(filepath.Join(dirAPI, settingsFileName), []byte(`{"env":{"ANTHROPIC_BASE_URL":"https://relay.example.com","ANTHROPIC_AUTH_TOKEN":"tok-1","CLAUDE_CODE_USE_GATEWAY":"1"}}`), 0o600)
+		wAPI := NewClaudeWriter(dirAPI)
+		wAPI.StatePath = filepath.Join(dirAPI, stateFileName)
+		wAPI.LookupEnv = func(string) string { return "" }
+		if st, err := wAPI.InspectAuth(); err != nil || st.State != config.CredConflict || !strings.Contains(st.ConflictReason, "CLAUDE_CODE_USE_GATEWAY") {
+			t.Fatalf("InspectAuth(API key + USE_GATEWAY) = (%+v, %v), want CredConflict", st, err)
+		}
+		if _, err := wAPI.Write(config.WriteOptions{BaseURL: "https://relay.example.com", APIKey: "tok-1", Model: "claude-sonnet-4-5"}); err != nil {
+			t.Fatalf("Write(clean USE_GATEWAY): %v", err)
+		}
+		if stAfter, err := wAPI.InspectAuth(); err != nil || stAfter.State != config.CredAPIKey {
+			t.Fatalf("InspectAuth after Write = (%+v, %v), want CredAPIKey", stAfter, err)
+		}
+
+		// Inactive switch values ("0" / "false") and non-routing feature switches must NOT trigger false conflicts.
+		dirBenign := t.TempDir()
+		_ = os.WriteFile(filepath.Join(dirBenign, credentialsFileName), []byte(`{"claudeAiOauth":{"accessToken":"oat-valid"}}`), 0o600)
+		_ = os.WriteFile(filepath.Join(dirBenign, settingsFileName), []byte(`{"env":{"CLAUDE_CODE_USE_BEDROCK":"0","CLAUDE_CODE_SKIP_BEDROCK_AUTH":"false","CLAUDE_CODE_USE_POWERSHELL_TOOL":"1","CLAUDE_CODE_SKIP_PROMPT_HISTORY":"1"}}`), 0o600)
+		wBenign := NewClaudeWriter(dirBenign)
+		wBenign.StatePath = filepath.Join(dirBenign, stateFileName)
+		wBenign.LookupEnv = func(string) string { return "" }
+		if st, err := wBenign.InspectAuth(); err != nil || st.State != config.CredOfficialOAuth {
+			t.Fatalf("benign switches must not trigger CredConflict, got (%+v, %v)", st, err)
+		}
+	})
 }

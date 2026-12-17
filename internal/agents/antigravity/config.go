@@ -76,15 +76,37 @@ func NewWriter(configDir string) *AntigravityWriter {
 	}
 }
 
+var agyGatewayEnvVars = []string{
+	"AGY_LLM_GATEWAY_URL",
+	"AGY_LLM_GATEWAY_API_KEY",
+	"AGY_LLM_GATEWAY_WIRE_PROTOCOL",
+	"AGY_LLM_GATEWAY_MODELS",
+	"AGY_LLM_GATEWAY_HEADERS",
+	"AGY_LLM_GATEWAY_CA_CERT",
+}
+
 func (w *AntigravityWriter) lookupEnv(key string) string {
 	if lookupEnvFn != nil {
-		v, _ := lookupEnvFn(key)
+		v, ok := lookupEnvFn(key)
+		if !ok {
+			return ""
+		}
 		return strings.TrimSpace(v)
 	}
 	if w != nil && w.LookupEnv != nil {
 		return strings.TrimSpace(w.LookupEnv(key))
 	}
 	return strings.TrimSpace(os.Getenv(key))
+}
+
+func (w *AntigravityWriter) gatewayEnvConflicts() []string {
+	var conflicts []string
+	for _, k := range agyGatewayEnvVars {
+		if w.lookupEnv(k) != "" {
+			conflicts = append(conflicts, k)
+		}
+	}
+	return conflicts
 }
 
 // DefaultRules returns Antigravity CLI's declarative onboarding & power-up presets.
@@ -703,6 +725,18 @@ func (w *AntigravityWriter) InspectAuth() (config.AuthStatus, error) {
 		}, nil
 	}
 	if oauthPresent {
+		if gwEnv := w.gatewayEnvConflicts(); len(gwEnv) > 0 {
+			return config.AuthStatus{
+				State:        config.CredConflict,
+				Model:        model,
+				OAuthPresent: true,
+				ConflictReason: i18n.Tf(
+					"检测到环境变量（%s）与官方 Google 登录冲突，会覆盖本地配置并劫持 Antigravity 网关请求；请先清理上述系统/用户环境变量后重启终端。",
+					"Environment variable(s) (%s) conflict with your official Google login and override local Antigravity gateway settings; remove them from your OS/user environment and reopen your terminal.",
+					strings.Join(gwEnv, ", "),
+				),
+			}, nil
+		}
 		return config.AuthStatus{State: config.CredOfficialOAuth, Model: model, OAuthPresent: true}, nil
 	}
 	return config.AuthStatus{State: config.CredUnconfigured, Model: model}, nil
@@ -949,6 +983,13 @@ func (w *AntigravityWriter) PrepareOfficialLogin() (*config.WriteResult, error) 
 	}
 	if adminWarn := w.checkAdminSettingsWarning(); adminWarn != "" {
 		res.Warnings = append(res.Warnings, adminWarn)
+	}
+	if gwEnv := w.gatewayEnvConflicts(); len(gwEnv) > 0 {
+		res.Warnings = append(res.Warnings, i18n.Tf(
+			"检测到系统/进程环境变量中仍存在冲突变量（%s），请手动清理并重启终端以确保官方 Google 登录生效。",
+			"Conflicting OS/process environment variable(s) (%s) are still set; remove them manually and reopen your terminal for official Google login to take effect.",
+			strings.Join(gwEnv, ", "),
+		))
 	}
 	return res, nil
 }

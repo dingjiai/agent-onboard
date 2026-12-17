@@ -413,7 +413,7 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 		}
 		return &ui.UserError{
 			Title: i18n.Tf("%s 安装后验证失败", "%s post-install verification failed", label),
-			Cause: i18n.Tf("执行 %s --version 失败：%v（%s）", "Failed to run %s --version: %v (%s)", installedBin, verErr, strings.TrimSpace(verOut)),
+			Cause: i18n.Tf("执行 %s --version 失败：%v（%s）", "Failed to run %s --version: %v (%s)", installedBin, verErr, strings.TrimSpace(redact.ScrubLogText(verOut))),
 			Fix:   []string{i18n.Tf("请尝试重新打开一个终端窗口后输入 %s --version 检查。", "Try opening a new terminal window and running %s --version to verify.", binName)},
 			Err:   verErr,
 		}

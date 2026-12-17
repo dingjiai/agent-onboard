@@ -347,15 +347,16 @@ func TestCollectEnvSecretsIncludesGeminiFiltersShortAndDedupes(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	t.Setenv("GEMINI_API_KEY", "custom-gemini-token-998877")
+	t.Setenv("AGY_LLM_GATEWAY_API_KEY", "agy-gateway-secret-445566")
 	t.Setenv("OPENAI_API_KEY", "short")
 	t.Setenv("ANTHROPIC_API_KEY", "custom-gemini-token-998877")
 
 	got := CollectEnvSecrets("explicit-secret-123456", "explicit-secret-123456", "tiny")
-	if len(got) != 2 {
-		t.Fatalf("CollectEnvSecrets = %v, want 2 deduped secrets", got)
+	if len(got) != 3 {
+		t.Fatalf("CollectEnvSecrets = %v, want 3 deduped secrets", got)
 	}
-	scrubbed := ScrubLogText("leak custom-gemini-token-998877 and explicit-secret-123456", "explicit-secret-123456")
-	if strings.Contains(scrubbed, "custom-gemini-token-998877") || strings.Contains(scrubbed, "explicit-secret-123456") {
+	scrubbed := ScrubLogText("leak custom-gemini-token-998877 agy-gateway-secret-445566 and explicit-secret-123456", "explicit-secret-123456")
+	if strings.Contains(scrubbed, "custom-gemini-token-998877") || strings.Contains(scrubbed, "agy-gateway-secret-445566") || strings.Contains(scrubbed, "explicit-secret-123456") {
 		t.Fatalf("ScrubLogText leaked secret: %q", scrubbed)
 	}
 }

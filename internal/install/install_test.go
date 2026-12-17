@@ -1775,12 +1775,20 @@ func TestNpmPackageInstallerVerifyBeforePathForMultipleAgents(t *testing.T) {
 					if pathStore.val != existingPath {
 						t.Errorf("PATH was mutated before --version check: %q", pathStore.val)
 					}
-					return "", errors.New("probe failed")
+					return "fatal: Authorization: Bearer sk-npm-ver-secret-1234567890", errors.New("probe failed")
 				},
 			}
 
-			if err := inst.Install(context.Background()); err == nil {
+			err := inst.Install(context.Background())
+			if err == nil {
 				t.Fatalf("expected %s Install to fail on --version error", tc.agentID)
+			}
+			var ue *ui.UserError
+			if !errors.As(err, &ue) {
+				t.Fatalf("expected *ui.UserError on --version error, got %T", err)
+			}
+			if strings.Contains(ue.Cause, "sk-npm-ver-secret-1234567890") {
+				t.Fatalf("UserError.Cause leaked secret from --version output: %q", ue.Cause)
 			}
 			if pathStore.val != existingPath {
 				t.Fatalf("pathStore mutated on --version fail: got %q want %q", pathStore.val, existingPath)

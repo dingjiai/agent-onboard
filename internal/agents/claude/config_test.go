@@ -617,3 +617,37 @@ func TestClaudePresetControlsAndDiskReflection(t *testing.T) {
 		t.Fatalf("expected disabled showThinkingSummaries=false, got %+v", byKey["showThinkingSummaries"])
 	}
 }
+
+func TestClaudeWriteWarnsAndPreservesOAuthTokenWithoutLeakingSecret(t *testing.T) {
+	home := t.TempDir()
+	w := NewClaudeWriter(home)
+	w.StatePath = filepath.Join(home, stateFileName)
+	settingsPath := filepath.Join(home, settingsFileName)
+
+	secretOAuthTok := "sk-ant-oat01-preserve-me-secret-999999"
+	seed := `{"env":{"CLAUDE_CODE_OAUTH_TOKEN":"` + secretOAuthTok + `"}}` + "\n"
+	if err := os.WriteFile(settingsPath, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := w.Write(config.WriteOptions{
+		BaseURL: "https://relay.example.com",
+		APIKey:  "sk-ant-api-1234567890",
+		Model:   "claude-sonnet-4-5",
+	})
+	if err != nil {
+		t.Fatalf("Write() error = %v", err)
+	}
+	joined := strings.Join(res.Warnings, "\n")
+	if !strings.Contains(joined, "CLAUDE_CODE_OAUTH_TOKEN") {
+		t.Fatalf("expected conflict warning mentioning CLAUDE_CODE_OAUTH_TOKEN, got %v", res.Warnings)
+	}
+	if strings.Contains(joined, secretOAuthTok) {
+		t.Fatalf("warning leaked OAuth token value: %s", joined)
+	}
+	raw, _ := os.ReadFile(settingsPath)
+	obj, _ := config.ParseJSONObject(raw, settingsFileName)
+	if gotTok, _ := readStringMapPath(obj, []string{"env", "CLAUDE_CODE_OAUTH_TOKEN"}); gotTok != secretOAuthTok {
+		t.Fatalf("Write must NEVER silently delete env.CLAUDE_CODE_OAUTH_TOKEN, got %q", gotTok)
+	}
+}

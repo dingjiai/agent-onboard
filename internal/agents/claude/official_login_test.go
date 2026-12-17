@@ -165,12 +165,39 @@ func TestClaudeCloudRoutingSwitchesAndCustomHeadersCleanup(t *testing.T) {
 	w.StatePath = filepath.Join(home, ".claude.json")
 	settingsPath := filepath.Join(home, settingsFileName)
 
-	seed := `{"language":"chinese","model":"arn:aws:bedrock:us-east-1:123:inference-profile/claude","env":{"CLAUDE_CODE_USE_BEDROCK":"1","CLAUDE_CODE_USE_VERTEX":"1","CLAUDE_CODE_USE_FOUNDRY":"1","ANTHROPIC_CUSTOM_HEADERS":"X-Org: acme"}}` + "\n"
+	seed := `{
+  "language": "chinese",
+  "model": "arn:aws:bedrock:us-east-1:123:inference-profile/claude",
+  "apiKeyHelper": "/usr/local/bin/get-key.sh",
+  "apiBaseUrl": "https://legacy-top-level.example.com",
+  "modelPicker": {"replaceBuiltInOptions": true},
+  "modelOverrides": {"opus": "custom-opus"},
+  "fallbackModel": "claude-sonnet-4-5",
+  "env": {
+    "CLAUDE_CODE_USE_BEDROCK": "1",
+    "CLAUDE_CODE_USE_VERTEX": "1",
+    "CLAUDE_CODE_USE_FOUNDRY": "1",
+    "CLAUDE_CODE_USE_GATEWAY": "1",
+    "CLAUDE_CODE_USE_MANTLE": "1",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS": "1",
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "1",
+    "CLAUDE_CODE_SKIP_VERTEX_AUTH": "1",
+    "CLAUDE_CODE_SKIP_BEDROCK_AUTH": "1",
+    "CLAUDE_CODE_USE_POWERSHELL_TOOL": "1",
+    "CLAUDE_CODE_SKIP_PROMPT_HISTORY": "1",
+    "CLAUDE_CODE_SUBAGENT_MODEL": "stale-subagent",
+    "ANTHROPIC_SMALL_FAST_MODEL": "stale-fast",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME": "Custom Opus",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION": "Keep me",
+    "ANTHROPIC_CUSTOM_HEADERS": "X-Org: acme"
+  }
+}` + "\n"
 	if err := os.WriteFile(settingsPath, []byte(seed), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	// Write must strip cloud routing switches with a warning while preserving ANTHROPIC_CUSTOM_HEADERS.
+	// Write must strip all 7 CLAUDE_CODE_USE_* switches, CLAUDE_CODE_SKIP_*_AUTH (sorted), apiKeyHelper/apiBaseUrl,
+	// and stale secondary model keys while preserving feature switches, ANTHROPIC_CUSTOM_HEADERS, and T4 advanced fields.
 	writeRes, err := w.Write(config.WriteOptions{
 		BaseURL: "https://relay.example.com",
 		APIKey:  "sk-ant-relay-key",
@@ -185,19 +212,55 @@ func TestClaudeCloudRoutingSwitchesAndCustomHeadersCleanup(t *testing.T) {
 			t.Fatalf("expected warning mentioning %s, got %v", k, writeRes.Warnings)
 		}
 	}
-	raw, _ := os.ReadFile(settingsPath)
-	obj, _ := config.ParseJSONObject(raw, settingsFileName)
-	env, _ := obj["env"].(map[string]any)
-	for _, k := range claudeCloudRoutingEnvKeys {
-		if _, exists := env[k]; exists {
-			t.Fatalf("Write must clear cloud routing switch %s, got %v", k, env)
+	// Dynamically matched CLAUDE_CODE_SKIP_*_AUTH keys must appear in deterministic sorted order.
+	bedIdx := strings.Index(joinedWarnings, "CLAUDE_CODE_SKIP_BEDROCK_AUTH")
+	vtxIdx := strings.Index(joinedWarnings, "CLAUDE_CODE_SKIP_VERTEX_AUTH")
+	if bedIdx < 0 || vtxIdx < 0 || bedIdx >= vtxIdx {
+		t.Fatalf("expected deterministic sorted CLAUDE_CODE_SKIP_*_AUTH in warnings, got %v", writeRes.Warnings)
+	}
+	for _, topKey := range claudeTopConflictKeys {
+		if !strings.Contains(joinedWarnings, topKey) {
+			t.Fatalf("expected warning mentioning %s, got %v", topKey, writeRes.Warnings)
 		}
 	}
-	if env["ANTHROPIC_CUSTOM_HEADERS"] != "X-Org: acme" {
-		t.Fatalf("Write must preserve user ANTHROPIC_CUSTOM_HEADERS, got %v", env["ANTHROPIC_CUSTOM_HEADERS"])
+	raw, _ := os.ReadFile(settingsPath)
+	obj, _ := config.ParseJSONObject(raw, settingsFileName)
+	for _, topKey := range claudeTopConflictKeys {
+		if _, exists := obj[topKey]; exists {
+			t.Fatalf("Write must clear top-level %s, got %v", topKey, obj)
+		}
+	}
+	// T4 boundary: cc-switch advanced fields must remain untouched.
+	for _, preservedTop := range []string{"modelPicker", "modelOverrides", "fallbackModel"} {
+		if _, exists := obj[preservedTop]; !exists {
+			t.Fatalf("Write must preserve T4 advanced field %s, got %v", preservedTop, obj)
+		}
+	}
+	env, _ := obj["env"].(map[string]any)
+	for _, k := range append(append([]string(nil), claudeCloudRoutingEnvKeys...),
+		"CLAUDE_CODE_SKIP_BEDROCK_AUTH", "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+		"CLAUDE_CODE_SUBAGENT_MODEL", "ANTHROPIC_SMALL_FAST_MODEL",
+	) {
+		if _, exists := env[k]; exists {
+			t.Fatalf("Write must clear %s, got %v", k, env)
+		}
+	}
+	for _, preservedEnv := range []string{
+		"CLAUDE_CODE_USE_POWERSHELL_TOOL",
+		"CLAUDE_CODE_SKIP_PROMPT_HISTORY",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL_NAME",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION",
+		"ANTHROPIC_CUSTOM_HEADERS",
+	} {
+		if _, exists := env[preservedEnv]; !exists {
+			t.Fatalf("Write must preserve %s, got %v", preservedEnv, env)
+		}
 	}
 
-	// PrepareOfficialLogin must clear cloud routing switches, ANTHROPIC_CUSTOM_HEADERS, and top-level model.
+	// Direct PrepareOfficialLogin (without Write running first) must clean all 7 CLAUDE_CODE_USE_*,
+	// CLAUDE_CODE_SKIP_*_AUTH, apiKeyHelper/apiBaseUrl, ANTHROPIC_CUSTOM_HEADERS,
+	// CLAUDE_CODE_SUBAGENT_MODEL, ANTHROPIC_SMALL_FAST_MODEL, and top-level model,
+	// while preserving user feature switches and T4 advanced fields.
 	if err := os.WriteFile(settingsPath, []byte(seed), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -210,13 +273,33 @@ func TestClaudeCloudRoutingSwitchesAndCustomHeadersCleanup(t *testing.T) {
 	}
 	raw2, _ := os.ReadFile(settingsPath)
 	obj2, _ := config.ParseJSONObject(raw2, settingsFileName)
-	if _, hasModel := obj2["model"]; hasModel {
-		t.Fatalf("expected top-level model cleared when cloud switches are removed, got %+v", obj2)
+	for _, removedTop := range []string{"model", "apiKeyHelper", "apiBaseUrl"} {
+		if _, exists := obj2[removedTop]; exists {
+			t.Fatalf("expected top-level %s cleared by PrepareOfficialLogin, got %+v", removedTop, obj2)
+		}
 	}
-	if _, hasEnv := obj2["env"]; hasEnv {
-		t.Fatalf("expected empty env map pruned after clearing all conflicting keys, got %+v", obj2)
+	for _, preservedTop := range []string{"language", "modelPicker", "modelOverrides", "fallbackModel"} {
+		if _, exists := obj2[preservedTop]; !exists {
+			t.Fatalf("expected %s preserved by PrepareOfficialLogin, got %+v", preservedTop, obj2)
+		}
 	}
-	if obj2["language"] != "chinese" {
-		t.Fatalf("unrelated language key lost: %+v", obj2)
+	env2, _ := obj2["env"].(map[string]any)
+	for _, removedEnv := range append(append([]string(nil), claudeCloudRoutingEnvKeys...),
+		"CLAUDE_CODE_SKIP_BEDROCK_AUTH", "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+		"CLAUDE_CODE_SUBAGENT_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_CUSTOM_HEADERS",
+	) {
+		if _, exists := env2[removedEnv]; exists {
+			t.Fatalf("expected env.%s cleared by PrepareOfficialLogin, got %+v", removedEnv, env2)
+		}
+	}
+	for _, preservedEnv := range []string{
+		"CLAUDE_CODE_USE_POWERSHELL_TOOL",
+		"CLAUDE_CODE_SKIP_PROMPT_HISTORY",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL_NAME",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION",
+	} {
+		if _, exists := env2[preservedEnv]; !exists {
+			t.Fatalf("expected env.%s preserved by PrepareOfficialLogin, got %+v", preservedEnv, env2)
+		}
 	}
 }

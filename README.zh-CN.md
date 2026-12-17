@@ -166,7 +166,7 @@ scripts/, web/, winres/    引导脚本 install.ps1 与 install.sh、发布/R2 �
 
 ## 本地开发、测试与贡献
 
-需要 **Go 1.23+**（见 [go.mod](go.mod)；CI 锁定 Go 1.23，若本机安装了更高版本 Go，提交前可用 `GOTOOLCHAIN=go1.23.6 gofmt -l .` 核对格式）。所有 Go 单元测试均运行在严格隔离的临时目录（`t.TempDir()`、`httptest.NewServer`）中，绝不触碰宿主机 `~/.codex`、`~/.claude`、`~/.claude.json`、`~/.gemini/antigravity-cli`、`%LOCALAPPDATA%\agent-onboard` 或 `HKCU\Environment\Path`：
+需要 **Go 1.23+**（见 [go.mod](go.mod)；CI 锁定 Go 1.23，若本机安装了更高版本 Go，提交前可用 `GOTOOLCHAIN=go1.23.6 gofmt -l .` 核对格式）。所有 Go 单元测试均运行在严格隔离的临时目录（`t.TempDir()`、`httptest.NewServer`）中，绝不触碰宿主机 `~/.codex`、`~/.claude`、`~/.claude.json`、`~/.gemini/config`、`~/.gemini/antigravity-cli`、`%LOCALAPPDATA%\agent-onboard` 或 `HKCU\Environment\Path`：
 
 ```powershell
 # 1. 格式、静态检查与隔离竞态单测（CI 另覆盖 6 平台交叉 vet 与静态构建）

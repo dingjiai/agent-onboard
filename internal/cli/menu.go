@@ -7,8 +7,6 @@ import (
 	"io"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/catalog"
@@ -16,11 +14,8 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/inspect"
-	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
-
-const selfUpdateCheckTimeout = 5 * time.Second
 
 func menuRegistry(eng *engine.Engine) *agent.Registry {
 	if eng != nil && eng.Registry != nil {
@@ -164,6 +159,9 @@ func maskKeyPrefix(raw string) string {
 }
 
 func formatAuthCheckTags(tg engine.TargetStatus) string {
+	if tg.CredentialState == config.CredConflict {
+		return "⚠ " + i18n.T("认证冲突", "Auth conflict")
+	}
 	hasAPIKey := tg.KeyConfigured || (tg.SavedProfile != nil && tg.SavedProfile.HasKey)
 	hasOAuth := tg.OAuthConfigured || tg.CredentialState == config.CredOfficialOAuth
 	var tags []string
@@ -177,6 +175,9 @@ func formatAuthCheckTags(tg engine.TargetStatus) string {
 }
 
 func formatCitizenAuthSummary(eng *engine.Engine, tg engine.TargetStatus) (ui.StatusKind, string) {
+	if tg.CredentialState == config.CredConflict {
+		return ui.StatusWarn, i18n.T("认证冲突", "Auth conflict")
+	}
 	hasAPIKey := tg.KeyConfigured || (tg.SavedProfile != nil && tg.SavedProfile.HasKey)
 	hasOAuth := tg.OAuthConfigured || tg.CredentialState == config.CredOfficialOAuth
 	var parts []string
@@ -235,9 +236,13 @@ func formatHomeOverviewLines(targets []engine.TargetStatus) []string {
 	return lines
 }
 
-func printCitizenHomeMenu(ctx context.Context, eng *engine.Engine) []engine.TargetStatus {
+func printCitizenHomeMenu(ctx context.Context, eng *engine.Engine) ([]engine.TargetStatus, error) {
+	summary, err := eng.InspectDeviceWithOptions(ctx, engine.InspectOptions{})
+	if err != nil {
+		return nil, err
+	}
 	var targets []engine.TargetStatus
-	if summary, err := eng.InspectDeviceWithOptions(ctx, engine.InspectOptions{}); err == nil && summary != nil {
+	if summary != nil {
 		targets = sortTargetsLikeGUI(summary.Targets)
 	}
 	overview := formatHomeOverviewLines(targets)
@@ -262,7 +267,7 @@ func printCitizenHomeMenu(ctx context.Context, eng *engine.Engine) []engine.Targ
 		Tier:        ui.MenuTierMuted,
 	})
 	eng.UI.MenuWithOverview("agent-onboard", formatMenuVersion(eng.Version), overview, items)
-	return targets
+	return targets, nil
 }
 
 func printCitizenHomeReturnHint(eng *engine.Engine, targets []engine.TargetStatus) {
@@ -280,7 +285,10 @@ func printCitizenHomeReturnHint(eng *engine.Engine, targets []engine.TargetStatu
 
 func runModularMenu(ctx context.Context, eng *engine.Engine) error {
 	eng.UI.ClearScreen()
-	targets := printCitizenHomeMenu(ctx, eng)
+	targets, err := printCitizenHomeMenu(ctx, eng)
+	if err != nil {
+		return err
+	}
 
 	needRedraw := false
 	for {
@@ -290,7 +298,10 @@ func runModularMenu(ctx context.Context, eng *engine.Engine) error {
 		if needRedraw {
 			if eng.UI.CanClearScreen() {
 				eng.UI.ClearScreen()
-				targets = printCitizenHomeMenu(ctx, eng)
+				targets, err = printCitizenHomeMenu(ctx, eng)
+				if err != nil {
+					return err
+				}
 			} else {
 				printCitizenHomeReturnHint(eng, targets)
 			}
@@ -319,6 +330,9 @@ func runModularMenu(ctx context.Context, eng *engine.Engine) error {
 			return normalizeMenuExitErr(readErr)
 		}
 		if opErr != nil {
+			if errors.Is(opErr, io.EOF) {
+				return nil
+			}
 			eng.UI.RenderError(opErr)
 			if eng.UI.CanClearScreen() {
 				if pErr := waitReturnToMain(eng.UI); pErr != nil {
@@ -516,11 +530,15 @@ func buildCitizenOverviewRows(eng *engine.Engine, summary *engine.DeviceSummary,
 	}
 
 	authSt, authVal := formatCitizenAuthSummary(eng, tg)
-	rows = append(rows, ui.CardRow{
+	authRow := ui.CardRow{
 		Label:  i18n.T("登录认证", "Login & Auth"),
 		Status: authSt,
 		Value:  authVal,
-	})
+	}
+	if tg.CredentialState == config.CredConflict {
+		authRow.Subtext = strings.TrimSpace(tg.ConflictReason)
+	}
+	rows = append(rows, authRow)
 
 	if len(tg.RecommendedDeps) > 0 {
 		parts := make([]string, 0, len(tg.RecommendedDeps))
@@ -580,8 +598,8 @@ func evaluateCitizenPrimary(summary *engine.DeviceSummary, tg engine.TargetStatu
 					missingDepNames = append(missingDepNames, d.Name)
 				} else {
 					manualBelowMin = append(manualBelowMin, i18n.Tf(
-						"已检测到外部 %s %s，低于 %s 要求的最低版本 %s，请先通过原方式升级。",
-						"External %s %s is below the minimum %s required by %s; please upgrade it via its original method.",
+						"已检测到外部 %[1]s %[2]s，低于 %[3]s 要求的最低版本 %[4]s，请先通过原方式升级。",
+						"External %[1]s %[2]s is below the minimum %[4]s required by %[3]s; please upgrade it via its original method.",
 						d.Name, formatMenuVersion(d.Version), tg.DisplayName, d.MinVersion,
 					))
 				}
@@ -650,8 +668,13 @@ func evaluateCitizenPrimary(summary *engine.DeviceSummary, tg engine.TargetStatu
 
 	if len(act.autoUpdateIDs) > 0 || len(act.externalNpmIDs) > 0 {
 		act.mode = primaryUpdate
-		act.item.Title = i18n.T("一键更新", "One-Click Update")
-		act.item.Badge = i18n.T("可更新", "Update")
+		if len(act.autoUpdateIDs) == 0 {
+			act.item.Title = i18n.T("另装托管版并切换", "Install Managed & Switch")
+			act.item.Badge = i18n.T("可切换托管版", "Switchable")
+		} else {
+			act.item.Title = i18n.T("一键更新", "One-Click Update")
+			act.item.Badge = i18n.T("可更新", "Update")
+		}
 		act.item.BadgeStatus = ui.StatusWarn
 		act.item.Tier = ui.MenuTierPrimary
 		act.item.Desc = strings.Join(updateLabels, "  ·  ")
@@ -795,23 +818,26 @@ func execCitizenPrimary(ctx context.Context, eng *engine.Engine, summary *engine
 		}
 		return nil, nil
 	case primaryInstall:
+		var installErr error
 		if act.installMain {
 			res, err := eng.RunInstallWithDependencies(ctx, tg.TargetID)
 			renderInstallResults(eng, res)
 			if err == nil {
 				printPostInstallHint(eng, tg.TargetID)
 			}
-			return nil, err
-		}
-		if len(act.installDepIDs) > 0 {
+			installErr = err
+		} else if len(act.installDepIDs) > 0 {
 			res, err := eng.RunInstallComponents(ctx, act.installDepIDs)
 			renderInstallResults(eng, res)
 			if err == nil {
 				printPostInstallHint(eng, tg.TargetID)
 			}
-			return nil, err
+			installErr = err
 		}
-		return nil, nil
+		for _, msg := range act.manualNotices {
+			eng.UI.Warn(msg)
+		}
+		return nil, installErr
 	case primaryUpdate:
 		var firstErr error
 		if len(act.autoUpdateIDs) > 0 {
@@ -1073,7 +1099,7 @@ func runCitizenAPIKeyAction(ctx context.Context, eng *engine.Engine, adapter age
 
 func runCitizenVerifyAction(ctx context.Context, eng *engine.Engine, tg engine.TargetStatus) (acted bool, readErr error, err error) {
 	eng.UI.ClearScreen()
-	if tg.KeyConfigured || tg.Configured {
+	if tg.KeyConfigured && tg.CredentialState != config.CredOfficialOAuth {
 		items := []ui.MenuItem{
 			{Key: "1", Title: i18n.T("检测当前已保存配置", "Test Saved Config"), Desc: i18n.T("纯内存探测本地配置的连通性与可用模型", "In-memory check of saved endpoint and models")},
 			{Key: "2", Title: i18n.T("检测临时 URL + Key", "Test Temporary URL + Key"), Desc: i18n.T("纯内存临时检测，不改动本地配置", "In-memory test without changing local config")},
@@ -1158,6 +1184,9 @@ func runCitizenAccountMenu(ctx context.Context, eng *engine.Engine, targetID, fa
 		if execReadErr != nil {
 			return execReadErr, nil
 		}
+		if errors.Is(execErr, io.EOF) {
+			return io.EOF, nil
+		}
 		if execErr != nil {
 			eng.UI.RenderError(execErr)
 			acted = true
@@ -1233,6 +1262,9 @@ func runCitizenMenu(ctx context.Context, eng *engine.Engine, targetID, fallbackN
 		if execReadErr != nil {
 			return execReadErr, nil
 		}
+		if errors.Is(execErr, io.EOF) {
+			return io.EOF, nil
+		}
 		if execErr != nil {
 			eng.UI.RenderError(execErr)
 			needPause = true
@@ -1243,64 +1275,6 @@ func runCitizenMenu(ctx context.Context, eng *engine.Engine, targetID, fallbackN
 			}
 		}
 	}
-}
-
-func runMenuInstall(ctx context.Context, eng *engine.Engine) (acted bool, readErr error, err error) {
-	eng.UI.ClearScreen()
-	eng.UI.Muted(i18n.T("正在读取组件状态...", "Checking component status..."))
-	summary, sErr := eng.InspectDeviceWithOptions(ctx, engine.InspectOptions{ComponentsOnly: true})
-	var components []engine.InstallComponentInfo
-	var items []ui.MenuItem
-
-	if sErr == nil && summary != nil && len(summary.Targets) > 0 {
-		rich := eng.UI.RichStyle()
-		for idx, tg := range summary.Targets {
-			components = append(components, engine.InstallComponentInfo{
-				ID: tg.TargetID, Kind: tg.Kind, TargetID: tg.TargetID, DisplayName: tg.DisplayName,
-				Installed: tg.Installed, Managed: tg.Managed, Version: tg.Version, Location: tg.Location,
-			})
-			badge, badgeSt := targetMenuBadge(tg)
-			items = append(items, ui.MenuItem{
-				Key: strconv.Itoa(idx + 1), Title: tg.DisplayName,
-				Desc: inspect.FormatTargetDepsSummary(tg.RequiredDeps, rich), Badge: badge, BadgeStatus: badgeSt,
-			})
-		}
-	} else {
-		components = eng.ListInstallableComponents(ctx)
-		for i, c := range components {
-			badge, badgeSt := i18n.T("未安装", "Not installed"), ui.StatusMuted
-			if c.Installed {
-				badge, badgeSt = i18n.T("已安装", "Installed"), ui.StatusOK
-				if c.Version != "" {
-					badge = i18n.T("已安装 ", "Installed ") + c.Version
-				}
-			}
-			items = append(items, ui.MenuItem{
-				Key: strconv.Itoa(i + 1), Title: c.DisplayName, Desc: c.Description, Badge: badge, BadgeStatus: badgeSt,
-			})
-		}
-	}
-	if len(components) == 0 {
-		eng.UI.ClearScreen()
-		return false, nil, errors.New(i18n.T("当前没有可安装的组件", "no installable components available"))
-	}
-
-	items = append(items, ui.MenuItem{Key: "0", Title: i18n.T("返回", "Back"), SpaceBefore: true})
-	eng.UI.ClearScreen()
-	eng.UI.Menu(
-		i18n.T("安装组件", "Install Components"),
-		i18n.T("便携运行依赖将自动按需补齐", "Portable runtimes are managed automatically"),
-		items,
-	)
-
-	idx, rErr := promptNumberChoice(eng.UI, i18n.Tf("\n  请选择 [0-%d]: ", "\n  Select [0-%d]: ", len(components)), len(components))
-	if rErr != nil || idx == 0 {
-		return false, rErr, nil
-	}
-
-	res, runErr := eng.RunInstallWithDependencies(ctx, components[idx-1].ID)
-	renderInstallResults(eng, res)
-	return true, nil, runErr
 }
 
 func renderInstallResults(eng *engine.Engine, res *engine.InstallComponentsResult) {
@@ -1315,292 +1289,6 @@ func renderInstallResults(eng *engine.Engine, res *engine.InstallComponentsResul
 			eng.UI.Fail(fmt.Sprintf("%s%s%s", item.DisplayName, sep, item.Detail))
 		}
 	}
-}
-
-type upgradeEntry struct {
-	id          string
-	displayName string
-	currentVer  string
-	latestVer   string
-	extraNote   string
-	external    bool
-}
-
-func formatUpgradeDesc(it upgradeEntry) string {
-	cur := strings.TrimSpace(it.currentVer)
-	if cur == "" {
-		cur = i18n.T("已安装", "installed")
-	}
-	desc := fmt.Sprintf("%s → %s", cur, strings.TrimSpace(it.latestVer))
-	if it.extraNote != "" {
-		desc += "  ·  " + it.extraNote
-	}
-	return desc
-}
-
-func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, readErr error, err error) {
-	eng.UI.ClearScreen()
-	eng.UI.Muted(i18n.T("正在检查组件与工具本体更新...", "Checking component and tool updates..."))
-
-	isDev := selfupdate.IsDevVersion(eng.Version)
-	var (
-		summary    *engine.DeviceSummary
-		inspectErr error
-		selfRes    *selfupdate.CheckResult
-		selfErr    error
-		wg         sync.WaitGroup
-	)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		summary, inspectErr = eng.InspectDeviceWithOptions(ctx, engine.InspectOptions{ComponentsOnly: true, CheckUpdates: true})
-	}()
-	if !isDev {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			sCtx, cancel := context.WithTimeout(ctx, selfUpdateCheckTimeout)
-			defer cancel()
-			selfRes, selfErr = eng.CheckSelfUpdate(sCtx, engine.UpdateOptions{})
-		}()
-	}
-	wg.Wait()
-
-	var upgrades []upgradeEntry
-	var failedChecks []string
-	var manualUpdates []string
-	seenID := map[string]struct{}{}
-	if inspectErr == nil && summary != nil {
-		for _, tg := range summary.Targets {
-			if !tg.Installed || !tg.UpdateAvailable {
-				continue
-			}
-			spec, hasSpec := catalog.GetComponent(tg.TargetID)
-			if hasSpec && !tg.Managed && spec.Driver != catalog.DriverMSStore && spec.Driver != catalog.DriverNpm {
-				manualUpdates = append(manualUpdates, i18n.Tf("%s 有新版 %s，请通过原安装方式更新。", "%s %s is available. Update it using the original installation method.", tg.DisplayName, tg.LatestVersion))
-				seenID[tg.TargetID] = struct{}{}
-				continue
-			}
-			note := ""
-			if tg.TargetID == catalog.ComponentCodexApp {
-				note = "Microsoft Store"
-			}
-			external := hasSpec && spec.Driver == catalog.DriverNpm && !tg.Managed
-			seenID[tg.TargetID] = struct{}{}
-			upgrades = append(upgrades, upgradeEntry{
-				id: tg.TargetID, displayName: tg.DisplayName,
-				currentVer: tg.Version, latestVer: tg.LatestVersion, extraNote: note, external: external,
-			})
-		}
-		for _, spec := range catalog.AllComponents() {
-			if summary.Components[spec.ID].UpdateFailed {
-				failedChecks = append(failedChecks, spec.DisplayName)
-			}
-			if spec.Role != catalog.RoleRuntime {
-				continue
-			}
-			if _, dup := seenID[spec.ID]; dup {
-				continue
-			}
-			c, ok := summary.Components[spec.ID]
-			if !ok || !c.Installed || !c.UpdateAvailable {
-				continue
-			}
-			if !c.Managed && spec.Driver != catalog.DriverMSStore && spec.Driver != catalog.DriverNpm {
-				manualUpdates = append(manualUpdates, i18n.Tf("%s 有新版 %s，请通过原安装方式更新。", "%s %s is available. Update it using the original installation method.", spec.DisplayName, c.LatestVersion))
-				continue
-			}
-			note := i18n.T("运行依赖", "Runtime")
-			if spec.Driver == catalog.DriverMSStore {
-				note = "Microsoft Store"
-			}
-			seenID[spec.ID] = struct{}{}
-			upgrades = append(upgrades, upgradeEntry{
-				id: spec.ID, displayName: spec.DisplayName,
-				currentVer: c.Version, latestVer: c.LatestVersion, extraNote: note,
-				external: spec.Driver == catalog.DriverNpm && !c.Managed,
-			})
-		}
-	}
-	if !isDev && selfErr == nil && selfRes != nil && selfRes.UpdateAvailable {
-		upgrades = append(upgrades, upgradeEntry{
-			id: "self", displayName: "agent-onboard",
-			currentVer: eng.Version, latestVer: selfRes.RemoteVersion,
-			extraNote: i18n.T("工具本体，单独升级", "Tool, update separately"),
-		})
-	}
-
-	eng.UI.ClearScreen()
-	if len(failedChecks) > 0 {
-		eng.UI.Warn(i18n.T("未能检查更新：", "Could not check for updates: ") + strings.Join(failedChecks, ", "))
-	}
-	if len(upgrades) == 0 {
-		eng.UI.CardStart(i18n.T("检查升级", "Check Updates"))
-		for _, msg := range manualUpdates {
-			eng.UI.Warn(msg)
-		}
-		if inspectErr != nil {
-			eng.UI.Warn(i18n.T("组件更新检查未完成：", "Component update check failed: ") + inspectErr.Error())
-		}
-		if selfErr != nil {
-			eng.UI.Warn(i18n.T("工具本体更新检查未完成：", "Self-update check failed: ") + selfErr.Error())
-		}
-		componentsCurrent := inspectErr == nil && len(failedChecks) == 0 && len(manualUpdates) == 0
-		if componentsCurrent && selfErr == nil && !isDev {
-			eng.UI.OK(i18n.T("所有已装组件与工具本体均已是最新版本。", "All installed components and agent-onboard are already up to date."))
-		} else if componentsCurrent {
-			eng.UI.OK(i18n.T("已装组件均已是最新版本。", "All installed components are already up to date."))
-		}
-		if isDev {
-			eng.UI.Muted(i18n.Tf("当前为开发版本（%s），已跳过工具本体更新检查。", "Development build (%s); self-update check skipped.", eng.Version))
-		}
-		eng.UI.CardEnd()
-		return true, nil, nil
-	}
-	for _, msg := range manualUpdates {
-		eng.UI.Warn(msg)
-	}
-
-	items := make([]ui.MenuItem, 0, len(upgrades)+1)
-	for i, it := range upgrades {
-		items = append(items, ui.MenuItem{
-			Key: strconv.Itoa(i + 1), Title: it.displayName, Desc: formatUpgradeDesc(it),
-		})
-	}
-	items = append(items, ui.MenuItem{Key: "0", Title: i18n.T("返回", "Back"), Tier: ui.MenuTierMuted})
-	eng.UI.Menu(i18n.T("可用升级", "Available Updates"), i18n.Tf("发现 %d 项更新", "%d update(s) found", len(upgrades)), items)
-	if isDev {
-		eng.UI.Muted(i18n.Tf("当前为开发版本（%s），已跳过工具本体更新检查。", "Development build (%s); self-update check skipped.", eng.Version))
-	} else if selfErr != nil {
-		eng.UI.Warn(i18n.T("工具本体更新检查未完成：", "Self-update check failed: ") + selfErr.Error())
-	}
-
-	choice, readErr := promptNumberChoice(eng.UI, i18n.Tf("\n  请选择 [0-%d]: ", "\n  Select [0-%d]: ", len(upgrades)), len(upgrades))
-	if readErr != nil || choice == 0 {
-		return false, readErr, nil
-	}
-	id := upgrades[choice-1].id
-	if id == "self" {
-		return true, nil, eng.RunUpdate(ctx, engine.UpdateOptions{})
-	}
-	selected := upgrades[choice-1]
-	if selected.external && eng.UI.IsTTY() {
-		ok, confirmErr := eng.UI.Confirm(i18n.Tf(
-			"%s 无法确认可原地更新。是否保留原版并另装托管版后切换？(y/N): ",
-			"%s cannot be confirmed for in-place updating. Keep the original and install a managed copy, then switch? (y/N): ",
-			selected.displayName,
-		))
-		if confirmErr != nil || !ok {
-			return true, confirmErr, nil
-		}
-		item := summary.Components[selected.id]
-		res, err := eng.RunInstallExternalTakeover(ctx, selected.id, item.Location, item.Version)
-		renderInstallResults(eng, res)
-		return true, nil, err
-	}
-	res, err := eng.RunInstallSingleComponent(ctx, id)
-	renderInstallResults(eng, res)
-	return true, nil, err
-}
-
-func runMenuUninstall(ctx context.Context, eng *engine.Engine) (shouldExit bool, needPause bool, readErr error, err error) {
-	eng.UI.ClearScreen()
-	eng.UI.Muted(i18n.T("正在检测已安装组件...", "Inspecting installed components..."))
-	uOpts, ok, np, isEOF := eng.PromptInstalledEnvUninstall(ctx)
-	if isEOF {
-		return false, false, io.EOF, nil
-	}
-	if !ok {
-		return false, np, nil, nil
-	}
-	if uErr := eng.RunUninstall(ctx, uOpts); uErr != nil {
-		return false, true, nil, uErr
-	}
-	exitAfter := uOpts.Target == "self"
-	return exitAfter, !exitAfter, nil, nil
-}
-
-func runMenuAccount(ctx context.Context, eng *engine.Engine) (needPause bool, readErr error, err error) {
-	eng.UI.ClearScreen()
-	items := []ui.MenuItem{
-		{Key: "1", Title: i18n.T("配置密钥", "Configure API Key"), Desc: i18n.T("离线写入 BaseURL 与 Key / 查看配置路径", "Offline Base URL & Key setup / config paths")},
-		{Key: "2", Title: i18n.T("官方登录", "Official Login"), Desc: i18n.T("清理第三方冲突并登录 ChatGPT / Claude / Antigravity", "Clear third-party conflicts and sign in officially")},
-		{Key: "3", Title: i18n.T("检测连通", "Test Connection"), Desc: i18n.T("纯内存测本地配置或临时 URL + Key（不改配置）", "In-memory test of saved or temporary URL + Key")},
-		{Key: "0", Title: i18n.T("返回", "Back"), SpaceBefore: true, Tier: ui.MenuTierMuted},
-	}
-	eng.UI.Menu(i18n.T("账号配置", "Account Setup"), "", items)
-
-	ch, rErr := eng.UI.PromptKey(i18n.T("\n  请选择 [0-3]: ", "\n  Select [0-3]: "), "0123", false)
-	if rErr != nil {
-		return false, rErr, nil
-	}
-	switch ch {
-	case '1':
-		return runMenuConfigure(ctx, eng)
-	case '2':
-		return runMenuOfficialLogin(ctx, eng)
-	case '3':
-		return runMenuVerify(ctx, eng, false)
-	default:
-		return false, nil, nil
-	}
-}
-
-func runMenuInspect(ctx context.Context, eng *engine.Engine) (needPause bool, readErr error, err error) {
-	eng.UI.ClearScreen()
-	eng.UI.Muted(i18n.T("正在检测设备与运行环境...", "Inspecting device and runtime environment..."))
-	summary, err := eng.InspectDeviceWithOptions(ctx, engine.InspectOptions{Diagnostics: true, CheckUpdates: true})
-	if err != nil {
-		eng.UI.ClearScreen()
-		return true, nil, err
-	}
-	eng.UI.ClearScreen()
-	eng.RenderDeviceSummary(summary, false)
-
-	expanded := false
-	for {
-		canExpand := !expanded && len(summary.AdvancedItems) > 0
-		prompt := i18n.T("\n  [0/回车] 返回主菜单: ", "\n  [0/Enter] Back: ")
-		valid := "0"
-		if canExpand {
-			prompt = i18n.T("\n  [d] 展开高级详情  [0/回车] 返回主菜单: ", "\n  [d] Expand details  [0/Enter] Back: ")
-			valid = "d0"
-		}
-		ch, rErr := eng.UI.PromptKey(prompt, valid, true)
-		if rErr != nil {
-			return false, rErr, nil
-		}
-		if canExpand && ch == 'd' {
-			expanded = true
-			eng.UI.ClearScreen()
-			eng.RenderDeviceSummary(summary, true)
-			continue
-		}
-		return false, nil, nil
-	}
-}
-
-func runMenuOfficialLogin(ctx context.Context, eng *engine.Engine) (needPause bool, readErr error, err error) {
-	eng.UI.ClearScreen()
-	all := menuRegistry(eng).List()
-	if len(all) == 0 {
-		return true, nil, errors.New(i18n.T("未注册任何 AI 助手适配器", "no AI assistant adapters registered"))
-	}
-	adapter := all[0]
-	if len(all) >= 2 {
-		items := make([]ui.MenuItem, 0, len(all)+1)
-		for i, a := range all {
-			items = append(items, ui.MenuItem{Key: strconv.Itoa(i + 1), Title: a.Meta().DisplayName, Desc: a.Meta().ShortDesc})
-		}
-		items = append(items, ui.MenuItem{Key: "0", Title: i18n.T("返回", "Back"), SpaceBefore: true})
-		eng.UI.Menu(i18n.T("官方登录 — 请选择助手", "Official Login — Select Assistant"), "", items)
-		idx, rErr := promptNumberChoice(eng.UI, i18n.Tf("\n  请选择 [0-%d]: ", "\n  Select [0-%d]: ", len(all)), len(all))
-		if rErr != nil || idx == 0 {
-			return false, rErr, nil
-		}
-		adapter = all[idx-1]
-	}
-	return runOfficialLoginForAdapter(ctx, eng, adapter)
 }
 
 func runOfficialLoginForAdapter(ctx context.Context, eng *engine.Engine, adapter agent.Adapter) (needPause bool, readErr error, err error) {
@@ -1656,64 +1344,6 @@ func runOfficialLoginForAdapter(ctx context.Context, eng *engine.Engine, adapter
 	return acted, nil, lErr
 }
 
-func runMenuVerify(ctx context.Context, eng *engine.Engine, forceTemp bool) (needPause bool, readErr error, err error) {
-	eng.UI.ClearScreen()
-	if !forceTemp {
-		configured := eng.ConfiguredAgents()
-		if len(configured) == 1 {
-			err := eng.RunVerifyWithOptions(ctx, engine.VerifyOptions{Agent: configured[0].Meta().ID})
-			eng.UI.Muted(i18n.T(
-				"提示：如需纯内存检测临时 URL + Key（不改本地配置），可运行 agent-onboard verify --base-url <URL>。",
-				"Tip: To test a temporary URL + Key in memory without changing local config, run `agent-onboard verify --base-url <URL>`.",
-			))
-			return true, nil, err
-		}
-		if len(configured) >= 2 {
-			items := make([]ui.MenuItem, 0, len(configured)+2)
-			for i, a := range configured {
-				items = append(items, ui.MenuItem{Key: strconv.Itoa(i + 1), Title: a.Meta().DisplayName})
-			}
-			items = append(items,
-				ui.MenuItem{Key: "T", Title: i18n.T("检测临时 URL + Key", "Test temporary URL + Key"), SpaceBefore: true},
-				ui.MenuItem{Key: "0", Title: i18n.T("返回", "Back"), Tier: ui.MenuTierMuted},
-			)
-			eng.UI.Menu(i18n.T("检测连通 — 请选择助手", "Test Connection — Select Assistant"), "", items)
-
-			if len(configured) <= 9 {
-				ch, rErr := eng.UI.PromptKey(
-					i18n.Tf("\n  请选择 [1-%d / T / 0]: ", "\n  Select [1-%d / T / 0]: ", len(configured)),
-					allowedDigits(len(configured))+"t",
-					false,
-				)
-				if rErr != nil {
-					return false, rErr, nil
-				}
-				switch {
-				case ch == 't':
-					forceTemp = true
-					eng.UI.ClearScreen()
-				case ch >= '1' && ch <= byte('0'+len(configured)):
-					return true, nil, eng.RunVerifyWithOptions(ctx, engine.VerifyOptions{Agent: configured[int(ch-'1')].Meta().ID})
-				default:
-					return false, nil, nil
-				}
-			} else {
-				idx, rErr := promptNumberChoice(eng.UI, i18n.Tf("\n  请选择 [0-%d]: ", "\n  Select [0-%d]: ", len(configured)), len(configured))
-				if rErr != nil || idx == 0 {
-					return false, rErr, nil
-				}
-				return true, nil, eng.RunVerifyWithOptions(ctx, engine.VerifyOptions{Agent: configured[idx-1].Meta().ID})
-			}
-		}
-	}
-
-	target, rErr, pErr := promptMenuAdapter(eng, i18n.T("纯内存临时检测 — 请选择助手协议", "In-Memory Test — Select Assistant Protocol"), false)
-	if pErr != nil || rErr != nil || target == nil {
-		return pErr != nil, rErr, pErr
-	}
-	return runTempVerifyForTarget(ctx, eng, target.Meta().ID)
-}
-
 func runTempVerifyForTarget(ctx context.Context, eng *engine.Engine, targetID string) (needPause bool, readErr error, err error) {
 	rawBase, bErr := eng.UI.PromptLine(i18n.T("请输入待测接口地址（BaseURL，纯内存检测不落盘）：", "Enter Base URL to test (in-memory, not saved): "))
 	if bErr != nil {
@@ -1744,67 +1374,6 @@ func runTempVerifyForTarget(ctx context.Context, eng *engine.Engine, targetID st
 	}
 	eng.RenderTestConfigResult(res)
 	return true, nil, nil
-}
-
-func targetMenuBadge(tg engine.TargetStatus) (string, ui.StatusKind) {
-	ver := strings.TrimSpace(tg.Version)
-	switch tg.EnvState {
-	case engine.EnvStateOutdated:
-		if tg.UpdateAvailable && tg.LatestVersion != "" {
-			return i18n.T("↑ 可更新至 ", "↑ Update to ") + tg.LatestVersion, ui.StatusWarn
-		}
-		if ver != "" {
-			return ver + i18n.T(" · 依赖可升", " · Dep update"), ui.StatusWarn
-		}
-		return i18n.T("依赖可升", "Dep update"), ui.StatusWarn
-	case engine.EnvStateLatest:
-		if ver != "" {
-			return i18n.T("已安装 ", "Installed ") + ver, ui.StatusOK
-		}
-		return i18n.T("已安装", "Installed"), ui.StatusOK
-	default:
-		if tg.Installed {
-			return i18n.T("缺必需依赖", "Missing dep"), ui.StatusWarn
-		}
-		return i18n.T("未安装", "Not installed"), ui.StatusMuted
-	}
-}
-
-func promptMenuAdapter(eng *engine.Engine, title string, showConfigBadge bool) (agent.Adapter, error, error) {
-	allAgents := menuRegistry(eng).List()
-	if len(allAgents) == 0 {
-		return nil, nil, errors.New(i18n.T("未注册任何 AI 助手适配器", "no AI assistant adapters registered"))
-	}
-	if len(allAgents) == 1 {
-		return allAgents[0], nil, nil
-	}
-	items := make([]ui.MenuItem, 0, len(allAgents)+1)
-	for i, a := range allAgents {
-		it := ui.MenuItem{Key: strconv.Itoa(i + 1), Title: a.Meta().DisplayName, Desc: a.Meta().ShortDesc}
-		if showConfigBadge {
-			it.Badge, it.BadgeStatus = i18n.T("未配置", "Not configured"), ui.StatusMuted
-			if st, ok := eng.InspectAuth(a); ok && (st.State == config.CredAPIKey || st.State == config.CredOfficialOAuth) {
-				it.Badge, it.BadgeStatus = i18n.T("已配置", "Configured"), ui.StatusOK
-			}
-		}
-		items = append(items, it)
-	}
-	items = append(items, ui.MenuItem{Key: "0", Title: i18n.T("返回", "Back"), SpaceBefore: true})
-	eng.UI.Menu(title, "", items)
-	idx, rErr := promptNumberChoice(eng.UI, i18n.Tf("\n  请选择 [0-%d]: ", "\n  Select [0-%d]: ", len(allAgents)), len(allAgents))
-	if rErr != nil || idx == 0 {
-		return nil, rErr, nil
-	}
-	return allAgents[idx-1], nil, nil
-}
-
-func runMenuConfigure(ctx context.Context, eng *engine.Engine) (acted bool, readErr error, err error) {
-	eng.UI.ClearScreen()
-	target, rErr, pErr := promptMenuAdapter(eng, i18n.T("配置接口与密钥 — 请选择助手", "Configure API & Key — Select Assistant"), true)
-	if pErr != nil || rErr != nil || target == nil {
-		return false, rErr, pErr
-	}
-	return runConfigureForAdapter(ctx, eng, target)
 }
 
 func runConfigureForAdapter(ctx context.Context, eng *engine.Engine, target agent.Adapter) (acted bool, readErr error, err error) {
@@ -1849,9 +1418,10 @@ func PrintManualConfigPaths(eng *engine.Engine, adapter agent.Adapter) {
 	for _, p := range paths {
 		eng.UI.CardLine(p)
 	}
-	eng.UI.CardMuted(i18n.T(
-		"你可以按上述路径自行编辑保存，完成后可随时在主菜单选择 [4] 账号配置 → [3] 检测连通。",
-		"Edit and save these files manually, then use [4] Account Setup -> [3] Test Connection from the main menu anytime.",
+	eng.UI.CardMuted(i18n.Tf(
+		"你可以按上述路径自行编辑保存，完成后可在当前助手的「登录认证」→「[3] 检测连通」测试，或运行 agent-onboard verify --target %s。",
+		"Edit and save these files manually, then test via Login & Auth -> [3] Test Connection for this assistant, or run `agent-onboard verify --target %s`.",
+		meta.ID,
 	))
 	eng.UI.CardEnd()
 }

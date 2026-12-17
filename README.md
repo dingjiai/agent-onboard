@@ -166,7 +166,7 @@ scripts/, web/, winres/    Bootstrap install.ps1 & install.sh, release/R2 builde
 
 ## Development, Testing & Contributing
 
-Requires **Go 1.23+** (see [go.mod](go.mod); CI runs Go 1.23 — if your machine uses a newer Go toolchain, verify formatting with `GOTOOLCHAIN=go1.23.6 gofmt -l .`). All Go unit tests run inside isolated temporary directories (`t.TempDir()`, `httptest.NewServer`), never touching the host's `~/.codex`, `~/.claude`, `~/.claude.json`, `~/.gemini/antigravity-cli`, `%LOCALAPPDATA%\agent-onboard`, or `HKCU\Environment\Path`:
+Requires **Go 1.23+** (see [go.mod](go.mod); CI runs Go 1.23 — if your machine uses a newer Go toolchain, verify formatting with `GOTOOLCHAIN=go1.23.6 gofmt -l .`). All Go unit tests run inside isolated temporary directories (`t.TempDir()`, `httptest.NewServer`), never touching the host's `~/.codex`, `~/.claude`, `~/.claude.json`, `~/.gemini/config`, `~/.gemini/antigravity-cli`, `%LOCALAPPDATA%\agent-onboard`, or `HKCU\Environment\Path`:
 
 ```powershell
 # 1. Format, 6-platform vet (matching CI), and isolated unit tests

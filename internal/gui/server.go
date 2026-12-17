@@ -1582,10 +1582,11 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 			version, selfErr := s.checkSelfUpdate(checkCtx)
 			cancel()
 			if selfErr != nil {
-				s.eng.UI.Warn(i18n.T("检查 agent-onboard 本体更新失败：", "Failed to check agent-onboard update: ") + selfErr.Error())
+				safeErr := redact.ScrubLogText(selfErr.Error(), append(s.eng.UI.Secrets(), s.token)...)
+				s.eng.UI.Warn(i18n.T("检查 agent-onboard 本体更新失败：", "Failed to check agent-onboard update: ") + safeErr)
 				writeJSON(rw, http.StatusOK, map[string]any{
 					"ok":    false,
-					"error": redact.ScrubLogText(selfErr.Error(), s.eng.UI.Secrets()...),
+					"error": safeErr,
 				})
 				return
 			}
@@ -1604,10 +1605,11 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		version, ready, selfErr := s.requestSelfUpdate(r.Context(), req.Download)
 		if selfErr != nil {
-			s.eng.UI.Warn(i18n.T("检查或下载 agent-onboard 本体更新失败：", "Failed to check or download agent-onboard update: ") + selfErr.Error())
+			safeErr := redact.ScrubLogText(selfErr.Error(), append(s.eng.UI.Secrets(), s.token)...)
+			s.eng.UI.Warn(i18n.T("检查或下载 agent-onboard 本体更新失败：", "Failed to check or download agent-onboard update: ") + safeErr)
 			writeJSON(rw, http.StatusOK, map[string]any{
 				"ok":    false,
-				"error": redact.ScrubLogText(selfErr.Error(), s.eng.UI.Secrets()...),
+				"error": safeErr,
 			})
 			return
 		}

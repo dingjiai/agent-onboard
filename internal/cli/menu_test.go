@@ -3,17 +3,16 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/agents/antigravity"
@@ -23,6 +22,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/engine"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/inspect"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
@@ -34,9 +34,9 @@ func TestModularMenuSelfConfigureSkipPrintsPathWithoutWriting(t *testing.T) {
 	codexHome := filepath.Join(root, "codex")
 	claudeHome := filepath.Join(root, "claude")
 
-	// Account submenu -> [1] Configure API Key -> [1] Codex -> [2] Manual skip
+	// Citizen account submenu -> [2] Third-Party API Key -> [2] Manual skip -> [0] Back
 	var out, errOut bytes.Buffer
-	p := ui.NewPrinter(strings.NewReader("1\n1\n2\n"), &out, &errOut)
+	p := ui.NewPrinter(strings.NewReader("2\n2\n0\n"), &out, &errOut)
 	p.IsTTYFunc = func() bool { return true }
 
 	eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
@@ -52,18 +52,21 @@ func TestModularMenuSelfConfigureSkipPrintsPathWithoutWriting(t *testing.T) {
 			LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
 		}
 	})
-	if _, readErr, err := runMenuAccount(context.Background(), eng); readErr != nil || err != nil {
-		t.Fatalf("runMenuAccount manual skip failed: readErr=%v err=%v", readErr, err)
+	if readErr, err := runCitizenAccountMenu(context.Background(), eng, catalog.ComponentCodexCLI, "Codex CLI"); readErr != nil || err != nil {
+		t.Fatalf("runCitizenAccountMenu manual skip failed: readErr=%v err=%v", readErr, err)
 	}
 
 	if _, err := os.Stat(codexHome); !os.IsNotExist(err) {
 		t.Fatalf("self-configure skip must not create codexHome: %v", err)
 	}
 	got := out.String()
-	for _, want := range []string{"自行配置（跳过）", "已跳过自动配置", "离线原样安全写入", filepath.Join(codexHome, "config.toml")} {
+	for _, want := range []string{"自行配置（跳过）", "已跳过自动配置", "离线原样安全写入", "登录认证", "verify --target codex-cli", filepath.Join(codexHome, "config.toml")} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("expected %q in output:\n%s", want, got)
 		}
+	}
+	if strings.Contains(got, "[4] 账号配置") {
+		t.Fatalf("PrintManualConfigPaths must not reference retired [4] 账号配置:\n%s", got)
 	}
 }
 
@@ -235,66 +238,6 @@ func TestBatch3MenuQuitSupportsQ(t *testing.T) {
 	}
 }
 
-func TestRunMenuInspectExpandsDetailsWithoutBundleOption(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-
-	codexHome := t.TempDir()
-	if _, err := codex.NewCodexWriter(codexHome).Write(config.WriteOptions{
-		BaseURL: srv.URL + "/v1",
-		APIKey:  "sk-menu6-secret-1234567890",
-		Model:   "gpt-5.4-codex",
-	}); err != nil {
-		t.Fatalf("seed config: %v", err)
-	}
-
-	desktopDir := t.TempDir()
-	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
-	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
-
-	// Diagnostics -> [d] Expand advanced details -> Enter return
-	var out, errOut bytes.Buffer
-	p := ui.NewPrinter(strings.NewReader("d\n\n"), &out, &errOut)
-	p.IsTTYFunc = func() bool { return true }
-
-	eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
-		e.Version = "v0.2.0-test"
-		e.UI = p
-		e.SetAgentHome("codex", codexHome)
-		e.HTTPClient = srv.Client()
-		e.NpmRegistry = srv.URL
-		e.ProxyOverride = &direct
-		e.NowFn = func() time.Time { return time.Date(2026, 12, 7, 16, 0, 0, 0, time.UTC) }
-		e.WorkspacePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
-		e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
-		e.DetectAppxFn = func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
-			return detect.AppxPackageInfo{}, false
-		}
-		e.DetectOpts = &detect.Options{
-			MirrorCheckURL: srv.URL,
-			HTTPClient:     srv.Client(),
-			OSOverride:     &win11,
-			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
-			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
-		}
-	})
-
-	if _, readErr, err := runMenuInspect(context.Background(), eng); readErr != nil || err != nil {
-		t.Fatalf("runMenuInspect [d] failed: readErr=%v err=%v", readErr, err)
-	}
-	if !strings.Contains(out.String(), "高级检测详情") {
-		t.Fatalf("expected expanded advanced diagnostics after pressing d:\n%s", out.String())
-	}
-	if strings.Contains(out.String(), "导出诊断包") {
-		t.Fatalf("menu [5] must not offer retired diagnostic ZIP export:\n%s", out.String())
-	}
-	if entries, err := os.ReadDir(desktopDir); err != nil || len(entries) != 0 {
-		t.Fatalf("menu [5] must not create any files in desktop dir, entries=%v err=%v", entries, err)
-	}
-}
-
 func TestQuickMenuReturnZeroDoesNotConsumeInvalidAttemptsAndPrintsHint(t *testing.T) {
 	homeRoot := t.TempDir()
 	codexHome := filepath.Join(homeRoot, "codex")
@@ -380,9 +323,9 @@ func TestModularMenuMultiAgentVerifyClaude(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Account submenu -> [3] Test Connection -> [2] Claude
+	// Citizen account submenu for Claude -> [3] Test Connection -> [1] Test Saved Config -> [0] Back
 	var outMenu, errMenu bytes.Buffer
-	pMenu := ui.NewPrinter(strings.NewReader("3\n2\n"), &outMenu, &errMenu)
+	pMenu := ui.NewPrinter(strings.NewReader("3\n1\n0\n"), &outMenu, &errMenu)
 	pMenu.IsTTYFunc = func() bool { return true }
 	engMenu := newIsolatedCLIEngine(t, func(e *engine.Engine) {
 		e.Version = "v0.3.0-test"
@@ -402,13 +345,13 @@ func TestModularMenuMultiAgentVerifyClaude(t *testing.T) {
 			},
 		}
 	})
-	if _, readErr, err := runMenuAccount(context.Background(), engMenu); readErr != nil || err != nil {
-		t.Fatalf("multi-agent account menu verify claude failed: readErr=%v err=%v", readErr, err)
+	if readErr, err := runCitizenAccountMenu(context.Background(), engMenu, catalog.ComponentClaudeCLI, "Claude Code"); readErr != nil || err != nil {
+		t.Fatalf("multi-agent citizen account menu verify claude failed: readErr=%v err=%v", readErr, err)
 	}
 	menuOut := outMenu.String()
 	for _, want := range []string{
-		"账号配置",
-		"检测连通 — 请选择助手",
+		"← Claude Code · 登录认证",
+		"检测当前已保存配置",
 		"Claude快捷验活成功",
 	} {
 		if !strings.Contains(menuOut, want) {
@@ -422,8 +365,6 @@ func TestRunInteractiveMenuVerifyUpdateAndExit(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/responses":
 			_, _ = w.Write([]byte(`{"id":"resp_menu","object":"response","output_text":"菜单验活通过"}`))
-		case "/manifest.json":
-			_, _ = w.Write([]byte(`{"version":"v0.1.0-test","artifacts":{}}`))
 		default:
 			w.WriteHeader(http.StatusOK)
 		}
@@ -440,19 +381,15 @@ func TestRunInteractiveMenuVerifyUpdateAndExit(t *testing.T) {
 		t.Fatalf("seed config: %v", err)
 	}
 
-	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
-	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
-
-	// Account submenu -> [3] Test Connection
+	// Citizen account submenu -> [3] Test Connection -> [1] Test Saved Config -> [0] Back
 	var out1, errOut1 bytes.Buffer
-	p1 := ui.NewPrinter(strings.NewReader("3\n"), &out1, &errOut1)
+	p1 := ui.NewPrinter(strings.NewReader("3\n1\n0\n"), &out1, &errOut1)
 	p1.IsTTYFunc = func() bool { return true }
 	eng1 := newIsolatedCLIEngine(t, func(e *engine.Engine) {
 		e.Version = "v0.1.0-test"
 		e.UI = p1
 		e.SetAgentHome("codex", codexHome)
 		e.HTTPClient = srv.Client()
-		e.UpdateManifestURL = srv.URL + "/manifest.json"
 		e.DetectAppxFn = func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
 			return detect.AppxPackageInfo{}, false
 		}
@@ -460,42 +397,11 @@ func TestRunInteractiveMenuVerifyUpdateAndExit(t *testing.T) {
 			LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
 		}
 	})
-	if _, readErr, err := runMenuAccount(context.Background(), eng1); readErr != nil || err != nil {
-		t.Fatalf("runMenuAccount [3] (verify) failed: readErr=%v err=%v", readErr, err)
+	if readErr, err := runCitizenAccountMenu(context.Background(), eng1, catalog.ComponentCodexCLI, "Codex CLI"); readErr != nil || err != nil {
+		t.Fatalf("runCitizenAccountMenu [3] (verify) failed: readErr=%v err=%v", readErr, err)
 	}
 	if !strings.Contains(out1.String(), "菜单验活通过") {
 		t.Fatalf("unexpected account menu [3] output:\n%s", out1.String())
-	}
-
-	// Check Updates submenu -> all up to date
-	var out3, errOut3 bytes.Buffer
-	p3 := ui.NewPrinter(strings.NewReader(""), &out3, &errOut3)
-	p3.IsTTYFunc = func() bool { return true }
-	eng3 := newIsolatedCLIEngine(t, func(e *engine.Engine) {
-		e.Version = "v0.1.0-test"
-		e.UI = p3
-		e.SetAgentHome("codex", codexHome)
-		e.HTTPClient = srv.Client()
-		e.NpmRegistry = srv.URL
-		e.ProxyOverride = &direct
-		e.UpdateManifestURL = srv.URL + "/manifest.json"
-		e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
-		e.DetectAppxFn = func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
-			return detect.AppxPackageInfo{}, false
-		}
-		e.DetectOpts = &detect.Options{
-			MirrorCheckURL: srv.URL,
-			HTTPClient:     srv.Client(),
-			OSOverride:     &win11,
-			FreeDiskFn:     func(string) (uint64, error) { return 20 << 30, nil },
-			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
-		}
-	})
-	if _, readErr, err := runMenuUpgrade(context.Background(), eng3); readErr != nil || err != nil {
-		t.Fatalf("runMenuUpgrade failed: readErr=%v err=%v", readErr, err)
-	}
-	if !strings.Contains(out3.String(), "已是最新版本") {
-		t.Fatalf("unexpected runMenuUpgrade output:\n%s", out3.String())
 	}
 
 	// [0] Exit cleanly
@@ -527,164 +433,84 @@ func (transport menuTransport) RoundTrip(req *http.Request) (*http.Response, err
 	return transport(req)
 }
 
-func TestMenuUpgradeSelectionAndDevProtection(t *testing.T) {
+func TestCitizenUpgradeManualTakeoverAndStore(t *testing.T) {
 	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
-	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
-	var manifestHits atomic.Int32
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/@openai/codex/latest":
-			_, _ = w.Write([]byte(`{"version":"0.200.0"}`))
-		case "/node/index.json":
-			t.Error("single assistant update contacted the Node installer")
-			w.WriteHeader(http.StatusNotFound)
-		case "/manifest.json":
-			manifestHits.Add(1)
-			_, _ = w.Write([]byte(`{"version":"v9.9.9","artifacts":{}}`))
-		default:
+	t.Run("external non-npm updates warn manual upgrade without offering auto-update", func(t *testing.T) {
+		summary := &engine.DeviceSummary{
+			Components: map[string]inspect.ComponentStatus{
+				catalog.ComponentAntigravityCLI: {ID: catalog.ComponentAntigravityCLI, Name: "Antigravity CLI", Driver: string(catalog.DriverAntigravity), Installed: true, Managed: false, Version: "1.0.0", LatestVersion: "2.0.0", UpdateAvailable: true},
+				catalog.ComponentGit:            {ID: catalog.ComponentGit, Name: "Git", Driver: string(catalog.DriverPortableZip), Installed: true, Managed: false, Version: "2.30.0", LatestVersion: catalog.PinnedGitVersion, UpdateAvailable: true},
+				catalog.ComponentPwsh:           {ID: catalog.ComponentPwsh, Name: "PowerShell 7", Driver: string(catalog.DriverPortableZip), Installed: true, Managed: false, Version: "7.0.0", LatestVersion: catalog.PinnedPwshVersion, UpdateAvailable: true},
+			},
+		}
+		tg := engine.TargetStatus{
+			TargetID:        catalog.ComponentAntigravityCLI,
+			DisplayName:     "Antigravity CLI",
+			Installed:       true,
+			Managed:         false,
+			CanLaunch:       true,
+			Version:         "1.0.0",
+			LatestVersion:   "2.0.0",
+			UpdateAvailable: true,
+			RecommendedDeps: []inspect.ComponentDepStatus{
+				{ID: catalog.ComponentGit, Name: "Git", Installed: true, Managed: false, Version: "2.30.0", LatestVersion: catalog.PinnedGitVersion, UpdateAvailable: true},
+				{ID: catalog.ComponentPwsh, Name: "PowerShell 7", Installed: true, Managed: false, Version: "7.0.0", LatestVersion: catalog.PinnedPwshVersion, UpdateAvailable: true},
+			},
+		}
+		primary := evaluateCitizenPrimary(summary, tg)
+		if primary.mode != primaryManualOnly || len(primary.autoUpdateIDs) != 0 || len(primary.manualNotices) != 1 || !strings.Contains(primary.manualNotices[0], "原安装方式") {
+			t.Fatalf("expected primaryManualOnly for external Antigravity CLI, got %+v", primary)
+		}
+		rec := evaluateCitizenRec(summary, tg)
+		if rec.mode != recManualOnly || len(rec.targetIDs) != 0 || len(rec.manualNotices) != 2 {
+			t.Fatalf("expected recManualOnly for external Git/Pwsh, got %+v", rec)
+		}
+	})
+
+	t.Run("external npm takeover labels switchable and confirms against displayed copy", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/@openai/codex/latest" {
+				_, _ = w.Write([]byte(`{"version":"0.200.0"}`))
+				return
+			}
 			w.WriteHeader(http.StatusOK)
-		}
-	}))
-	defer srv.Close()
-
-	t.Run("install list and self-only upgrade avoid account reads and component downloads", func(t *testing.T) {
-		var output bytes.Buffer
-		eng := newIsolatedCLIEngine(t, func(eng *engine.Engine) {
-			eng.Version = "v0.1.0"
-			eng.Registry = agent.NewRegistry(codex.NewCLI())
-			eng.UI = ui.NewPrinter(strings.NewReader("0\n0\n"), &output, &output)
-			eng.UpdateManifestURL = srv.URL + "/manifest.json"
-			eng.DetectOpts = &detect.Options{OSOverride: &win11}
-			eng.ConfigWriterFn = func(string) config.Writer {
-				t.Error("component menu opened a config writer")
-				return nil
-			}
-			eng.EnvAuditFn = func(string, string) detect.EnvAudit {
-				t.Error("component menu ran an environment audit")
-				return detect.EnvAudit{}
-			}
-			eng.HTTPClient = &http.Client{Transport: menuTransport(func(req *http.Request) (*http.Response, error) {
-				if req.URL.String() != eng.UpdateManifestURL {
-					t.Errorf("unexpected request: %s", req.URL)
-					return nil, context.Canceled
-				}
-				return srv.Client().Transport.RoundTrip(req)
-			})}
-			eng.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
-				return engine.ComponentProbeResult{Installed: id == catalog.ComponentCodexCLI, Version: "1.0.0"}, true
-			}
-		})
-		if _, readErr, err := runMenuInstall(context.Background(), eng); err != nil || readErr != nil || manifestHits.Load() != 0 {
-			t.Fatalf("install list: %v %v requests=%d", err, readErr, manifestHits.Load())
-		}
-		eng.ProbeComponentFn = func(context.Context, string) (engine.ComponentProbeResult, bool) {
-			return engine.ComponentProbeResult{}, true
-		}
-		if _, readErr, err := runMenuUpgrade(context.Background(), eng); err != nil || readErr != nil || manifestHits.Load() != 1 ||
-			!strings.Contains(output.String(), "v9.9.9") || strings.Contains(output.String(), "一键全部升级") {
-			t.Fatalf("self-only menu: %v %v requests=%d %s", err, readErr, manifestHits.Load(), output.String())
-		}
-	})
-
-	t.Run("failed package check is not reported as current", func(t *testing.T) {
-		var output bytes.Buffer
-		eng := newIsolatedCLIEngine(t, func(eng *engine.Engine) {
-			eng.Version = "0.2.0-dev"
-			eng.UI = ui.NewPrinter(strings.NewReader(""), &output, &output)
-			eng.HTTPClient, eng.NpmRegistry, eng.ProxyOverride = srv.Client(), srv.URL, &direct
-			eng.DetectOpts = &detect.Options{OSOverride: &win11}
-			eng.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
-				return engine.ComponentProbeResult{ID: id, Installed: id == catalog.ComponentClaudeCLI, Version: "1.0.0"}, true
-			}
-		})
-		if _, _, err := runMenuUpgrade(context.Background(), eng); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(output.String(), "未能检查更新") || strings.Contains(output.String(), "已是最新版本") {
-			t.Fatalf("unexpected upgrade status: %s", output.String())
-		}
-	})
-
-	t.Run("external Node update is reported without offering a second copy", func(t *testing.T) {
-		mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			if req.URL.Path != "/index.json" {
-				t.Errorf("unexpected download: %s", req.URL)
-			}
-			_, _ = io.WriteString(w, `[{"version":"v24.14.0","lts":"Krypton","files":["win-x64-zip","win-arm64-zip"]}]`)
 		}))
-		defer mirror.Close()
-		var output bytes.Buffer
-		eng := newIsolatedCLIEngine(t, func(eng *engine.Engine) {
-			eng.Version = "0.2.0-dev"
-			eng.UI = ui.NewPrinter(strings.NewReader(""), &output, &output)
-			eng.HTTPClient, eng.NodeMirrorBase, eng.ProxyOverride = mirror.Client(), mirror.URL, &direct
-			eng.DetectOpts = &detect.Options{OSOverride: &win11}
-			eng.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
-				return engine.ComponentProbeResult{ID: id, Installed: id == catalog.ComponentNode, Version: "20.18.0"}, true
-			}
-		})
-		_, readErr, err := runMenuUpgrade(context.Background(), eng)
-		if err != nil || readErr != nil || !strings.Contains(output.String(), "24.14.0") ||
-			!strings.Contains(output.String(), "原安装方式") || strings.Contains(output.String(), "已是最新版本") {
-			t.Fatalf("unexpected upgrade status: %v %v\n%s", err, readErr, output.String())
-		}
-	})
+		defer srv.Close()
 
-	t.Run("external non-npm updates are warned without offering doomed upgrade entries", func(t *testing.T) {
-		var output bytes.Buffer
-		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
-			e.Version = "0.2.0-dev"
-			e.Registry = agent.NewRegistry(codex.NewCLI(), antigravity.NewCLI())
-			e.UI = ui.NewPrinter(strings.NewReader(""), &output, &output)
-			e.ProxyOverride = &direct
-			e.HTTPClient = &http.Client{Transport: menuTransport(func(req *http.Request) (*http.Response, error) {
-				if strings.HasSuffix(req.URL.Path, ".json") {
-					body := `{"version":"2.0.0","url":"https://example.invalid/agy.exe","sha512":"` + strings.Repeat("a", 128) + `"}`
-					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
-				}
-				t.Errorf("unexpected network request: %s", req.URL)
-				return nil, context.Canceled
-			})}
-			e.DetectOpts = &detect.Options{OSOverride: &win11}
-			e.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
-				switch id {
-				case catalog.ComponentAntigravityCLI:
-					return engine.ComponentProbeResult{ID: id, Installed: true, Managed: false, Version: "1.0.0", Location: `C:\Tools\agy\agy.exe`}, true
-				case catalog.ComponentGit:
-					return engine.ComponentProbeResult{ID: id, Installed: true, Managed: false, Version: "2.30.0", Location: `C:\Program Files\Git\cmd\git.exe`}, true
-				case catalog.ComponentPwsh:
-					return engine.ComponentProbeResult{ID: id, Installed: true, Managed: false, Version: "7.0.0", Location: `C:\Program Files\PowerShell\7\pwsh.exe`}, true
-				default:
-					return engine.ComponentProbeResult{ID: id}, true
-				}
-			}
-		})
-		_, readErr, err := runMenuUpgrade(context.Background(), eng)
-		out := output.String()
-		if err != nil || readErr != nil ||
-			!strings.Contains(out, "Antigravity CLI") || !strings.Contains(out, "Git") || !strings.Contains(out, "PowerShell 7") ||
-			!strings.Contains(out, "原安装方式") || strings.Contains(out, "可用升级") || strings.Contains(out, "已是最新版本") {
-			t.Fatalf("unexpected upgrade menu for external antigravity/git/pwsh: err=%v readErr=%v\n%s", err, readErr, out)
+		summary := &engine.DeviceSummary{
+			Components: map[string]inspect.ComponentStatus{
+				catalog.ComponentCodexCLI: {ID: catalog.ComponentCodexCLI, Name: "Codex CLI", Driver: string(catalog.DriverNpm), Installed: true, Managed: false, Location: "A/codex.cmd", Version: "0.100.0", LatestVersion: "0.200.0", UpdateAvailable: true},
+				catalog.ComponentNode:     {ID: catalog.ComponentNode, Name: "Node.js", Driver: string(catalog.DriverPortableZip), Installed: true, Managed: true, Version: "26.15.0", ConfirmedLatest: true},
+			},
 		}
-	})
+		tg := engine.TargetStatus{
+			TargetID:        catalog.ComponentCodexCLI,
+			DisplayName:     "Codex CLI",
+			Installed:       true,
+			Managed:         false,
+			CanLaunch:       true,
+			Version:         "0.100.0",
+			LatestVersion:   "0.200.0",
+			UpdateAvailable: true,
+			RequiredDeps: []inspect.ComponentDepStatus{
+				{ID: catalog.ComponentNode, Name: "Node.js", Installed: true, Managed: true, MeetsMin: true, Version: "26.15.0", ConfirmedLatest: true},
+			},
+		}
+		act := evaluateCitizenPrimary(summary, tg)
+		if act.mode != primaryUpdate || act.item.Title != "另装托管版并切换" || act.item.Badge != "可切换托管版" {
+			t.Fatalf("external-only npm takeover must be labeled switchable, got %+v", act)
+		}
 
-	t.Run("external takeover confirmation applies only to the displayed copy", func(t *testing.T) {
 		for _, answer := range []string{"n", "y"} {
 			var output bytes.Buffer
 			var preflight atomic.Int32
 			eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
 				e.Version = "0.2.0-dev"
 				e.Registry = agent.NewRegistry(codex.NewCLI())
-				e.UI = ui.NewPrinter(strings.NewReader("1\n"+answer+"\n"), &output, &output)
+				e.UI = ui.NewPrinter(strings.NewReader(answer+"\n"), &output, &output)
 				e.UI.IsTTYFunc = func() bool { return true }
 				e.HTTPClient, e.NpmRegistry = srv.Client(), srv.URL
-				e.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
-					if id == catalog.ComponentCodexCLI {
-						return engine.ComponentProbeResult{Installed: true, Location: "A/codex.cmd", Version: "0.100.0"}, true
-					}
-					return engine.ComponentProbeResult{}, true
-				}
 				e.DetectOpts = &detect.Options{
 					OSOverride: &win11, MirrorCheckURL: srv.URL, HTTPClient: srv.Client(),
 					FreeDiskFn: func(string) (uint64, error) { return 20 << 30, nil },
@@ -697,8 +523,8 @@ func TestMenuUpgradeSelectionAndDevProtection(t *testing.T) {
 					},
 				}
 			})
-			acted, readErr, err := runMenuUpgrade(context.Background(), eng)
-			if !acted || readErr != nil || !strings.Contains(output.String(), "另装托管版") {
+			readErr, err := execCitizenPrimary(context.Background(), eng, summary, tg, act)
+			if readErr != nil || !strings.Contains(output.String(), "另装托管版") {
 				t.Fatalf("confirmation not reached: %v %v %s", readErr, err, output.String())
 			}
 			if answer == "n" && (err != nil || preflight.Load() != 0) {
@@ -710,135 +536,39 @@ func TestMenuUpgradeSelectionAndDevProtection(t *testing.T) {
 		}
 	})
 
-	t.Run("selecting an assistant update does not install missing Node", func(t *testing.T) {
-		var output bytes.Buffer
-		eng := newIsolatedCLIEngine(t, func(eng *engine.Engine) {
-			eng.Version = "0.2.0-dev"
-			eng.Registry = agent.NewRegistry(codex.NewCLI())
-			eng.UI = ui.NewPrinter(strings.NewReader("1\n"), &output, &output)
-			eng.HTTPClient, eng.NpmRegistry = srv.Client(), srv.URL
-			eng.NodeMirrorBase = srv.URL + "/node"
-			eng.DetectOpts = &detect.Options{
-				OSOverride: &win11, MirrorCheckURL: srv.URL, HTTPClient: srv.Client(),
-				FreeDiskFn: func(string) (uint64, error) { return 20 << 30, nil },
-				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
-					if name == "codex" {
-						return filepath.Join(eng.AppHome, "agents", "codex-cli", "npm", "codex.cmd"), "0.100.0", true
-					}
-					return "", "", false
-				},
-			}
-		})
-		acted, readErr, err := runMenuUpgrade(context.Background(), eng)
-		if !acted || readErr != nil || err == nil || !strings.Contains(err.Error(), "Node.js") {
-			t.Fatalf("expected missing Node error, got %v %v %v\n%s", acted, readErr, err, output.String())
-		}
-	})
-
-	t.Run("dev build skips self-update check and never includes agent-onboard in upgrade list", func(t *testing.T) {
-		manifestHits.Store(0)
-		var out, errOut bytes.Buffer
-		// [0] Back
-		p := ui.NewPrinter(strings.NewReader("0\n"), &out, &errOut)
-		p.IsTTYFunc = func() bool { return true }
-
-		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
-			e.Version = "0.2.0-dev"
-			e.UI = p
-			e.Registry = agent.NewRegistry(codex.NewCLI())
-			e.HTTPClient = srv.Client()
-			e.NpmRegistry = srv.URL
-			e.ProxyOverride = &direct
-			e.UpdateManifestURL = srv.URL + "/manifest.json"
-			e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
-			e.DetectAppxFn = func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
-				return detect.AppxPackageInfo{}, false
-			}
-			e.DetectOpts = &detect.Options{
-				MirrorCheckURL: srv.URL,
-				HTTPClient:     srv.Client(),
-				OSOverride:     &win11,
-				FreeDiskFn:     func(string) (uint64, error) { return 20 << 30, nil },
-				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
-					if name == "codex" {
-						return `C:\npm\codex.cmd`, "0.100.0", true
-					}
-					if name == "node" {
-						return `C:\node\node.exe`, "v26.15.0", true
-					}
-					return "", "", false
-				},
-			}
-		})
-		if _, readErr, err := runMenuUpgrade(context.Background(), eng); readErr != nil || err != nil {
-			t.Fatalf("dev upgrade check failed: readErr=%v err=%v", readErr, err)
-		}
-		if manifestHits.Load() != 0 {
-			t.Fatalf("dev version must not fetch self-update manifest, got %d hits", manifestHits.Load())
-		}
-		got := out.String()
-		if strings.Contains(got, "一键全部升级") {
-			t.Fatalf("global upgrade must not be offered:\n%s", got)
-		}
-		for _, want := range []string{"Codex CLI", "0.100.0 → 0.200.0", "开发版本"} {
-			if !strings.Contains(got, want) {
-				t.Fatalf("expected %q in upgrade list output:\n%s", want, got)
-			}
-		}
-	})
-
-	t.Run("old upgrade-all key does nothing and numeric selection updates only the app", func(t *testing.T) {
-		if runtime.GOOS != "windows" {
-			t.Skip("Store version checks are Windows-only")
-		}
-		manifestHits.Store(0)
+	t.Run("codex-app store update executes StoreAppInstallerFn via citizen primary", func(t *testing.T) {
 		var order []string
-		var out, errOut bytes.Buffer
-		p := ui.NewPrinter(strings.NewReader("A\n0\n1\n"), &out, &errOut)
-		p.IsTTYFunc = func() bool { return true }
-
+		var out bytes.Buffer
 		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
 			e.Version = "v0.1.0"
-			e.UI = p
+			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &out)
 			e.Registry = agent.NewRegistry(codex.NewApp())
-			e.HTTPClient = &http.Client{Transport: menuTransport(func(req *http.Request) (*http.Response, error) {
-				if req.URL.String() == srv.URL+"/manifest.json" {
-					return srv.Client().Transport.RoundTrip(req)
-				}
-				if strings.HasSuffix(req.URL.Path, "/windows-release.json") {
-					body := `{"schemaVersion":1,"packageVersion":"26.1209.2770.0"}`
-					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
-				}
-				return &http.Response{StatusCode: 404, Body: http.NoBody, Request: req}, nil
-			})}
-			e.NpmRegistry = srv.URL
-			e.ProxyOverride = &direct
-			e.UpdateManifestURL = srv.URL + "/manifest.json"
-			e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
-			e.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
-				if id == catalog.ComponentCodexApp {
-					return engine.ComponentProbeResult{ID: id, Installed: true, Version: "1.0.0.0", Location: "Microsoft Store (OpenAI.Codex_1.0.0.0_x64__abc)"}, true
-				}
-				return engine.ComponentProbeResult{ID: id, Installed: false}, true
-			}
+			e.DetectOpts = &detect.Options{OSOverride: &win11}
 			e.StoreAppInstallerFn = func(_ context.Context, id string) (string, string, error) {
 				order = append(order, "store:"+id)
 				return "msstore", "updated", nil
 			}
-			e.DetectOpts = &detect.Options{
-				MirrorCheckURL: srv.URL,
-				HTTPClient:     srv.Client(),
-				OSOverride:     &win11,
-				FreeDiskFn:     func(string) (uint64, error) { return 20 << 30, nil },
-				LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
-			}
 		})
-		if acted, readErr, err := runMenuUpgrade(context.Background(), eng); acted || readErr != nil || err != nil || len(order) != 0 || manifestHits.Load() != 1 {
-			t.Fatalf("retired shortcut triggered an operation: %v %v %v order=%v", acted, readErr, err, order)
+		summary := &engine.DeviceSummary{
+			Components: map[string]inspect.ComponentStatus{
+				catalog.ComponentCodexApp: {ID: catalog.ComponentCodexApp, Name: "Codex App", Driver: string(catalog.DriverMSStore), Installed: true, Version: "1.0.0.0", LatestVersion: "26.1209.2770.0", UpdateAvailable: true},
+			},
 		}
-		_, readErr, err := runMenuUpgrade(context.Background(), eng)
-		if err != nil || readErr != nil || !reflect.DeepEqual(order, []string{"store:codex-app"}) || manifestHits.Load() != 2 || !strings.Contains(out.String(), "v9.9.9") {
-			t.Fatalf("component-only upgrade: %v %v order=%v manifest=%d out:\n%s\n%s", err, readErr, order, manifestHits.Load(), out.String(), errOut.String())
+		tg := engine.TargetStatus{
+			TargetID:        catalog.ComponentCodexApp,
+			DisplayName:     "Codex App",
+			Installed:       true,
+			CanLaunch:       true,
+			Version:         "1.0.0.0",
+			LatestVersion:   "26.1209.2770.0",
+			UpdateAvailable: true,
+		}
+		act := evaluateCitizenPrimary(summary, tg)
+		if act.mode != primaryUpdate || !reflect.DeepEqual(act.autoUpdateIDs, []string{catalog.ComponentCodexApp}) {
+			t.Fatalf("expected primaryUpdate for codex-app, got %+v", act)
+		}
+		if readErr, err := execCitizenPrimary(context.Background(), eng, summary, tg, act); readErr != nil || err != nil || !reflect.DeepEqual(order, []string{"store:codex-app"}) {
+			t.Fatalf("store update failed: readErr=%v err=%v order=%v out:\n%s", readErr, err, order, out.String())
 		}
 	})
 }
@@ -1337,28 +1067,6 @@ func TestCitizenLevel2MenuStatesAndRecommendedDepDelta(t *testing.T) {
 	})
 }
 
-func TestMenuUninstallSelfExitsOnlyAfterConfirmation(t *testing.T) {
-	eng := newIsolatedCLIEngine(t)
-	exe := filepath.Join(t.TempDir(), "agent-onboard.exe")
-	if err := os.WriteFile(exe, []byte("standalone"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	eng.ExePathFn = func() (string, error) { return exe, nil }
-	eng.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
-		return engine.ComponentProbeResult{ID: id}, true
-	}
-	for _, answer := range []string{"n", "y"} {
-		var out bytes.Buffer
-		eng.UI = ui.NewPrinter(strings.NewReader("1\n"+answer+"\n"), &out, &out)
-		eng.UI.IsTTYFunc = func() bool { return true }
-		exit, _, readErr, err := runMenuUninstall(context.Background(), eng)
-		_, statErr := os.Stat(exe)
-		if err != nil || readErr != nil || exit != (answer == "y") || os.IsNotExist(statErr) != exit {
-			t.Fatalf("answer=%s exit=%v read=%v err=%v stat=%v\n%s", answer, exit, readErr, err, statErr, out.String())
-		}
-	}
-}
-
 func TestCLIUninstallDriftBetweenSelectionConfirmationAndExecution(t *testing.T) {
 	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 	setupEnv := func(t *testing.T, input string, probeAt func(call int32, copyA, copyB string) engine.ComponentProbeResult) (*engine.Engine, *bytes.Buffer, string, string) {
@@ -1395,15 +1103,19 @@ func TestCLIUninstallDriftBetweenSelectionConfirmationAndExecution(t *testing.T)
 		return eng, &out, copyA, copyB
 	}
 
-	// 1. Uninstall submenu sees copy A (calls 1-2), then PATH swaps to same-version copy B before RunUninstall (call 3).
-	engMenu, outMenu, menuA, menuB := setupEnv(t, "1\ny\n", func(n int32, copyA, copyB string) engine.ComponentProbeResult {
-		loc := copyA
-		if n >= 3 {
-			loc = copyB
-		}
-		return engine.ComponentProbeResult{ID: catalog.ComponentCodexCLI, Installed: true, Version: "0.25.0", Location: loc}
+	// 1. Citizen level-2 uninstall captures copy A in summary, then PATH swaps to copy B before RunUninstall executes.
+	engMenu, outMenu, menuA, menuB := setupEnv(t, "y\n", func(n int32, copyA, copyB string) engine.ComponentProbeResult {
+		return engine.ComponentProbeResult{ID: catalog.ComponentCodexCLI, Installed: true, Version: "0.25.0", Location: copyB}
 	})
-	_, _, _, _ = runMenuUninstall(context.Background(), engMenu)
+	summaryMenu := &engine.DeviceSummary{
+		Components: map[string]inspect.ComponentStatus{
+			catalog.ComponentCodexCLI: {ID: catalog.ComponentCodexCLI, Installed: true, Version: "0.25.0", Location: menuA},
+		},
+	}
+	tgMenu := engine.TargetStatus{TargetID: catalog.ComponentCodexCLI, DisplayName: "Codex CLI", Installed: true}
+	if err := execCitizenUninstall(context.Background(), engMenu, summaryMenu, tgMenu); err == nil {
+		t.Fatalf("expected error on citizen uninstall drift, got nil\n%s", outMenu.String())
+	}
 	for _, p := range []string{menuA, menuB} {
 		if _, err := os.Stat(p); err != nil {
 			t.Fatalf("expected %s preserved after menu drift: %v\n%s", p, err, outMenu.String())
@@ -1436,6 +1148,139 @@ func TestCLIUninstallDriftBetweenSelectionConfirmationAndExecution(t *testing.T)
 			}
 		}
 	}
+}
+
+func TestCitizenMenuEdgeCasesAndI18nPlaceholderOrder(t *testing.T) {
+	t.Run("X-22 external below-min dep notice preserves arg order in zh-CN and en", func(t *testing.T) {
+		prev := i18n.Current()
+		t.Cleanup(func() { i18n.Set(prev) })
+		summary := &engine.DeviceSummary{Components: map[string]inspect.ComponentStatus{}}
+		tg := engine.TargetStatus{
+			TargetID:    catalog.ComponentClaudeCLI,
+			DisplayName: "Claude Code",
+			Installed:   true,
+			CanLaunch:   false,
+			RequiredDeps: []inspect.ComponentDepStatus{
+				{ID: catalog.ComponentNode, Name: "Node.js", Installed: true, Managed: false, MeetsMin: false, Version: "20.0.0", MinVersion: "22"},
+			},
+		}
+		i18n.Set(i18n.LocaleZHCN)
+		zhAct := evaluateCitizenPrimary(summary, tg)
+		if len(zhAct.manualNotices) != 1 || !strings.Contains(zhAct.manualNotices[0], "低于 Claude Code 要求的最低版本 22") {
+			t.Fatalf("unexpected ZH below-min notice: %+v", zhAct.manualNotices)
+		}
+		i18n.Set(i18n.LocaleEN)
+		enAct := evaluateCitizenPrimary(summary, tg)
+		if len(enAct.manualNotices) != 1 || !strings.Contains(enAct.manualNotices[0], "below the minimum 22 required by Claude Code") {
+			t.Fatalf("unexpected EN below-min notice: %+v", enAct.manualNotices)
+		}
+	})
+
+	t.Run("X-23 primaryInstall emits manualNotices via Warn", func(t *testing.T) {
+		var out bytes.Buffer
+		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &out)
+		})
+		act := citizenPrimaryAction{
+			mode:          primaryInstall,
+			manualNotices: []string{"External Node.js v20.0.0 is below minimum 22"},
+		}
+		if readErr, err := execCitizenPrimary(context.Background(), eng, &engine.DeviceSummary{}, engine.TargetStatus{}, act); readErr != nil || err != nil {
+			t.Fatalf("execCitizenPrimary primaryInstall returned err: read=%v op=%v", readErr, err)
+		}
+		if !strings.Contains(out.String(), "External Node.js v20.0.0 is below minimum 22") {
+			t.Fatalf("expected manualNotices warning in output:\n%s", out.String())
+		}
+	})
+
+	t.Run("X-23 pure OAuth skips saved-config verify menu and enters temp verify directly", func(t *testing.T) {
+		var out bytes.Buffer
+		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+			e.UI = ui.NewPrinter(strings.NewReader("\n"), &out, &out)
+			e.UI.IsTTYFunc = func() bool { return true }
+		})
+		tg := engine.TargetStatus{
+			TargetID:        catalog.ComponentCodexCLI,
+			DisplayName:     "Codex CLI",
+			Configured:      true,
+			KeyConfigured:   false,
+			OAuthConfigured: true,
+			CredentialState: config.CredOfficialOAuth,
+		}
+		acted, readErr, err := runCitizenVerifyAction(context.Background(), eng, tg)
+		if acted || readErr != nil || err != nil {
+			t.Fatalf("unexpected runCitizenVerifyAction result: acted=%v readErr=%v err=%v", acted, readErr, err)
+		}
+		if strings.Contains(out.String(), "检测当前已保存配置") {
+			t.Fatalf("pure OAuth must not offer saved-config verify:\n%s", out.String())
+		}
+		if !strings.Contains(out.String(), "BaseURL") {
+			t.Fatalf("expected direct temp verify prompt:\n%s", out.String())
+		}
+	})
+
+	t.Run("X-23 CredConflict is surfaced in home and level-2 overview instead of checkmarks", func(t *testing.T) {
+		tg := engine.TargetStatus{
+			TargetID:        catalog.ComponentCodexCLI,
+			DisplayName:     "Codex CLI",
+			Installed:       true,
+			CanLaunch:       true,
+			Version:         "0.114.0",
+			KeyConfigured:   true,
+			OAuthConfigured: true,
+			CredentialState: config.CredConflict,
+			ConflictReason:  "stale openai_base_url conflict",
+		}
+		homeTags := formatAuthCheckTags(tg)
+		if !strings.Contains(homeTags, "⚠ 认证冲突") || strings.Contains(homeTags, "✓") {
+			t.Fatalf("home overview must surface CredConflict without checkmarks, got %q", homeTags)
+		}
+		overview := strings.Join(formatCitizenOverviewLines(nil, &engine.DeviceSummary{Components: map[string]inspect.ComponentStatus{}}, tg), "\n")
+		if !strings.Contains(overview, "⚠ 认证冲突") || !strings.Contains(overview, "stale openai_base_url conflict") {
+			t.Fatalf("level-2 overview must surface CredConflict and reason:\n%s", overview)
+		}
+	})
+
+	t.Run("X-23 EOF during submenu configure or uninstall exits cleanly without rendering EOF error", func(t *testing.T) {
+		var out, errOut bytes.Buffer
+		// Account menu: [2] API Key -> [1] Guided Setup -> immediate EOF on BaseURL prompt
+		p := ui.NewPrinter(strings.NewReader("2\n1\n"), &out, &errOut)
+		p.IsTTYFunc = func() bool { return true }
+		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+			e.UI = p
+			e.Registry = agent.NewRegistry(codex.NewCLI())
+			e.DetectOpts = &detect.Options{
+				LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+			}
+		})
+		readErr, opErr := runCitizenAccountMenu(context.Background(), eng, catalog.ComponentCodexCLI, "Codex CLI")
+		if !errors.Is(readErr, io.EOF) || opErr != nil {
+			t.Fatalf("expected clean io.EOF readErr and nil opErr, got readErr=%v opErr=%v", readErr, opErr)
+		}
+		if strings.Contains(out.String()+errOut.String(), "EOF") {
+			t.Fatalf("must not render EOF error to terminal:\n%s\n%s", out.String(), errOut.String())
+		}
+	})
+
+	t.Run("X-23 homepage inspect error is returned rather than swallowed into empty [0-0] menu", func(t *testing.T) {
+		for _, k := range []string{"LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOME", "XDG_CONFIG_HOME"} {
+			t.Setenv(k, "")
+		}
+		var out, errOut bytes.Buffer
+		p := ui.NewPrinter(strings.NewReader("0\n"), &out, &errOut)
+		p.IsTTYFunc = func() bool { return true }
+		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+			e.AppHome = ""
+			e.UI = p
+			e.Registry = agent.NewRegistry(codex.NewCLI())
+		})
+		if err := runModularMenu(context.Background(), eng); err == nil {
+			t.Fatalf("expected inspect error from runModularMenu, got nil; out:\n%s", out.String())
+		}
+		if strings.Contains(out.String(), "[0-0]") {
+			t.Fatalf("must not enter empty [0-0] prompt when homepage inspect fails:\n%s", out.String())
+		}
+	})
 }
 
 func TestAntigravitySharedAuthNoteAndHelpCopy(t *testing.T) {

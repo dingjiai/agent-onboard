@@ -1,12 +1,14 @@
 package claude
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/config"
@@ -319,18 +321,29 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_AUTH_TOKEN"})
 	}
 
-	config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_MODEL"})
-	var clearedCloudSwitches []string
-	for _, k := range claudeCloudRoutingEnvKeys {
-		if config.DeleteMapPath(settingsObj, []string{"env", k}) {
-			clearedCloudSwitches = append(clearedCloudSwitches, k)
-		}
+	if oauthTok, _ := readStringMapPath(settingsObj, []string{"env", "CLAUDE_CODE_OAUTH_TOKEN"}); oauthTok != "" {
+		warnings = append(warnings, i18n.T(
+			"检测到 settings.json 中仍保留 env.CLAUDE_CODE_OAUTH_TOKEN，与本次写入的 API Key 共存可能导致鉴权冲突；为防丢失已为您保留，如需纯 API Key 模式请手动移除该字段。",
+			"Detected existing env.CLAUDE_CODE_OAUTH_TOKEN in settings.json; coexisting with API Key auth may cause conflicts. It was preserved so you don't lose your token—remove it manually if you want API Key auth only.",
+		))
 	}
+
+	config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_MODEL"})
+	config.DeleteMapPath(settingsObj, []string{"env", "CLAUDE_CODE_SUBAGENT_MODEL"})
+	config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_SMALL_FAST_MODEL"})
+	clearedCloudSwitches, clearedTopKeys := deleteClaudeFloorConflicts(settingsObj)
 	if len(clearedCloudSwitches) > 0 {
 		warnings = append(warnings, i18n.Tf(
 			"已自动清理 settings.json 中冲突的云后端路由开关（%s），避免劫持自定义 API 地址。",
 			"Removed conflicting cloud routing switch(es) (%s) from settings.json to prevent hijacking the custom API endpoint.",
 			strings.Join(clearedCloudSwitches, ", "),
+		))
+	}
+	if len(clearedTopKeys) > 0 {
+		warnings = append(warnings, i18n.Tf(
+			"已自动清理 settings.json 中冲突的顶层凭据/地址字段（%s），避免覆盖本次保存的配置。",
+			"Removed conflicting top-level credential/endpoint field(s) (%s) from settings.json to prevent overriding the saved configuration.",
+			strings.Join(clearedTopKeys, ", "),
 		))
 	}
 	if opts.Model != "" {
@@ -512,24 +525,125 @@ var claudeCloudRoutingEnvKeys = []string{
 	"CLAUDE_CODE_USE_BEDROCK",
 	"CLAUDE_CODE_USE_VERTEX",
 	"CLAUDE_CODE_USE_FOUNDRY",
+	"CLAUDE_CODE_USE_GATEWAY",
+	"CLAUDE_CODE_USE_MANTLE",
+	"CLAUDE_CODE_USE_ANTHROPIC_AWS",
+	"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+}
+
+var claudeTopConflictKeys = []string{
+	"apiKeyHelper",
+	"apiBaseUrl",
+}
+
+func isClaudeSkipAuthEnvKey(k string) bool {
+	return strings.HasPrefix(k, "CLAUDE_CODE_SKIP_") && strings.HasSuffix(k, "_AUTH")
+}
+
+func isActiveClaudeSwitchValue(v any) bool {
+	switch val := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return val
+	case string:
+		s := strings.ToLower(strings.TrimSpace(val))
+		return s != "" && s != "0" && s != "false"
+	case float64:
+		return val != 0
+	case int:
+		return val != 0
+	case int64:
+		return val != 0
+	case json.Number:
+		if i, err := val.Int64(); err == nil {
+			return i != 0
+		}
+		if f, err := val.Float64(); err == nil {
+			return f != 0
+		}
+		return strings.TrimSpace(val.String()) != ""
+	default:
+		return true
+	}
+}
+
+func collectClaudeFloorConflicts(obj map[string]any) []string {
+	if obj == nil {
+		return nil
+	}
+	var conflicts []string
+	for _, k := range claudeTopConflictKeys {
+		if s, _ := readStringMapPath(obj, []string{k}); s != "" {
+			conflicts = append(conflicts, k)
+		}
+	}
+	if envMap, ok := obj["env"].(map[string]any); ok {
+		for _, k := range claudeCloudRoutingEnvKeys {
+			if v, exists := envMap[k]; exists && isActiveClaudeSwitchValue(v) {
+				conflicts = append(conflicts, k)
+			}
+		}
+		var skipKeys []string
+		for k, v := range envMap {
+			if isClaudeSkipAuthEnvKey(k) && isActiveClaudeSwitchValue(v) {
+				skipKeys = append(skipKeys, k)
+			}
+		}
+		sort.Strings(skipKeys)
+		conflicts = append(conflicts, skipKeys...)
+	}
+	return conflicts
+}
+
+func deleteClaudeFloorConflicts(obj map[string]any) (clearedEnv, clearedTop []string) {
+	if obj == nil {
+		return nil, nil
+	}
+	for _, k := range claudeCloudRoutingEnvKeys {
+		if config.DeleteMapPath(obj, []string{"env", k}) {
+			clearedEnv = append(clearedEnv, k)
+		}
+	}
+	if envMap, ok := obj["env"].(map[string]any); ok {
+		var skipKeys []string
+		for k := range envMap {
+			if isClaudeSkipAuthEnvKey(k) {
+				skipKeys = append(skipKeys, k)
+			}
+		}
+		sort.Strings(skipKeys)
+		for _, k := range skipKeys {
+			if config.DeleteMapPath(obj, []string{"env", k}) {
+				clearedEnv = append(clearedEnv, k)
+			}
+		}
+	}
+	for _, k := range claudeTopConflictKeys {
+		if config.DeleteMapPath(obj, []string{k}) {
+			clearedTop = append(clearedTop, k)
+		}
+	}
+	return clearedEnv, clearedTop
 }
 
 type claudeReadOnlyState struct {
-	settingsPath       string
-	settingsExists     bool
-	settingsHasBaseURL bool
-	settingsHasAPIKey  bool
-	baseURL            string
-	apiKey             string
-	model              string
-	opusModel          string
-	sonnetModel        string
-	haikuModel         string
-	authMode           config.AuthMode
-	gitBashPath        string
-	envOAuth           bool
-	fileOAuth          bool
-	envConflictVars    []string
+	settingsPath           string
+	settingsExists         bool
+	settingsHasBaseURL     bool
+	settingsHasAPIKey      bool
+	baseURL                string
+	apiKey                 string
+	model                  string
+	opusModel              string
+	sonnetModel            string
+	haikuModel             string
+	authMode               config.AuthMode
+	gitBashPath            string
+	envOAuth               bool
+	fileOAuth              bool
+	envConflictVars        []string
+	settingsFloorConflicts []string
 }
 
 func (w *ClaudeWriter) resolveReadOnlyState() (claudeReadOnlyState, error) {
@@ -586,6 +700,7 @@ func (w *ClaudeWriter) resolveReadOnlyState() (claudeReadOnlyState, error) {
 			return st, err
 		}
 		st.gitBashPath, _ = readStringMapPath(obj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"})
+		st.settingsFloorConflicts = collectClaudeFloorConflicts(obj)
 	}
 
 	st.settingsHasBaseURL = st.baseURL != ""
@@ -749,6 +864,13 @@ func (w *ClaudeWriter) InspectAuth() (config.AuthStatus, error) {
 	case ro.envOAuth && hasAPIKey:
 		st.State = config.CredConflict
 		st.ConflictReason = i18n.T("settings.json 中同时存在 CLAUDE_CODE_OAUTH_TOKEN 与 API Key 配置，可能导致鉴权冲突。", "settings.json contains both CLAUDE_CODE_OAUTH_TOKEN and an API Key, which may cause auth conflicts.")
+	case len(ro.settingsFloorConflicts) > 0 && (oauthPresent || hasAPIKey):
+		st.State = config.CredConflict
+		st.ConflictReason = i18n.Tf(
+			"检测到 settings.json 中存在冲突的路由/凭据配置（%s），可能劫持请求或与当前认证方式冲突；重新保存 API Key 或切换到官方账号可自动清理。",
+			"Detected conflicting routing/credential setting(s) (%s) in settings.json that may hijack requests or conflict with your active auth mode; re-saving API Key or switching to Official Account cleans them automatically.",
+			strings.Join(ro.settingsFloorConflicts, ", "),
+		)
 	case settingsCompleteAPIKey:
 		st.State = config.CredAPIKey
 	case oauthPresent && hasEnvConflict:
@@ -846,8 +968,9 @@ func (w *ClaudeWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 	} {
 		changed = config.DeleteMapPath(obj, []string{"env", k}) || changed
 	}
-	for _, k := range claudeCloudRoutingEnvKeys {
-		changed = config.DeleteMapPath(obj, []string{"env", k}) || changed
+	clearedEnv, clearedTop := deleteClaudeFloorConflicts(obj)
+	if len(clearedEnv) > 0 || len(clearedTop) > 0 {
+		changed = true
 	}
 	if changed {
 		config.DeleteMapPath(obj, []string{"model"})

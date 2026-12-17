@@ -288,3 +288,102 @@ func TestCodexPrepareOfficialLoginCleansSubagentModelAndLegacyStorage(t *testing
 		t.Fatalf("official agents.default_subagent_model must be preserved, got %+v", doc2)
 	}
 }
+
+func TestCodexPrepareOfficialLoginCleansReservedOpenAIAndExtendedThirdPartyKeys(t *testing.T) {
+	// 1. Third-party config with reserved [model_providers.openai], top-level experimental_bearer_token,
+	//    review_model, memories.{extract_model,consolidation_model,max_rollouts}, and model_catalog_json.
+	home := t.TempDir()
+	w := NewCodexWriter(home)
+	w.LookupEnv = func(string) string { return "" }
+	cfgPath := filepath.Join(home, configFileName)
+	seed := `model = "deepseek-chat"
+review_model = "deepseek-reasoner"
+model_catalog_json = "/tmp/cc-switch-model-catalog.json"
+experimental_bearer_token = "sk-top-level-stray"
+approval_policy = "on-request"
+
+[model_providers.openai]
+name = "OpenAI"
+base_url = "https://relay.example.com/v1"
+wire_api = "responses"
+
+[memories]
+extract_model = "deepseek-chat"
+consolidation_model = "deepseek-reasoner"
+max_rollouts_per_startup = 4
+`
+	if err := os.WriteFile(cfgPath, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := w.PrepareOfficialLogin()
+	if err != nil || len(res.WrittenPaths) != 1 {
+		t.Fatalf("PrepareOfficialLogin = (%+v, %v), want 1 written path", res, err)
+	}
+	raw, _ := os.ReadFile(cfgPath)
+	doc, _ := config.ParseTOMLDoc(raw, configFileName)
+	for _, removed := range []string{"model", "review_model", "model_catalog_json", "experimental_bearer_token", "model_providers"} {
+		if _, exists := doc[removed]; exists {
+			t.Fatalf("expected %s removed, got %+v", removed, doc)
+		}
+	}
+	if _, ok, _ := config.GetMapPath(doc, []string{"memories", "extract_model"}); ok {
+		t.Fatalf("expected memories.extract_model removed, got %+v", doc)
+	}
+	if _, ok, _ := config.GetMapPath(doc, []string{"memories", "consolidation_model"}); ok {
+		t.Fatalf("expected memories.consolidation_model removed, got %+v", doc)
+	}
+	if v, ok, _ := config.GetMapPath(doc, []string{"memories", "max_rollouts_per_startup"}); !ok || v != int64(4) {
+		t.Fatalf("expected unrelated memories.max_rollouts_per_startup preserved, got (%#v, %v)", v, ok)
+	}
+
+	// 2. Empty [memories] table is pruned when only model keys existed.
+	homePrune := t.TempDir()
+	wPrune := NewCodexWriter(homePrune)
+	cfgPrune := filepath.Join(homePrune, configFileName)
+	if err := os.WriteFile(cfgPrune, []byte("experimental_bearer_token = \"sk-only\"\n[memories]\nextract_model = \"m1\"\nconsolidation_model = \"m2\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wPrune.PrepareOfficialLogin(); err != nil {
+		t.Fatalf("PrepareOfficialLogin(prune memories) error = %v", err)
+	}
+	rawPrune, _ := os.ReadFile(cfgPrune)
+	docPrune, _ := config.ParseTOMLDoc(rawPrune, configFileName)
+	if _, exists := docPrune["memories"]; exists {
+		t.Fatalf("expected empty [memories] table pruned, got %+v", docPrune)
+	}
+
+	// 3. Reserved [model_providers.openai] with only chatgpt.com base_url (no third-party fields):
+	//    table is still deleted (Codex >= 0.148 rejects it), while official model/review_model/memories stay intact.
+	homeOfficial := t.TempDir()
+	wOfficial := NewCodexWriter(homeOfficial)
+	cfgOfficial := filepath.Join(homeOfficial, configFileName)
+	officialSeed := `model = "o3"
+review_model = "gpt-5.1-codex-max"
+
+[model_providers.openai]
+name = "OpenAI"
+base_url = "https://chatgpt.com/backend-api/codex"
+wire_api = "responses"
+
+[memories]
+extract_model = "o4-mini"
+`
+	if err := os.WriteFile(cfgOfficial, []byte(officialSeed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resOff, err := wOfficial.PrepareOfficialLogin()
+	if err != nil || len(resOff.WrittenPaths) != 1 {
+		t.Fatalf("PrepareOfficialLogin(reserved openai chatgpt) = (%+v, %v), want 1 written path", resOff, err)
+	}
+	rawOff, _ := os.ReadFile(cfgOfficial)
+	docOff, _ := config.ParseTOMLDoc(rawOff, configFileName)
+	if _, exists := docOff["model_providers"]; exists {
+		t.Fatalf("expected reserved [model_providers.openai] deleted, got %+v", docOff)
+	}
+	if docOff["model"] != "o3" || docOff["review_model"] != "gpt-5.1-codex-max" {
+		t.Fatalf("official model/review_model must be preserved, got %+v", docOff)
+	}
+	if v, ok, _ := config.GetMapPath(docOff, []string{"memories", "extract_model"}); !ok || v != "o4-mini" {
+		t.Fatalf("official memories.extract_model must be preserved, got %+v", docOff)
+	}
+}

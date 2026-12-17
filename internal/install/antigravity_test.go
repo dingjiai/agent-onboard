@@ -112,6 +112,10 @@ type agyRoundTripFunc func(*http.Request) (*http.Response, error)
 func (f agyRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestInstallAntigravityCLINetworkFailureReturnsStructuredUserError(t *testing.T) {
+	origDelay := download.RetryBaseDelay
+	download.RetryBaseDelay = time.Millisecond
+	t.Cleanup(func() { download.RetryBaseDelay = origDelay })
+
 	client := &http.Client{
 		Transport: agyRoundTripFunc(func(*http.Request) (*http.Response, error) {
 			return nil, errors.New("read tcp 127.0.0.1:50000->142.251.41.27:443: wsarecv: i/o timeout")
@@ -204,5 +208,60 @@ func TestInstallAntigravityCLIMidStreamDropResumesAndVerifiesSHA512(t *testing.T
 	got, err := os.ReadFile(res.BinaryPath)
 	if err != nil || !bytes.Equal(got, payload) {
 		t.Fatalf("resumed binary mismatch: err=%v len=%d", err, len(got))
+	}
+}
+
+func TestFetchAntigravityManifestRetriesTransient5xxAndSetsUserAgent(t *testing.T) {
+	origDelay := download.RetryBaseDelay
+	download.RetryBaseDelay = time.Millisecond
+	t.Cleanup(func() { download.RetryBaseDelay = origDelay })
+
+	var transientHits, notFoundHits atomic.Int32
+	var gotUA atomic.Value
+	validHash := strings.Repeat("a", 128)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUA.Store(r.Header.Get("User-Agent"))
+		switch r.URL.Path {
+		case "/flaky/windows_amd64.json":
+			if transientHits.Add(1) == 1 {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(AntigravityManifest{
+				Version: "1.6.1",
+				URL:     srv.URL + "/agy.exe",
+				SHA512:  validHash,
+			})
+		case "/missing/windows_amd64.json":
+			notFoundHits.Add(1)
+			http.NotFound(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	m, err := FetchAntigravityManifest(context.Background(), srv.Client(), srv.URL+"/flaky", "windows", "amd64", false)
+	if err != nil || m == nil || m.Version != "1.6.1" {
+		t.Fatalf("expected retry on 502 to succeed, got (%+v, %v)", m, err)
+	}
+	if transientHits.Load() != 2 {
+		t.Fatalf("expected 2 attempts on 502->200, got %d", transientHits.Load())
+	}
+	if ua, _ := gotUA.Load().(string); ua != download.DefaultUserAgent {
+		t.Fatalf("User-Agent = %q, want %q", ua, download.DefaultUserAgent)
+	}
+
+	_, err = FetchAntigravityManifest(context.Background(), srv.Client(), srv.URL+"/missing", "windows", "amd64", false)
+	if err == nil || !strings.Contains(err.Error(), "antigravity manifest HTTP 404") {
+		t.Fatalf("expected antigravity manifest HTTP 404 error, got %v", err)
+	}
+	var se *download.HTTPStatusError
+	if !errors.As(err, &se) || se.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected wrapped *download.HTTPStatusError(404), got %v", err)
+	}
+	if notFoundHits.Load() != 1 {
+		t.Fatalf("404 must fail fast without retry, got %d hits", notFoundHits.Load())
 	}
 }

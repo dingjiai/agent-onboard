@@ -228,6 +228,9 @@ func mergeConfigTOML(doc map[string]any, opts config.WriteOptions, rules []confi
 		}
 	}
 	config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID, "env_key"})
+	config.DeleteMapPath(doc, []string{"model_providers", "openai"})
+	config.DeleteMapPath(doc, []string{"openai_base_url"})
+	config.DeleteMapPath(doc, []string{"disable_response_storage"})
 
 	pRes, err := config.SyncPresetsInMap(doc, rules, configFileName, config.PresetSyncOptions{
 		TargetOS: strings.TrimSpace(opts.TargetOS), Locale: opts.Locale, WorkspaceDir: opts.WorkspaceDir,
@@ -617,6 +620,7 @@ func (w *CodexWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 			return nil, err
 		}
 		routingChanged := false
+		legacyChanged := false
 		rawProvider := mapStr(doc, "model_provider")
 		if rawProvider != "" && !strings.EqualFold(rawProvider, "openai") {
 			routingChanged = config.DeleteMapPath(doc, []string{"model_provider"}) || routingChanged
@@ -627,17 +631,36 @@ func (w *CodexWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 		if topBase := mapStr(doc, "openai_base_url"); topBase != "" && !isChatGPTBaseURL(topBase) {
 			routingChanged = config.DeleteMapPath(doc, []string{"openai_base_url"}) || routingChanged
 		}
+		if config.DeleteMapPath(doc, []string{"experimental_bearer_token"}) {
+			routingChanged = true
+		}
 		if providers, ok := doc["model_providers"].(map[string]any); ok {
 			if _, hasManagedCustom := providers[CodexProviderID]; hasManagedCustom {
 				routingChanged = config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID}) || routingChanged
 			}
 			// Re-check model_providers (may have been pruned if custom was the sole entry).
 			if providers, ok = doc["model_providers"].(map[string]any); ok {
-				for k, v := range providers {
-					if !strings.EqualFold(k, "openai") {
+				var openAIKeys []string
+				for k := range providers {
+					if strings.EqualFold(k, "openai") {
+						openAIKeys = append(openAIKeys, k)
+					}
+				}
+				for _, k := range openAIKeys {
+					sec, _ := providers[k].(map[string]any)
+					if k == "openai" {
+						if sec != nil {
+							if b := mapStr(sec, "base_url"); mapStr(sec, "experimental_bearer_token") != "" ||
+								mapStr(sec, "env_key") != "" || (b != "" && !isChatGPTBaseURL(b)) {
+								routingChanged = true
+							}
+						}
+						if config.DeleteMapPath(doc, []string{"model_providers", k}) {
+							legacyChanged = true
+						}
 						continue
 					}
-					if sec, ok := v.(map[string]any); ok {
+					if sec != nil {
 						routingChanged = config.DeleteMapPath(doc, []string{"model_providers", k, "experimental_bearer_token"}) || routingChanged
 						routingChanged = config.DeleteMapPath(doc, []string{"model_providers", k, "env_key"}) || routingChanged
 						if b := mapStr(sec, "base_url"); b != "" && !isChatGPTBaseURL(b) {
@@ -649,9 +672,13 @@ func (w *CodexWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 		}
 		if routingChanged {
 			config.DeleteMapPath(doc, []string{"model"})
+			config.DeleteMapPath(doc, []string{"review_model"})
+			config.DeleteMapPath(doc, []string{"model_catalog_json"})
 			config.DeleteMapPath(doc, []string{"agents", "default_subagent_model"})
+			config.DeleteMapPath(doc, []string{"memories", "extract_model"})
+			config.DeleteMapPath(doc, []string{"memories", "consolidation_model"})
 		}
-		legacyChanged := config.DeleteMapPath(doc, []string{"disable_response_storage"})
+		legacyChanged = config.DeleteMapPath(doc, []string{"disable_response_storage"}) || legacyChanged
 		if routingChanged || legacyChanged {
 			newConfig, err := config.MarshalTOMLDoc(doc)
 			if err != nil {

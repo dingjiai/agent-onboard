@@ -812,7 +812,7 @@ func (r *Runner) checkRequiredDeps(ctx context.Context, targetID string) error {
 			}
 			return &ui.UserError{
 				Title: i18n.Tf("运行依赖 %s 版本过低，无法启动 %s", "Required dependency %s is too old to launch %s", spec.DisplayName, recipe.DisplayName),
-				Cause: i18n.Tf("当前 %s 版本为 %s，低于 %s 要求的最低版本 %s。", "Current %s version is %s, which is below the minimum %s required by %s.", spec.DisplayName, curVer, dep.MinVersion, recipe.DisplayName),
+				Cause: i18n.Tf("当前 %[1]s 版本为 %[2]s，低于 %[4]s 要求的最低版本 %[3]s。", "Current %[1]s version is %[2]s, which is below the minimum %[3]s required by %[4]s.", spec.DisplayName, curVer, dep.MinVersion, recipe.DisplayName),
 				Fix:   []string{i18n.Tf("请先升级 %s 至 %s 及以上版本（命令行可运行：agent-onboard install --agent %s）。", "Upgrade %s to %s or later (or run `agent-onboard install --agent %s`).", spec.DisplayName, dep.MinVersion, recipe.ID)},
 			}
 		}

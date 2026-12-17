@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -139,6 +141,82 @@ func TestSelectModel(t *testing.T) {
 	})
 	if isFallback || got != "gemini-3.0-pro-preview" {
 		t.Fatalf("SelectModel = (%q, %v), want (gemini-3.0-pro-preview, false)", got, isFallback)
+	}
+}
+
+func TestGemini4ModelRankingAndTokenBoundary(t *testing.T) {
+	ranked := RankModels([]string{
+		"models/gemini-3.1-pro-preview",
+		"models/gemini-3-bicarbonate-flash",
+		"models/gemini-4-argon",
+		"models/gemini-4-hydrogen",
+		"models/gemini-4-carbon",
+		"models/gemini-4-neon-preview",
+		"models/gemini-4-neon",
+	})
+	want := []string{
+		"gemini-4-neon",
+		"gemini-4-carbon",
+		"gemini-4-neon-preview",
+		"gemini-4-hydrogen",
+		"gemini-4-argon",
+		"gemini-3.1-pro-preview",
+		"gemini-3-bicarbonate-flash",
+	}
+	if !reflect.DeepEqual(ranked, want) {
+		t.Fatalf("RankModels(Gemini 4) = %v, want %v", ranked, want)
+	}
+	if got, fb := SelectModel([]string{"models/gemini-3.1-pro-preview", "models/gemini-4-argon"}); fb || got != "gemini-4-argon" {
+		t.Fatalf("SelectModel(gemini-4-argon vs 3.1-pro) = (%q, %v), want (gemini-4-argon, false)", got, fb)
+	}
+	// Non-token substring "carbon" inside "bicarbonate" must NOT be promoted above Gemini 3 Pro.
+	if got, fb := SelectModel([]string{"models/gemini-3.1-pro-preview", "models/gemini-3-bicarbonate"}); fb || got != "gemini-3.1-pro-preview" {
+		t.Fatalf("SelectModel(bicarbonate substring trap) = (%q, %v), want (gemini-3.1-pro-preview, false)", got, fb)
+	}
+}
+
+func TestAntigravityGatewayEnvVarsMetaInspectAndPrepareOfficialLogin(t *testing.T) {
+	meta := NewCLI().Meta()
+	for _, want := range agyGatewayEnvVars {
+		if !slices.Contains(meta.ConflictEnvVars, want) {
+			t.Fatalf("ConflictEnvVars missing %q: %v", want, meta.ConflictEnvVars)
+		}
+	}
+	if !slices.Contains(meta.SecretEnvVars, envKeyGatewayAPIKey) {
+		t.Fatalf("SecretEnvVars missing %q: %v", envKeyGatewayAPIKey, meta.SecretEnvVars)
+	}
+
+	// OAuth + AGY_LLM_GATEWAY_* env var -> CredConflict; PrepareOfficialLogin emits warning even with zero writes.
+	dir := t.TempDir()
+	t.Cleanup(SetTestHooks(func(string) bool { return true }, nil))
+	w := NewWriter(dir)
+	w.LookupEnv = func(k string) string {
+		switch k {
+		case "AGY_LLM_GATEWAY_URL":
+			return "https://corp-gw.example.com"
+		case "AGY_LLM_GATEWAY_HEADERS":
+			return "X-Team: core"
+		default:
+			return ""
+		}
+	}
+	st, err := w.InspectAuth()
+	if err != nil || st.State != config.CredConflict || !st.OAuthPresent ||
+		!strings.Contains(st.ConflictReason, "AGY_LLM_GATEWAY_URL") ||
+		!strings.Contains(st.ConflictReason, "AGY_LLM_GATEWAY_HEADERS") {
+		t.Fatalf("InspectAuth(OAuth + AGY_LLM_GATEWAY_*) = (%+v, %v), want CredConflict mentioning both vars", st, err)
+	}
+	prep, err := w.PrepareOfficialLogin()
+	if err != nil || len(prep.WrittenPaths) != 0 || len(prep.Warnings) == 0 ||
+		!strings.Contains(prep.Warnings[0], "AGY_LLM_GATEWAY_URL") ||
+		!strings.Contains(prep.Warnings[0], "AGY_LLM_GATEWAY_HEADERS") {
+		t.Fatalf("PrepareOfficialLogin(AGY_LLM_GATEWAY_*) = (%+v, %v), want warning mentioning both vars", prep, err)
+	}
+
+	// Without OAuth or gateway config, AGY_LLM_GATEWAY_* alone stays CredUnconfigured (matches Codex/Claude boundary).
+	t.Cleanup(SetTestHooks(func(string) bool { return false }, nil))
+	if st2, err := w.InspectAuth(); err != nil || st2.State != config.CredUnconfigured {
+		t.Fatalf("InspectAuth(no OAuth + AGY_LLM_GATEWAY_*) = (%+v, %v), want CredUnconfigured", st2, err)
 	}
 }
 

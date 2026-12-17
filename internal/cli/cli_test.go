@@ -836,7 +836,7 @@ func TestCLIEndToEndClaudeAgentAndAllUninstall(t *testing.T) {
 		args []string
 		want []string
 	}{
-		{[]string{"install", "--help"}, []string{"--agent"}},
+		{[]string{"install", "--help"}, []string{"--agent", "~/.gemini/config"}},
 		{[]string{"configure", "--help"}, []string{"--agent"}},
 		{[]string{"verify", "--help"}, []string{"--agent"}},
 		{[]string{"uninstall", "--help"}, []string{"--agent", "--target"}},

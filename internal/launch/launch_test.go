@@ -15,6 +15,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -193,12 +194,21 @@ func TestLaunchWorkspaceMissingOrOldRequiredDepReportsErrorWithoutAutoResume(t *
 		t.Fatalf("expected 0 launches when Node is missing, got %d", launchCount)
 	}
 
-	// 2. Node.js below minimum version (codex-cli requires >= 18.0.0) -> honest UserError, zero launch.
+	// 2. Node.js below minimum version (codex-cli requires >= 18.0.0) -> honest UserError in both zh-CN and en, zero launch.
+	prevLocale := i18n.Current()
+	t.Cleanup(func() { i18n.Set(prevLocale) })
 	nodeProbe = TargetProbe{Installed: true, Version: "v16.20.0", Location: `C:\old\node.exe`}
+	i18n.Set(i18n.LocaleZHCN)
 	_, err = r.LaunchWorkspace(context.Background(), catalog.ComponentCodexCLI)
-	if !errors.As(err, &ue) || !strings.Contains(ue.Title+ue.Cause, "16.20.0") {
-		t.Fatalf("expected below-min Node UserError, got %v", err)
+	if !errors.As(err, &ue) || !strings.Contains(ue.Cause, "16.20.0") || !strings.Contains(ue.Cause, "低于 Codex CLI 要求的最低版本 18.0.0") {
+		t.Fatalf("expected properly ordered ZH below-min Node UserError, got %v", err)
 	}
+	i18n.Set(i18n.LocaleEN)
+	_, err = r.LaunchWorkspace(context.Background(), catalog.ComponentCodexCLI)
+	if !errors.As(err, &ue) || !strings.Contains(ue.Cause, "16.20.0") || !strings.Contains(ue.Cause, "below the minimum 18.0.0 required by Codex CLI") {
+		t.Fatalf("expected properly ordered EN below-min Node UserError, got %v", err)
+	}
+	i18n.Set(prevLocale)
 	if launchCount != 0 {
 		t.Fatalf("expected 0 launches when Node is too old, got %d", launchCount)
 	}

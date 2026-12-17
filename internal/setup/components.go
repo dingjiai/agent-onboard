@@ -265,9 +265,15 @@ func (r *Runner) installAntigravityCLILocked(ctx context.Context) (ComponentInst
 	proxyCfg := r.resolveProxy(ctx)
 	r.emitProxy(proxyCfg)
 	dlClient := r.httpClientFor(0, proxyCfg)
+	if r.HTTPClient == nil {
+		defer dlClient.CloseIdleConnections()
+	}
 	isMusl := install.DetectLinuxMusl()
 	if beforePr.Installed {
-		if m, mErr := install.FetchAntigravityManifest(ctx, dlClient, "", r.targetOS(nil), r.targetArch(), isMusl); mErr == nil && m != nil && !catalog.IsUpdateAvailable(beforePr.Version, m.Version) {
+		checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		m, mErr := install.FetchAntigravityManifest(checkCtx, dlClient, "", r.targetOS(nil), r.targetArch(), isMusl)
+		cancel()
+		if mErr == nil && m != nil && !catalog.IsUpdateAvailable(beforePr.Version, m.Version) {
 			ver := catalog.NormalizeVersion(beforePr.Version)
 			detail := i18n.T("已是最新版本", "Already up to date")
 			if ver != "" {

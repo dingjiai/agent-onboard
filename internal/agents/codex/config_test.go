@@ -326,3 +326,62 @@ func TestCodexWritePresetValidationErrorDoesNotCorruptValidConfig(t *testing.T) 
 		t.Fatalf("valid config.toml was mutated on preset validation error:\ngot:\n%s\nwant:\n%s", string(after), orig)
 	}
 }
+
+func TestCodexWriteCleansReservedOpenAIProviderLegacyBaseURLAndDeprecatedStorage(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, configFileName)
+	authPath := filepath.Join(dir, authFileName)
+	seedTOML := `openai_base_url = "https://old-relay.example.com/v1"
+disable_response_storage = true
+approval_policy = "on-request"
+
+[model_providers.openai]
+name = "OpenAI"
+base_url = "https://legacy-openai-override.example.com/v1"
+wire_api = "responses"
+
+[model_providers.openai.http_headers]
+X-Old = "1"
+`
+	if err := os.WriteFile(cfgPath, []byte(seedTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(authPath, []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"oauth-tok"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	w := NewCodexWriter(dir)
+	w.LookupEnv = func(string) string { return "" }
+	if _, err := w.Write(config.WriteOptions{
+		BaseURL:  "https://new-relay.example.com/v1",
+		APIKey:   "sk-codex-clean-123",
+		Model:    "gpt-5.4",
+		TargetOS: "linux",
+	}); err != nil {
+		t.Fatalf("Write() error = %v", err)
+	}
+
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := config.ParseTOMLDoc(raw, configFileName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, removed := range []string{"openai_base_url", "disable_response_storage"} {
+		if _, exists := doc[removed]; exists {
+			t.Fatalf("expected %s deleted by Write(), got %+v", removed, doc)
+		}
+	}
+	if _, hasReserved, _ := config.GetMapPath(doc, []string{"model_providers", "openai"}); hasReserved {
+		t.Fatalf("expected reserved [model_providers.openai] deleted by Write(), got %+v", doc)
+	}
+	if doc["approval_policy"] != "on-request" {
+		t.Fatalf("unrelated approval_policy lost: %+v", doc)
+	}
+	// With top-level openai_base_url cleaned, InspectAuth must report isolated CredAPIKey (never self-inflicted CredConflict).
+	if st, err := w.InspectAuth(); err != nil || st.State != config.CredAPIKey || !st.OAuthPresent || !st.KeyConfigured {
+		t.Fatalf("InspectAuth after Write = (%+v, %v), want isolated CredAPIKey", st, err)
+	}
+}

@@ -35,6 +35,7 @@ const (
 	oauthTokenFileName               = "antigravity-oauth-token"
 	envKeyAPIKey                     = "GEMINI_API_KEY"
 	envKeyBaseURL                    = "GOOGLE_GEMINI_BASE_URL"
+	envKeyGatewayAPIKey              = "AGY_LLM_GATEWAY_API_KEY"
 	providerValueGemini              = "gemini"
 	wireProtocolGenAI                = "genai"
 	headerGoogAPIKey                 = "x-goog-api-key"
@@ -75,8 +76,8 @@ func (a *cliAdapter) Meta() agent.Meta {
 		InstallSourceLabel: "Antigravity CLI (agy)",
 		Protocol:           provider.ProtocolGeminiGenerateContent,
 		SensitiveFileNames: []string{gatewayConfigFileName, settingsFileName, envFileName, oauthTokenFileName},
-		SecretEnvVars:      []string{envKeyAPIKey},
-		ConflictEnvVars:    []string{envKeyAPIKey, envKeyBaseURL},
+		SecretEnvVars:      []string{envKeyAPIKey, envKeyGatewayAPIKey},
+		ConflictEnvVars:    append([]string{envKeyAPIKey, envKeyBaseURL}, agyGatewayEnvVars...),
 		SupportsLiveVerify: true,
 	}
 }
@@ -224,7 +225,7 @@ func (a *cliAdapter) LaunchEnv(deps agent.RuntimeDeps) (map[string]string, []str
 func (a *cliAdapter) SelectModel(models []string) (string, bool) { return SelectModel(models) }
 func (a *cliAdapter) RankModels(models []string) []string        { return RankModels(models) }
 
-// RankModels sorts Gemini chat models (3.x / 2.5 Pro -> Flash -> Flash-Lite) via agent.RankModels.
+// RankModels sorts Gemini chat models (4.x / 3.x / 2.5 Pro -> Flash -> Flash-Lite) via agent.RankModels.
 func RankModels(models []string) []string {
 	cleaned := make([]string, 0, len(models))
 	for _, raw := range models {
@@ -243,13 +244,34 @@ func SelectModel(models []string) (string, bool) {
 	return DefaultModel, true
 }
 
+func gemini4CodenameBonus(lower string) (int, bool) {
+	for _, tok := range strings.FieldsFunc(lower, func(r rune) bool {
+		return r == '-' || r == '_' || r == ':' || r == '/' || r == '.'
+	}) {
+		switch tok {
+		case "neon":
+			return 60, true
+		case "carbon":
+			return 55, true
+		case "hydrogen":
+			return 45, true
+		case "argon":
+			return 40, true
+		}
+	}
+	return 0, false
+}
+
 func geminiModelTier(lower string, major, _, _ int) int {
 	if !strings.Contains(lower, "gemini") || strings.Contains(lower, "imagen") ||
 		strings.Contains(lower, "veo") || strings.Contains(lower, "aqa") || strings.Contains(lower, "learnlm") {
 		return 0
 	}
+	g4Bonus, isG4Name := gemini4CodenameBonus(lower)
 	tier := 100
-	if major >= 3 {
+	if major >= 4 || isG4Name {
+		tier = 500
+	} else if major >= 3 {
 		tier = 400
 	} else if strings.Contains(lower, "gemini-2.5") {
 		tier = 300
@@ -257,6 +279,8 @@ func geminiModelTier(lower string, major, _, _ int) int {
 		tier = 200
 	}
 	switch {
+	case isG4Name:
+		tier += g4Bonus
 	case strings.Contains(lower, "pro"):
 		tier += 60
 	case strings.Contains(lower, "flash-lite"):

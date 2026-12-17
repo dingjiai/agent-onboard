@@ -83,7 +83,16 @@ func TestRegistryEnvConflictsCheckItemAndZeroSecret(t *testing.T) {
 }
 
 func TestConflictRegistryEnvVarsIncludesAntigravity(t *testing.T) {
-	for _, want := range []string{"GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"} {
+	for _, want := range []string{
+		"GEMINI_API_KEY",
+		"GOOGLE_GEMINI_BASE_URL",
+		"AGY_LLM_GATEWAY_URL",
+		"AGY_LLM_GATEWAY_API_KEY",
+		"AGY_LLM_GATEWAY_WIRE_PROTOCOL",
+		"AGY_LLM_GATEWAY_MODELS",
+		"AGY_LLM_GATEWAY_HEADERS",
+		"AGY_LLM_GATEWAY_CA_CERT",
+	} {
 		if !slices.Contains(conflictRegistryEnvVars, want) {
 			t.Fatalf("conflictRegistryEnvVars missing %q: %v", want, conflictRegistryEnvVars)
 		}

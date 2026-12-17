@@ -123,23 +123,22 @@ func FetchAntigravityManifest(ctx context.Context, client *http.Client, baseURL,
 	if err := validateAntigravityURL(manifestURL); err != nil {
 		return nil, err
 	}
-	if client == nil {
-		client = netutil.NewHTTPClient(15*time.Second, netutil.ResolveProxy(ctx))
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)
+	body, err := download.FetchBytesFromMirrors(ctx, []string{manifestURL}, download.FetchBytesOptions{
+		Client:         client,
+		MaxBytes:       1 << 20,
+		Timeout:        15 * time.Second,
+		MaxAttempts:    3,
+		RetryBaseDelay: download.RetryBaseDelay,
+	})
 	if err != nil {
+		var se *download.HTTPStatusError
+		if errors.As(err, &se) {
+			return nil, fmt.Errorf("antigravity manifest %w", err)
+		}
 		return nil, err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("antigravity manifest HTTP %d", resp.StatusCode)
 	}
 	var m AntigravityManifest
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&m); err != nil {
+	if err := json.Unmarshal(body, &m); err != nil {
 		return nil, fmt.Errorf(i18n.T("解析 Antigravity 清单失败：%w", "failed to parse Antigravity manifest: %w"), err)
 	}
 	m.Version = catalog.NormalizeVersion(m.Version)
@@ -163,23 +162,17 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 	if targetOS == "" {
 		targetOS = runtime.GOOS
 	}
-	manifestClient := opts.HTTPClient
-	if manifestClient == nil {
-		manifestClient = netutil.NewHTTPClient(15*time.Second, netutil.ResolveProxy(ctx))
-		defer manifestClient.CloseIdleConnections()
+	dlClient := opts.HTTPClient
+	if dlClient == nil {
+		dlClient = download.NewHTTPClient(netutil.ResolveProxy(ctx))
+		defer dlClient.CloseIdleConnections()
 	}
-	manifest, err := FetchAntigravityManifest(ctx, manifestClient, opts.ManifestBaseURL, targetOS, opts.TargetArch, opts.IsMusl)
+	manifest, err := FetchAntigravityManifest(ctx, dlClient, opts.ManifestBaseURL, targetOS, opts.TargetArch, opts.IsMusl)
 	if err != nil {
 		return nil, wrapAntigravityDownloadError(
 			i18n.T("获取 Antigravity CLI 发布清单失败", "Failed to fetch Antigravity CLI release manifest"),
 			err,
 		)
-	}
-
-	dlClient := opts.HTTPClient
-	if dlClient == nil {
-		dlClient = download.NewHTTPClient(netutil.ResolveProxy(ctx))
-		defer dlClient.CloseIdleConnections()
 	}
 
 	spec, _ := catalog.GetComponent(catalog.ComponentAntigravityCLI)
