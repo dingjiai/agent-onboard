@@ -98,7 +98,7 @@ try {
         $bakSaved = Test-Path -LiteralPath $corruptBak
         $validJson = $false
         try {
-            $null = (Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json)
+            $null = (Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json)
             $validJson = $true
         } catch {}
         $ok = ($r.ExitCode -eq 0) -and $bakSaved -and $validJson
