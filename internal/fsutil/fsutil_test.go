@@ -426,3 +426,58 @@ func TestResolveXDGDesktopDirQuotesHomeExpansionAndUserDirsFile(t *testing.T) {
 		t.Fatalf("default home/Desktop = %q, want %q", got, want)
 	}
 }
+
+func TestHasParentSegment(t *testing.T) {
+	for _, yes := range []string{"..", "../shared/settings.json", `..\shared\settings.json`, "a/../b", "a/.."} {
+		if !hasParentSegment(yes) {
+			t.Fatalf("hasParentSegment(%q) = false, want true", yes)
+		}
+	}
+	for _, no := range []string{"", "settings.json", "foo..bar.json", "a/b..c/d.json", ".../file.json"} {
+		if hasParentSegment(no) {
+			t.Fatalf("hasParentSegment(%q) = true, want false", no)
+		}
+	}
+}
+
+func TestAtomicWriteFileRelativeSymlinkUnderSymlinkedParentDir(t *testing.T) {
+	base := t.TempDir()
+	realSub := filepath.Join(base, "real", "sub")
+	realShared := filepath.Join(base, "real", "shared")
+	if err := os.MkdirAll(realSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(realShared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realTarget := filepath.Join(realShared, "settings.json")
+	if err := os.WriteFile(realTarget, []byte(`{"v":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Directory symlink: base/alias -> base/real/sub
+	aliasDir := filepath.Join(base, "alias")
+	if err := os.Symlink(realSub, aliasDir); err != nil {
+		t.Skipf("symlink creation unavailable in this environment: %v", err)
+	}
+	// File symlink inside realSub: settings.json -> ../shared/settings.json
+	linkInSub := filepath.Join(realSub, "settings.json")
+	if err := os.Symlink(filepath.Join("..", "shared", "settings.json"), linkInSub); err != nil {
+		t.Skipf("file symlink creation unavailable in this environment: %v", err)
+	}
+
+	// Writing via base/alias/settings.json must resolve ".." against realSub (=> base/real/shared/settings.json),
+	// NOT literally against base/alias (which would wrongly write to base/shared/settings.json).
+	viaAlias := filepath.Join(aliasDir, "settings.json")
+	if err := AtomicWriteFile(viaAlias, []byte(`{"v":2}`), 0o600); err != nil {
+		t.Fatalf("AtomicWriteFile via symlinked parent failed: %v", err)
+	}
+	got, err := os.ReadFile(realTarget)
+	if err != nil || string(got) != `{"v":2}` {
+		t.Fatalf("real target = (%q, %v), want {\"v\":2}", string(got), err)
+	}
+	wrongTarget := filepath.Join(base, "shared", "settings.json")
+	if _, err := os.Stat(wrongTarget); !os.IsNotExist(err) {
+		t.Fatalf("unexpected write to literal parent path %s (err=%v)", wrongTarget, err)
+	}
+}

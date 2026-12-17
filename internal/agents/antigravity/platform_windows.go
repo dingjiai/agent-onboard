@@ -3,6 +3,9 @@
 package antigravity
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"unsafe"
@@ -62,4 +65,12 @@ func checkPlatformKeyring(configDir string) bool {
 		}
 	}
 	return hasNonEmptyOAuthTokenFile(configDir)
+}
+
+func defaultAdminSettingsPath() string {
+	pd := strings.TrimSpace(os.Getenv("ProgramData"))
+	if pd == "" {
+		pd = `C:\ProgramData`
+	}
+	return filepath.Join(pd, "Antigravity", "admin_settings.json")
 }

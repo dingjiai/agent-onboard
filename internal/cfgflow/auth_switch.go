@@ -132,8 +132,10 @@ func (r *Runner) ActivateOfficialAuthWithWorkspace(_ context.Context, adapter ag
 		if pErr != nil {
 			return pErr
 		}
-		if prepRes != nil && len(prepRes.WrittenPaths) > 0 {
-			res.CleanedConflict = true
+		if prepRes != nil {
+			if len(prepRes.WrittenPaths) > 0 {
+				res.CleanedConflict = true
+			}
 			res.Warnings = append(res.Warnings, prepRes.Warnings...)
 		}
 		stCfg, stErr := r.loadOrRecoverState()
@@ -279,8 +281,10 @@ func (r *Runner) PrepareOfficialLoginWithWorkspace(adapter agent.Adapter, worksp
 		if pErr != nil {
 			return pErr
 		}
-		if prepRes != nil && len(prepRes.WrittenPaths) > 0 {
-			out.Snapshot, out.CleanedConflict = curSnap, true
+		if prepRes != nil {
+			if len(prepRes.WrittenPaths) > 0 {
+				out.Snapshot, out.CleanedConflict = curSnap, true
+			}
 			out.Warnings = append(out.Warnings, prepRes.Warnings...)
 		}
 		if stSnap != nil {

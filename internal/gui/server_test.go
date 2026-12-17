@@ -1204,7 +1204,7 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 	if claudeTg == nil || claudeTg.DefaultBaseURL != "https://api.anthropic.com" || !claudeTg.SupportsAuthMode || len(claudeTg.RegistryConflicts) != 1 || !strings.Contains(claudeTg.RegistryConflicts[0].DeleteCmd, "ANTHROPIC_BASE_URL") {
 		t.Fatalf("unexpected claude inspect status: %+v", claudeTg)
 	}
-	if agyTg == nil || agyTg.GroupID != "antigravity" || agyTg.DefaultBaseURL != "https://generativelanguage.googleapis.com" || agyTg.SupportsAuthMode || len(agyTg.RequiredDeps) != 0 {
+	if agyTg == nil || agyTg.GroupID != "antigravity" || agyTg.DefaultBaseURL != "https://generativelanguage.googleapis.com" || !agyTg.SupportsAuthMode || !agyTg.SharedAuthNote || len(agyTg.RequiredDeps) != 0 {
 		t.Fatalf("unexpected antigravity target metadata: %+v", agyTg)
 	}
 
@@ -1421,8 +1421,8 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		if tg.AuthScope == "" || tg.Kind == "" || tg.DefaultBaseURL == "" {
 			t.Fatalf("target %q missing required contract fields: %+v", tg.ID, tg)
 		}
-		if tg.ID == catalog.ComponentClaudeCLI && !tg.SupportsAuthMode {
-			t.Fatalf("claude-cli must advertise supports_auth_mode=true")
+		if (tg.ID == catalog.ComponentClaudeCLI || tg.ID == catalog.ComponentAntigravityCLI) && !tg.SupportsAuthMode {
+			t.Fatalf("%s must advertise supports_auth_mode=true", tg.ID)
 		}
 	}
 	for _, wantID := range []string{catalog.ComponentCodexCLI, catalog.ComponentCodexApp, catalog.ComponentClaudeCLI, catalog.ComponentAntigravityCLI} {
@@ -3579,5 +3579,121 @@ func TestGUIDesktopAppFocusAndLoginGuard(t *testing.T) {
 	})
 	if loginOut["ok"] != false || strings.TrimSpace(fmt.Sprint(loginOut["title"])) == "" {
 		t.Fatalf("/api/login(codex-app) expected blocked UserError, got %+v", loginOut)
+	}
+}
+
+func TestGUIAntigravitySurfaceAssetsAndWarningScrubbing(t *testing.T) {
+	// 1. Embedded GUI assets support per-target auth mode labels without static data-i18n clobber,
+	//    shared-scope notice, and visible warning banner rendering.
+	htmlStr := string(indexHTML)
+	if !strings.Contains(htmlStr, `id="sharedAuthNote"`) || !strings.Contains(htmlStr, `id="opWarnBar"`) {
+		t.Fatalf("index.html missing sharedAuthNote or opWarnBar")
+	}
+	if strings.Contains(htmlStr, `data-i18n="cfg.authModeLabel"`) ||
+		strings.Contains(htmlStr, `data-i18n="cfg.authModeXAPIKey"`) ||
+		strings.Contains(htmlStr, `data-i18n="cfg.authModeBearer"`) {
+		t.Fatalf("index.html must not bind static data-i18n to #selAuthMode label/options")
+	}
+	appStr := string(appJS)
+	for _, want := range []string{"defaultAuthMode", "updateAuthModeCopy", "applyActionSuccess", "shared_auth_note"} {
+		if !strings.Contains(appStr, want) {
+			t.Fatalf("app.js missing %q", want)
+		}
+	}
+	if strings.Contains(appStr, "defaultClaudeAuthMode") {
+		t.Fatalf("app.js still contains legacy defaultClaudeAuthMode")
+	}
+	i18nStr := string(i18nJS)
+	for _, key := range []string{
+		"cfg.authModeLabel.antigravity",
+		"cfg.authModeXAPIKey.antigravity",
+		"cfg.authModeBearer.antigravity",
+		"auth.sharedNote.codex",
+		"auth.sharedNote.antigravity",
+	} {
+		if !strings.Contains(i18nStr, key) {
+			t.Fatalf("i18n.js missing key %q", key)
+		}
+	}
+
+	// 2. /api/configure scrubs secrets in returned warnings and /api/auth/activate emits scrubbed warnings to SSE log.
+	srv, _, _ := newTestGUIServer(t)
+	secretTag := "sk-warn-scrub-9876543210"
+	secretAgyHome := filepath.Join(t.TempDir(), secretTag)
+	srv.eng.AgentHomes["antigravity"] = secretAgyHome
+	var logBuf bytes.Buffer
+	srv.eng.UI = ui.NewPrinter(strings.NewReader(""), &logBuf, &logBuf)
+	srv.eng.UI.RegisterSecret(secretTag)
+
+	gwCfgPath := filepath.Join(secretAgyHome, "config", "config.json")
+	if err := os.MkdirAll(filepath.Dir(gwCfgPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gwCfgPath, []byte("{corrupt-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	postJSON := func(ep string, payload any) (string, map[string]any) {
+		t.Helper()
+		b, _ := json.Marshal(payload)
+		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+ep, bytes.NewReader(b))
+		req.Header.Set(sessionHeaderName, srv.Token())
+		req.Header.Set("Origin", srv.BaseURL())
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", ep, err)
+		}
+		defer resp.Body.Close()
+		rawBytes, _ := io.ReadAll(resp.Body)
+		var out map[string]any
+		if err := json.Unmarshal(rawBytes, &out); err != nil {
+			t.Fatalf("decode %s: %v\n%s", ep, err, string(rawBytes))
+		}
+		return string(rawBytes), out
+	}
+
+	rawCfg, cfgOut := postJSON("/api/configure", map[string]any{
+		"target_id": catalog.ComponentAntigravityCLI,
+		"base_url":  "https://generativelanguage.googleapis.com",
+		"api_key":   "AIzaSyTestGuiWarnKey123456",
+		"auth_mode": "x_api_key",
+	})
+	if cfgOut["ok"] != true {
+		t.Fatalf("/api/configure expected ok=true, got %s", rawCfg)
+	}
+	cfgWarns, _ := cfgOut["warnings"].([]any)
+	if len(cfgWarns) == 0 {
+		t.Fatalf("/api/configure expected corrupt-backup warning, got %s", rawCfg)
+	}
+	cfgWarnJoined := fmt.Sprint(cfgWarns)
+	if !strings.Contains(cfgWarnJoined, ".corrupt") || strings.Contains(cfgWarnJoined, secretTag) {
+		t.Fatalf("/api/configure expected scrubbed corrupt warning, got %v", cfgWarns)
+	}
+
+	// Corrupt config.json again before /api/auth/activate(api_key) to verify warning scrubbing + UI.Warn emission.
+	if err := os.WriteFile(gwCfgPath, []byte("{corrupt-again"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logBuf.Reset()
+	rawAct, actOut := postJSON("/api/auth/activate", map[string]any{
+		"target_id": catalog.ComponentAntigravityCLI,
+		"mode":      "api_key",
+	})
+	if actOut["ok"] != true {
+		t.Fatalf("/api/auth/activate expected ok=true, got %s", rawAct)
+	}
+	resMap, _ := actOut["result"].(map[string]any)
+	actWarns, _ := resMap["warnings"].([]any)
+	if len(actWarns) == 0 {
+		t.Fatalf("/api/auth/activate expected corrupt-backup warning, got %s", rawAct)
+	}
+	actWarnJoined := fmt.Sprint(actWarns)
+	if !strings.Contains(actWarnJoined, ".corrupt") || strings.Contains(actWarnJoined, secretTag) {
+		t.Fatalf("/api/auth/activate expected scrubbed corrupt warning, got %v", actWarns)
+	}
+	if !strings.Contains(logBuf.String(), ".corrupt") || strings.Contains(logBuf.String(), secretTag) {
+		t.Fatalf("expected scrubbed corrupt warning in UI log output, got:\n%s", logBuf.String())
 	}
 }

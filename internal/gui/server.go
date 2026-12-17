@@ -28,7 +28,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/inspect"
-	"github.com/dingjiai/agent-onboard/internal/launch"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/redact"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
@@ -1281,10 +1280,17 @@ func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		secrets := s.eng.UI.Secrets()
+		var warnings []string
+		if len(res.Warnings) > 0 {
+			warnings = make([]string, len(res.Warnings))
+			for i, warn := range res.Warnings {
+				warnings[i] = redact.ScrubLogText(warn, secrets...)
+			}
+		}
 		writeJSON(rw, http.StatusOK, map[string]any{
 			"ok":            true,
 			"written_paths": res.WrittenPaths,
-			"warnings":      res.Warnings,
+			"warnings":      warnings,
 			"base_url":      redact.ScrubLogText(res.BaseURL, secrets...),
 		})
 	})
@@ -1470,7 +1476,11 @@ func (s *Server) handleAuthActivate(w http.ResponseWriter, r *http.Request) {
 		if res != nil {
 			secrets := s.eng.UI.Secrets()
 			for i, warn := range res.Warnings {
-				res.Warnings[i] = redact.ScrubLogText(warn, secrets...)
+				scrubbed := redact.ScrubLogText(warn, secrets...)
+				res.Warnings[i] = scrubbed
+				if strings.TrimSpace(scrubbed) != "" {
+					s.eng.UI.Warn(scrubbed)
+				}
 			}
 		}
 		writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "result": res})
@@ -1484,7 +1494,7 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 	}
 	targetID := catalog.ResolveAlias(req.TargetID)
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
-		target, err := s.eng.LaunchTarget(launch.WithRequireNewWindow(r.Context()), targetID)
+		target, err := s.eng.LaunchTarget(r.Context(), targetID)
 		if err != nil {
 			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 			return

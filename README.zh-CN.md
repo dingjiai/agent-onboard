@@ -33,7 +33,7 @@
 | **官方 OAuth 登录 & 双轨无损秒切** | Codex 第三方凭证物理隔离至 `config.toml`（零触碰 `auth.json`），将 API Key 快照存入本机私密保险箱（`profiles/<auth_scope>.json`）实现官方 OAuth 与 API Key 之间 `<10ms` 零网络无损互切；内置登录前 3.5s 连通性/锁区预检（非 Cloudflare 响应告警放行），支持 `--relogin`、`--device-auth`、`--prepare-only` 及只读注册表冲突告警。 |
 | **安装免管理员权限** | 所有安装与托管运行时默认仅落在用户目录 `%LOCALAPPDATA%\agent-onboard`，仅修改当前用户级 `HKCU\Environment\Path`（托管目录自动前移置顶）；仅当用户在 Windows 明确确认卸载位于系统目录的电脑原有软件时，才按需弹出 UAC 管理员授权。 |
 | **完全中立无内置渠道** | 自带任意兼容的 API BaseURL 与 API Key，不捆绑任何商业渠道预设或推广链接。 |
-| **100% 离线原样保存 & 纯内存探活** | 安装与卸载全程**零触碰**用户配置文件；保存配置（GUI 保存按钮 / `agent-onboard configure`）为 **100% 离线原样写入**（零网络请求、不改写 URL，原子提交合并并同步本机 `0600` 保险箱）；主动探活（图形工作台「⚡ 检测」按钮 / CLI `verify`）严格**纯内存执行、零磁盘写入**，覆盖 URL/鉴权自动探测（含 Claude `x-api-key` / `Bearer` 双鉴权）、模型发现、极小额真实对话验活与 HTTP 402/额度诊断。 |
+| **100% 离线原样保存 & 纯内存探活** | 安装与卸载全程**零触碰**用户配置文件；保存配置（GUI 保存按钮 / `agent-onboard configure`）为 **100% 离线原样写入**（零网络请求、不改写 URL，原子提交合并并同步本机 `0600` 保险箱）；主动探活（图形工作台「⚡ 检测」按钮 / CLI `verify`）严格**纯内存执行、零磁盘写入**，覆盖 URL/鉴权自动探测（含 Claude / Antigravity `x-api-key` / `x-goog-api-key` / `Bearer` 双鉴权）、模型发现、极小额真实对话验活与 HTTP 402/额度诊断。 |
 | **托管更新与逐项卸载** | 普通安装、组合安装和单项更新不会自动接管电脑原有的 CLI；外部 CLI 只能在 GUI 明确点击「另装并切换」或 CLI 交互确认后保留原版并切换到托管版。Node.js 不提供另装切换兜底。由于明确切换会改变 `PATH` 优先级，新开的终端可能优先使用托管版。若要移除原有版本，请在卸载窗口中单独选择并核对安装路径。 |
 
 ## 支持平台与一等公民目标
@@ -42,7 +42,7 @@
   - **`codex-cli`**（`@openai/codex`）：需要 Node.js（`>=18`）；支持 Windows / macOS / Linux。
   - **`codex-app`**（Codex App 桌面端）：Windows 4 级免管理员 Store/MSIX 自动安装，与 `codex-cli` 共享 `auth_scope = "codex"` 及 `~/.codex` 配置。
   - **`claude-cli`**（`@anthropic-ai/claude-code`）：需要 Node.js（`>=22`）；支持 Windows / macOS / Linux；写入 `~/.claude/settings.json` 与 `~/.claude.json`（`hasCompletedOnboarding=true`），Windows 启动终端时进程级动态注入 `CLAUDE_CODE_GIT_BASH_PATH`。
-  - **`antigravity-cli`**（`agy`，Google Antigravity CLI）：原生单文件二进制（**零 Node.js 依赖**，SHA-512 校验）；支持 Windows / macOS / Linux；只读探测系统凭据库共享登录态（`gemini:antigravity`），API Key 模式写入 `~/.gemini/antigravity-cli/settings.json` 与纯本地 `0600` `.agent-onboard.env`（仅在启动时向子进程内存注入，绝不写入 `HKCU\Environment` 或 Unix Shell RC 围栏），内置 Gemini `/v1beta/models` + `generateContent` 探活与 `<10ms` 官方/API Key 无损互切。
+  - **`antigravity-cli`**（`agy`，Google Antigravity CLI）：原生单文件二进制（**零 Node.js 依赖**，SHA-512 校验）；支持 Windows / macOS / Linux；只读探测系统凭据库共享登录态（`gemini:antigravity`），API Key 模式原生写入 `0600` 权限的 `~/.gemini/config/config.json` 网关配置（与 Antigravity CLI `>=1.2.15` 及桌面端/IDE 共用，绝不污染 `HKCU\Environment` 或 Unix Shell RC），内置 Gemini `/v1beta/models` + `generateContent` `x-goog-api-key`/`Bearer` 双鉴权探活与 `<10ms` 官方/API Key 无损互切。
 - **推荐依赖（Windows 按需独立托管，不阻塞主程序安装与启动）**：
   - 便携版 **Git for Windows**（`git`）、便携版 **PowerShell 7**（`pwsh`）与 **Windows Terminal**（`wt`）。
 - **运行平台**：
@@ -121,7 +121,6 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 | `agent-onboard login [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 本地已有官方 OAuth 凭证时 `<10ms` 秒切回官方账号（原 API Key 自动存入本地保险箱）；否则经 3.5s 连通性/锁区预检（非 Cloudflare 响应告警放行）后启动官方登录（`--relogin`、`--device-auth`、`--prepare-only`） |
 | `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 离线原样写入目标 API Key 设置（`--base-url`、`--model`、`--auth-mode <x_api_key\|bearer>`、`--yes`） |
 | `agent-onboard verify [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 执行纯内存两阶段连通性诊断（可用模型探测 + 极小额真实对话验活；支持 `--base-url`、`--model`、`--auth-mode`、`--allow-insecure-http`） |
-| `agent-onboard workspace [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 启动工作区终端（Windows 优选 `wt.exe` + `pwsh.exe`），或直接拉起 `codex-app` 桌面端 |
 | `agent-onboard uninstall --target <id>` | 一次卸载一个程序：`codex-cli`、`codex-app`、`claude-cli`、`antigravity-cli`、`node`、`git`、`pwsh`、`wt` 或 `self`。交互终端可省略目标，从菜单选择。脚本须显式指定 `--target` 或 `--agent`，并用 `--yes` 跳过确认。 |
 | `agent-onboard update` | 基于严格 SemVer 2.0.0 防降级、逐跳 HTTPS 重定向校验与 SHA-256 校验检查并自我更新（`--check`、`--manifest <URL>`） |
 | `agent-onboard version` | 打印版本号、提交哈希与构建时间 |
@@ -189,7 +188,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1 -P
 ## 安全与校验说明
 
 - **GitHub Actions 开源构建与强制 SHA-256 校验**：每个正式发布版本（`vX.Y.Z`）均由公开的 [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) 从对应 Git Tag 源码编译生成并附带 `checksums.txt` 与 `manifest.json`。
-- **隐私声明**：除非用户明确触发配置探测/验活，本程序不会向任何网络系统传输遥测信息。API Key 仅保存在本机配置（`~/.codex/config.toml`、`~/.claude/settings.json`、`~/.gemini/antigravity-cli/.agent-onboard.env`）与 `0600` 私密保险箱（`<AppHome>/profiles`），永不上传或写入日志。
+- **隐私声明**：除非用户明确触发配置探测/验活，本程序不会向任何网络系统传输遥测信息。API Key 仅保存在本机配置（`~/.codex/config.toml`、`~/.claude/settings.json`、`~/.gemini/config/config.json`）与 `0600` 私密保险箱（`<AppHome>/profiles`），永不上传或写入日志。
 - **安全漏洞反馈**：请通过 [GitHub Security Advisories](https://github.com/dingjiai/agent-onboard/security/advisories/new) 私密上报（切勿在公开 Issue 中粘贴真实密钥或利用载荷）。
 - **点谁卸谁**：在卸载窗口核对安装位置后确认。即使卸掉最后一个助手，Node.js 和 Git 也会保留。只清理所选程序独占的 `PATH` 入口。
 
@@ -199,7 +198,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1 -P
 在 Windows PowerShell 中执行 `irm https://get.dingjiai.com | iex` 或直接双击 `agent-onboard.exe`。所有托管运行时与 CLI 仅安装在用户目录 `%LOCALAPPDATA%\agent-onboard` 下，仅更新当前用户级 `HKCU\Environment\Path`，全程无需 WSL 或 UAC 提权。
 
 **Claude Code 在 Windows 报错缺少 Git Bash 怎么解决？**
-`agent-onboard` 会自动检测系统已装的 Git Bash；若本机未安装，只需在图形工作台 Claude Code 页面的「推荐依赖」栏点击 `+ Git` 胶囊（无需管理员权限），即可一键下载并经 SHA-256 校验托管安装便携版 PortableGit。启动 Claude Code 终端（`workspace` 或 GUI 启动按钮）时，程序会动态探测磁盘上已有的 `bash.exe`，仅在子终端进程内存中动态注入 `CLAUDE_CODE_GIT_BASH_PATH`，绝不向 `~/.claude/settings.json` 写入该路径。
+`agent-onboard` 会自动检测系统已装的 Git Bash；若本机未安装，只需在图形工作台 Claude Code 页面的「推荐依赖」栏点击 `+ Git` 胶囊（无需管理员权限），即可一键下载并经 SHA-256 校验托管安装便携版 PortableGit。通过图形工作台启动 Claude Code 终端时，程序会动态探测磁盘上已有的 `bash.exe`，仅在子终端进程内存中动态注入 `CLAUDE_CODE_GIT_BASH_PATH`，绝不向 `~/.claude/settings.json` 写入该路径。
 
 **如何安全配置并实测第三方 OpenAI / Anthropic / Gemini 兼容 BaseURL 与 API Key？**
 保存配置（GUI 保存按钮或 `agent-onboard configure`）为 **100% 离线原样写入**，绝不发起网络请求或改写 URL，采用无损合并与原子落盘；点击图形工作台「⚡ 检测」或运行 `agent-onboard verify` 则执行**纯内存主动探活**（URL/鉴权识别、模型列表发现、极小额对话验活与 HTTP 402/额度诊断），全程不修改任何磁盘配置文件。

@@ -25,7 +25,6 @@ const (
 	CommandInstall   CommandKind = "install"
 	CommandConfigure CommandKind = "configure"
 	CommandVerify    CommandKind = "verify"
-	CommandWorkspace CommandKind = "workspace"
 	CommandUninstall CommandKind = "uninstall"
 	CommandUpdate    CommandKind = "update"
 	CommandLogin     CommandKind = "login"
@@ -34,15 +33,14 @@ const (
 
 // Invocation is the single-pass parsed representation of CLI arguments.
 type Invocation struct {
-	Command         CommandKind
-	HelpTopic       CommandKind
-	Agent           string
-	WorkspaceClient string
-	ShowHelp        bool
-	ShowVersion     bool
-	ForceCLI        bool
-	JSONMode        bool
-	EnableDiagLog   bool
+	Command       CommandKind
+	HelpTopic     CommandKind
+	Agent         string
+	ShowHelp      bool
+	ShowVersion   bool
+	ForceCLI      bool
+	JSONMode      bool
+	EnableDiagLog bool
 
 	Doctor    engine.DoctorOptions
 	Install   engine.InstallOptions
@@ -124,15 +122,6 @@ var subcmdSpecs = map[string]subcmdSpec{
 			default:
 				return flagError("verify", errors.New(i18n.T("--auth-mode 仅支持 x_api_key 或 bearer", "--auth-mode must be x_api_key or bearer")))
 			}
-		},
-	},
-	"workspace": {
-		kind: CommandWorkspace, diagOnErr: true, excess: excessArgsSubcommand,
-		bind: func(fs *flag.FlagSet, inv *Invocation) {
-			fs.StringVar(&inv.WorkspaceClient, "client", "", "")
-		},
-		finalize: func(inv *Invocation) {
-			inv.WorkspaceClient = strings.ToLower(strings.TrimSpace(inv.WorkspaceClient))
 		},
 	},
 	"uninstall": {
@@ -301,7 +290,7 @@ func Parse(args []string) (Invocation, error) {
 		if leadingAgent != "" || leadingTarget != "" {
 			return errInvocation("", true), &ui.UserError{
 				Title: i18n.T("缺少子命令", "Missing subcommand"),
-				Cause: i18n.T("指定 --target / --agent 时需要配合具体子命令（如 install / configure / verify / login / workspace）。", "Specifying --target / --agent requires a subcommand (such as install / configure / verify / login / workspace)."),
+				Cause: i18n.T("指定 --target / --agent 时需要配合具体子命令（如 install / configure / verify / login）。", "Specifying --target / --agent requires a subcommand (such as install / configure / verify / login)."),
 				Fix:   []string{i18n.T("运行 agent-onboard --help 查看所有可用子命令。", "Run agent-onboard --help to see all available subcommands.")},
 			}
 		}

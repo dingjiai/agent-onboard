@@ -237,3 +237,54 @@ func TestCodexPrepareOfficialLoginCorruptAuthJSONLeavesConfigTOMLUntouched(t *te
 		t.Fatalf("config.toml must remain untouched when auth.json parse fails:\ngot:\n%s\nwant:\n%s", string(afterCfg), origCfg)
 	}
 }
+
+func TestCodexPrepareOfficialLoginCleansSubagentModelAndLegacyStorage(t *testing.T) {
+	// 1. Third-party routing + agents.default_subagent_model + deprecated disable_response_storage:
+	//    all three (and empty [agents] table) must be removed while unrelated settings stay intact.
+	home := t.TempDir()
+	w := NewCodexWriter(home)
+	cfgPath := filepath.Join(home, configFileName)
+	thirdPartyCfg := "model = \"deepseek-chat\"\nmodel_provider = \"custom\"\ndisable_response_storage = true\napproval_policy = \"on-request\"\n[model_providers.custom]\nbase_url = \"https://relay.example.com/v1\"\nexperimental_bearer_token = \"sk-test-123\"\n[agents]\ndefault_subagent_model = \"deepseek-chat\"\n"
+	if err := os.WriteFile(cfgPath, []byte(thirdPartyCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := w.PrepareOfficialLogin()
+	if err != nil || len(res.WrittenPaths) != 1 {
+		t.Fatalf("PrepareOfficialLogin = (%+v, %v), want 1 written path", res, err)
+	}
+	raw, _ := os.ReadFile(cfgPath)
+	doc, _ := config.ParseTOMLDoc(raw, configFileName)
+	for _, removed := range []string{"model", "model_provider", "model_providers", "disable_response_storage", "agents"} {
+		if _, exists := doc[removed]; exists {
+			t.Fatalf("expected %s removed from config.toml, got %+v", removed, doc)
+		}
+	}
+	if doc["approval_policy"] != "on-request" {
+		t.Fatalf("approval_policy lost: %+v", doc)
+	}
+
+	// 2. Official config with only deprecated disable_response_storage:
+	//    only disable_response_storage is removed; official model & agents.default_subagent_model stay intact.
+	home2 := t.TempDir()
+	w2 := NewCodexWriter(home2)
+	cfgPath2 := filepath.Join(home2, configFileName)
+	officialCfg := "model = \"o3\"\ndisable_response_storage = true\n[agents]\nenabled = true\ndefault_subagent_model = \"o4-mini\"\n"
+	if err := os.WriteFile(cfgPath2, []byte(officialCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res2, err := w2.PrepareOfficialLogin()
+	if err != nil || len(res2.WrittenPaths) != 1 {
+		t.Fatalf("PrepareOfficialLogin(official legacy key) = (%+v, %v), want 1 written path", res2, err)
+	}
+	raw2, _ := os.ReadFile(cfgPath2)
+	doc2, _ := config.ParseTOMLDoc(raw2, configFileName)
+	if _, exists := doc2["disable_response_storage"]; exists {
+		t.Fatalf("expected disable_response_storage removed, got %+v", doc2)
+	}
+	if doc2["model"] != "o3" {
+		t.Fatalf("official model must be preserved, got %+v", doc2)
+	}
+	if sub, ok, _ := config.GetMapPath(doc2, []string{"agents", "default_subagent_model"}); !ok || sub != "o4-mini" {
+		t.Fatalf("official agents.default_subagent_model must be preserved, got %+v", doc2)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -78,5 +79,13 @@ func TestRegistryEnvConflictsCheckItemAndZeroSecret(t *testing.T) {
 	}
 	if strings.Contains(string(raw), simulatedSecret) {
 		t.Fatalf("report JSON leaked secret: %s", string(raw))
+	}
+}
+
+func TestConflictRegistryEnvVarsIncludesAntigravity(t *testing.T) {
+	for _, want := range []string{"GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"} {
+		if !slices.Contains(conflictRegistryEnvVars, want) {
+			t.Fatalf("conflictRegistryEnvVars missing %q: %v", want, conflictRegistryEnvVars)
+		}
 	}
 }

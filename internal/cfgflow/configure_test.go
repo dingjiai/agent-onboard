@@ -698,4 +698,62 @@ func TestConfigureDirectAntigravityEmptyBaseURLPreservesWriterDefault(t *testing
 	if prof.BaseURL != antigravity.DefaultBaseURL {
 		t.Fatalf("saved profile BaseURL = %q, want %q", prof.BaseURL, antigravity.DefaultBaseURL)
 	}
+	if prof.AuthMode != config.AuthModeXAPIKey {
+		t.Fatalf("default Antigravity AuthMode = %q, want %q", prof.AuthMode, config.AuthModeXAPIKey)
+	}
+}
+
+func TestAntigravityAuthModeAndPrepareWarningsWithoutWrittenPaths(t *testing.T) {
+	t.Cleanup(antigravity.SetTestHooks(func(string) bool { return true }, func(string) (string, bool) { return "", false }))
+	adminFile := filepath.Join(t.TempDir(), "admin_settings.json")
+	if err := os.WriteFile(adminFile, []byte(`{"gateway":{"enabled":true,"url":"https://corp.example.com"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(antigravity.SetAdminSettingsPathForTest(func() string { return adminFile }))
+
+	appHome := t.TempDir()
+	agyHome := filepath.Join(t.TempDir(), "antigravity-cli")
+	adapter := antigravity.NewCLI()
+	r := &Runner{
+		Version:    "0.2.0-test",
+		UI:         ui.NewPrinter(nil, nil, nil),
+		Registry:   agent.NewRegistry(adapter),
+		AppHome:    appHome,
+		AgentHomes: map[string]string{antigravity.TargetID: agyHome},
+		TargetOS:   "windows",
+	}
+
+	// 1. Explicit bearer auth mode persists in config.json and vault, and is preserved on same-origin update.
+	if _, err := r.ConfigureDirect(context.Background(), adapter, DirectConfigureInput{
+		Agent:    antigravity.TargetID,
+		BaseURL:  "https://relay.example.com",
+		APIKey:   "sk-relay-bearer-123456",
+		Model:    "gemini-2.5-pro",
+		AuthMode: string(config.AuthModeBearer),
+	}); err != nil {
+		t.Fatalf("ConfigureDirect(bearer): %v", err)
+	}
+	if st, ok := r.InspectAuth(adapter); !ok || st.State != config.CredAPIKey || st.AuthMode != config.AuthModeBearer {
+		t.Fatalf("InspectAuth = (%+v, %v), want bearer api_key", st, ok)
+	}
+
+	// 2. Switching to Official OAuth clears config.json, and a second ActivateOfficialAuth
+	// (where WrittenPaths is empty) MUST still propagate PrepareOfficialLogin warnings.
+	if _, err := r.ActivateOfficialAuth(context.Background(), adapter); err != nil {
+		t.Fatalf("first ActivateOfficialAuth: %v", err)
+	}
+	sw2, err := r.ActivateOfficialAuth(context.Background(), adapter)
+	if err != nil {
+		t.Fatalf("second ActivateOfficialAuth: %v", err)
+	}
+	if sw2.CleanedConflict || len(sw2.Warnings) == 0 || !strings.Contains(sw2.Warnings[0], "admin_settings.json") {
+		t.Fatalf("expected warnings propagated even when WrittenPaths is empty, got %+v", sw2)
+	}
+	prep2, err := r.PrepareOfficialLogin(adapter)
+	if err != nil {
+		t.Fatalf("PrepareOfficialLogin: %v", err)
+	}
+	if prep2.CleanedConflict || len(prep2.Warnings) == 0 || !strings.Contains(prep2.Warnings[0], "admin_settings.json") {
+		t.Fatalf("expected PrepareOfficialLogin warnings propagated when WrittenPaths is empty, got %+v", prep2)
+	}
 }

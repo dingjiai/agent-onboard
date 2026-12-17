@@ -101,6 +101,10 @@ func isAnthropicProtocol(meta agent.Meta) bool {
 	return strings.EqualFold(strings.TrimSpace(string(meta.Protocol)), "anthropic_messages")
 }
 
+func isGeminiProtocol(meta agent.Meta) bool {
+	return strings.EqualFold(strings.TrimSpace(string(meta.Protocol)), "gemini_generate_content")
+}
+
 func defaultAnthropicAuthMode(baseURL string) config.AuthMode {
 	raw := strings.TrimSpace(baseURL)
 	if raw == "" {
@@ -119,7 +123,7 @@ func defaultAnthropicAuthMode(baseURL string) config.AuthMode {
 }
 
 func resolveEffectiveAuthMode(meta agent.Meta, explicit, baseURL string, saved *config.CurrentConfig) config.AuthMode {
-	if !isAnthropicProtocol(meta) {
+	if !isAnthropicProtocol(meta) && !isGeminiProtocol(meta) {
 		return config.AuthModeDefault
 	}
 	switch config.AuthMode(strings.ToLower(strings.TrimSpace(explicit))) {
@@ -130,6 +134,9 @@ func resolveEffectiveAuthMode(meta agent.Meta, explicit, baseURL string, saved *
 	}
 	if saved != nil && saved.AuthMode != "" && config.SameOrigin(saved.BaseURL, baseURL) {
 		return saved.AuthMode
+	}
+	if isGeminiProtocol(meta) {
+		return config.AuthModeXAPIKey
 	}
 	return defaultAnthropicAuthMode(baseURL)
 }
@@ -352,6 +359,12 @@ func (r *Runner) RunConfigure(_ context.Context, adapter agent.Adapter, opts Con
 				r.UI.Println(i18n.T("  • 鉴权方式：ANTHROPIC_AUTH_TOKEN（Bearer）", "  • Auth mode: ANTHROPIC_AUTH_TOKEN (Bearer)"))
 			} else {
 				r.UI.Println(i18n.T("  • 鉴权方式：ANTHROPIC_API_KEY（x-api-key）", "  • Auth mode: ANTHROPIC_API_KEY (x-api-key)"))
+			}
+		} else if isGeminiProtocol(meta) {
+			if authMode == config.AuthModeBearer {
+				r.UI.Println(i18n.T("  • 鉴权方式：Authorization: Bearer（gateway.apiKey）", "  • Auth mode: Authorization: Bearer (gateway.apiKey)"))
+			} else {
+				r.UI.Println(i18n.T("  • 鉴权方式：x-goog-api-key（gateway.customHeaders）", "  • Auth mode: x-goog-api-key (gateway.customHeaders)"))
 			}
 		}
 		if model != "" {

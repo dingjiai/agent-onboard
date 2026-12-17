@@ -320,6 +320,19 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	}
 
 	config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_MODEL"})
+	var clearedCloudSwitches []string
+	for _, k := range claudeCloudRoutingEnvKeys {
+		if config.DeleteMapPath(settingsObj, []string{"env", k}) {
+			clearedCloudSwitches = append(clearedCloudSwitches, k)
+		}
+	}
+	if len(clearedCloudSwitches) > 0 {
+		warnings = append(warnings, i18n.Tf(
+			"已自动清理 settings.json 中冲突的云后端路由开关（%s），避免劫持自定义 API 地址。",
+			"Removed conflicting cloud routing switch(es) (%s) from settings.json to prevent hijacking the custom API endpoint.",
+			strings.Join(clearedCloudSwitches, ", "),
+		))
+	}
 	if opts.Model != "" {
 		if err := config.SetMapPath(settingsObj, []string{"model"}, opts.Model); err != nil {
 			return nil, err
@@ -494,6 +507,12 @@ func apiKeyTail20(key string) string {
 }
 
 const defaultAnthropicBaseURL = "https://api.anthropic.com"
+
+var claudeCloudRoutingEnvKeys = []string{
+	"CLAUDE_CODE_USE_BEDROCK",
+	"CLAUDE_CODE_USE_VERTEX",
+	"CLAUDE_CODE_USE_FOUNDRY",
+}
 
 type claudeReadOnlyState struct {
 	settingsPath       string
@@ -816,6 +835,7 @@ func (w *ClaudeWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 		"ANTHROPIC_BASE_URL",
 		"ANTHROPIC_API_KEY",
 		"ANTHROPIC_AUTH_TOKEN",
+		"ANTHROPIC_CUSTOM_HEADERS",
 		"ANTHROPIC_MODEL",
 		"ANTHROPIC_DEFAULT_OPUS_MODEL",
 		"ANTHROPIC_DEFAULT_SONNET_MODEL",
@@ -824,6 +844,9 @@ func (w *ClaudeWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 		"ANTHROPIC_SMALL_FAST_MODEL",
 		"CLAUDE_CODE_SUBAGENT_MODEL",
 	} {
+		changed = config.DeleteMapPath(obj, []string{"env", k}) || changed
+	}
+	for _, k := range claudeCloudRoutingEnvKeys {
 		changed = config.DeleteMapPath(obj, []string{"env", k}) || changed
 	}
 	if changed {

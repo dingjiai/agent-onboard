@@ -616,20 +616,20 @@ func (w *CodexWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 		if err != nil {
 			return nil, err
 		}
-		changed := false
+		routingChanged := false
 		rawProvider := mapStr(doc, "model_provider")
 		if rawProvider != "" && !strings.EqualFold(rawProvider, "openai") {
-			changed = config.DeleteMapPath(doc, []string{"model_provider"}) || changed
+			routingChanged = config.DeleteMapPath(doc, []string{"model_provider"}) || routingChanged
 		}
 		if strings.EqualFold(mapStr(doc, "preferred_auth_method"), "apikey") {
-			changed = config.DeleteMapPath(doc, []string{"preferred_auth_method"}) || changed
+			routingChanged = config.DeleteMapPath(doc, []string{"preferred_auth_method"}) || routingChanged
 		}
 		if topBase := mapStr(doc, "openai_base_url"); topBase != "" && !isChatGPTBaseURL(topBase) {
-			changed = config.DeleteMapPath(doc, []string{"openai_base_url"}) || changed
+			routingChanged = config.DeleteMapPath(doc, []string{"openai_base_url"}) || routingChanged
 		}
 		if providers, ok := doc["model_providers"].(map[string]any); ok {
 			if _, hasManagedCustom := providers[CodexProviderID]; hasManagedCustom {
-				changed = config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID}) || changed
+				routingChanged = config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID}) || routingChanged
 			}
 			// Re-check model_providers (may have been pruned if custom was the sole entry).
 			if providers, ok = doc["model_providers"].(map[string]any); ok {
@@ -638,17 +638,21 @@ func (w *CodexWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 						continue
 					}
 					if sec, ok := v.(map[string]any); ok {
-						changed = config.DeleteMapPath(doc, []string{"model_providers", k, "experimental_bearer_token"}) || changed
-						changed = config.DeleteMapPath(doc, []string{"model_providers", k, "env_key"}) || changed
+						routingChanged = config.DeleteMapPath(doc, []string{"model_providers", k, "experimental_bearer_token"}) || routingChanged
+						routingChanged = config.DeleteMapPath(doc, []string{"model_providers", k, "env_key"}) || routingChanged
 						if b := mapStr(sec, "base_url"); b != "" && !isChatGPTBaseURL(b) {
-							changed = config.DeleteMapPath(doc, []string{"model_providers", k, "base_url"}) || changed
+							routingChanged = config.DeleteMapPath(doc, []string{"model_providers", k, "base_url"}) || routingChanged
 						}
 					}
 				}
 			}
 		}
-		if changed {
+		if routingChanged {
 			config.DeleteMapPath(doc, []string{"model"})
+			config.DeleteMapPath(doc, []string{"agents", "default_subagent_model"})
+		}
+		legacyChanged := config.DeleteMapPath(doc, []string{"disable_response_storage"})
+		if routingChanged || legacyChanged {
 			newConfig, err := config.MarshalTOMLDoc(doc)
 			if err != nil {
 				return nil, err

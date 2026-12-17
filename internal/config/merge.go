@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
@@ -128,10 +129,29 @@ func ReadOptional(path string) ([]byte, bool, error) {
 	return data, true, nil
 }
 
+func nextCorruptBackupPath(targetPath string, now time.Time) string {
+	base := strings.TrimSpace(targetPath) + ".corrupt"
+	if _, err := os.Lstat(base); errors.Is(err, os.ErrNotExist) {
+		return base
+	}
+	ts := base + "." + now.Format("20060102-150405")
+	if _, err := os.Lstat(ts); errors.Is(err, os.ErrNotExist) {
+		return ts
+	}
+	for i := 1; i <= 999; i++ {
+		cand := fmt.Sprintf("%s.%d", ts, i)
+		if _, err := os.Lstat(cand); errors.Is(err, os.ErrNotExist) {
+			return cand
+		}
+	}
+	return fmt.Sprintf("%s.%d", ts, now.UnixNano())
+}
+
 // BackupCorruptFile saves raw bytes of an unparseable config file to <targetPath>.corrupt
-// (mode 0600) so Write can rebuild a valid replacement without losing the user's broken file.
+// (or <targetPath>.corrupt.<YYYYMMDD-HHMMSS> if an earlier backup already exists, mode 0600)
+// so Write can rebuild a valid replacement without losing any previous broken file.
 func BackupCorruptFile(targetPath string, raw []byte, displayName string) (string, error) {
-	corruptPath := strings.TrimSpace(targetPath) + ".corrupt"
+	corruptPath := nextCorruptBackupPath(targetPath, time.Now())
 	if err := writeAtomicFn(corruptPath, raw, 0o600); err != nil {
 		return "", fmt.Errorf(i18n.T("备份损坏的 %s 失败：%w", "failed to back up malformed %s: %w"), displayName, err)
 	}

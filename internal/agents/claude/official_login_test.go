@@ -3,6 +3,7 @@ package claude
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/config"
@@ -155,5 +156,67 @@ func TestClaudePrepareOfficialLoginLosslessAndIdempotent(t *testing.T) {
 	objOrphan, _ := config.ParseJSONObject(rawOrphan, settingsFileName)
 	if _, hasModel := objOrphan["model"]; hasModel || objOrphan["language"] != "chinese" {
 		t.Fatalf("expected orphan third-party model cleared and language preserved, got %+v", objOrphan)
+	}
+}
+
+func TestClaudeCloudRoutingSwitchesAndCustomHeadersCleanup(t *testing.T) {
+	home := t.TempDir()
+	w := NewClaudeWriter(home)
+	w.StatePath = filepath.Join(home, ".claude.json")
+	settingsPath := filepath.Join(home, settingsFileName)
+
+	seed := `{"language":"chinese","model":"arn:aws:bedrock:us-east-1:123:inference-profile/claude","env":{"CLAUDE_CODE_USE_BEDROCK":"1","CLAUDE_CODE_USE_VERTEX":"1","CLAUDE_CODE_USE_FOUNDRY":"1","ANTHROPIC_CUSTOM_HEADERS":"X-Org: acme"}}` + "\n"
+	if err := os.WriteFile(settingsPath, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write must strip cloud routing switches with a warning while preserving ANTHROPIC_CUSTOM_HEADERS.
+	writeRes, err := w.Write(config.WriteOptions{
+		BaseURL: "https://relay.example.com",
+		APIKey:  "sk-ant-relay-key",
+		Model:   "claude-sonnet-4-5",
+	})
+	if err != nil {
+		t.Fatalf("Write failed: %v", err)
+	}
+	joinedWarnings := strings.Join(writeRes.Warnings, "\n")
+	for _, k := range claudeCloudRoutingEnvKeys {
+		if !strings.Contains(joinedWarnings, k) {
+			t.Fatalf("expected warning mentioning %s, got %v", k, writeRes.Warnings)
+		}
+	}
+	raw, _ := os.ReadFile(settingsPath)
+	obj, _ := config.ParseJSONObject(raw, settingsFileName)
+	env, _ := obj["env"].(map[string]any)
+	for _, k := range claudeCloudRoutingEnvKeys {
+		if _, exists := env[k]; exists {
+			t.Fatalf("Write must clear cloud routing switch %s, got %v", k, env)
+		}
+	}
+	if env["ANTHROPIC_CUSTOM_HEADERS"] != "X-Org: acme" {
+		t.Fatalf("Write must preserve user ANTHROPIC_CUSTOM_HEADERS, got %v", env["ANTHROPIC_CUSTOM_HEADERS"])
+	}
+
+	// PrepareOfficialLogin must clear cloud routing switches, ANTHROPIC_CUSTOM_HEADERS, and top-level model.
+	if err := os.WriteFile(settingsPath, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prepRes, err := w.PrepareOfficialLogin()
+	if err != nil {
+		t.Fatalf("PrepareOfficialLogin failed: %v", err)
+	}
+	if len(prepRes.WrittenPaths) != 1 {
+		t.Fatalf("expected 1 written path, got %+v", prepRes)
+	}
+	raw2, _ := os.ReadFile(settingsPath)
+	obj2, _ := config.ParseJSONObject(raw2, settingsFileName)
+	if _, hasModel := obj2["model"]; hasModel {
+		t.Fatalf("expected top-level model cleared when cloud switches are removed, got %+v", obj2)
+	}
+	if _, hasEnv := obj2["env"]; hasEnv {
+		t.Fatalf("expected empty env map pruned after clearing all conflicting keys, got %+v", obj2)
+	}
+	if obj2["language"] != "chinese" {
+		t.Fatalf("unrelated language key lost: %+v", obj2)
 	}
 }

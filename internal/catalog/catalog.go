@@ -530,10 +530,10 @@ var (
 			Kind:             TargetKindCLI,
 			MainComponentID:  ComponentAntigravityCLI,
 			AuthScope:        AuthScopeAntigravityCLI,
-			SharedAuthNote:   false,
+			SharedAuthNote:   true,
 			SupportsDevAuth:  false,
 			DefaultBaseURL:   "https://generativelanguage.googleapis.com",
-			SupportsAuthMode: false,
+			SupportsAuthMode: true,
 			ConfigFileLabel:  "settings.json",
 			RequiredDeps:     nil,
 			RecommendedDeps: []RecommendedDep{

@@ -351,3 +351,36 @@ func TestParseSSEReplyFiltersThinkingAndDetectsTruncation(t *testing.T) {
 		t.Fatalf("expected truncated empty SSE to fail, got res=%+v", res)
 	}
 }
+
+func TestProbeGeminiGenerateContentWithAuthFallback(t *testing.T) {
+	const key = "sk-gemini-dual-auth-test-key"
+	bearerOnly := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+key {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"message":"bearer required"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"responseId":"g1","candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"OK"}]}}]}`))
+	}))
+	defer bearerOnly.Close()
+
+	res, err := ProbeGeminiGenerateContentWithAuth(context.Background(), bearerOnly.Client(), bearerOnly.URL, key, "gemini-2.5-pro", config.AuthModeXAPIKey)
+	if err != nil || res.AuthMode != config.AuthModeBearer || res.ReplyText != "OK" {
+		t.Fatalf("x-goog-api-key->Bearer probe = (%+v, %v)", res, err)
+	}
+
+	xGoogOnly := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-goog-api-key") != key || r.Header.Get("Authorization") != "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"message":"x-goog-api-key required"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"responseId":"g2","candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"OK"}]}}]}`))
+	}))
+	defer xGoogOnly.Close()
+
+	res2, err := ProbeGeminiGenerateContentWithAuth(context.Background(), xGoogOnly.Client(), xGoogOnly.URL, key, "gemini-2.5-pro", config.AuthModeBearer)
+	if err != nil || res2.AuthMode != config.AuthModeXAPIKey || res2.ReplyText != "OK" {
+		t.Fatalf("Bearer->x-goog-api-key probe = (%+v, %v)", res2, err)
+	}
+}

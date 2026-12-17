@@ -767,7 +767,7 @@ func TestRunModelAuditShortCircuitAuthAndQuotaAndNoFalseSkip(t *testing.T) {
 				status:      http.StatusUnauthorized,
 				body:        `{"error":{"message":"API key not valid"}}`,
 				wantFinding: "auth",
-				wantReqs:    5,
+				wantReqs:    10, // 5 initial x-goog-api-key + 5 flipped Bearer, zero Step 2 calls
 			},
 			{
 				name:        "openai_429_billing_quota",
@@ -846,4 +846,36 @@ func TestRunModelAuditShortCircuitAuthAndQuotaAndNoFalseSkip(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRunModelAuditGeminiBearerAuthFlip(t *testing.T) {
+	const key = "sk-gemini-audit-bearer-flip"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+key {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"message":"bearer required"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"responseId":"gb1","candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"OK"}]}}]}`))
+	}))
+	defer srv.Close()
+
+	rep, err := RunModelAudit(context.Background(), AuditRunOptions{
+		Protocol:   provider.ProtocolGeminiGenerateContent,
+		BaseURL:    srv.URL,
+		APIKey:     key,
+		Model:      "gemini-2.5-pro",
+		AuthMode:   config.AuthModeXAPIKey,
+		HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("RunModelAudit(gemini bearer flip): %v", err)
+	}
+	if rep.AuthMode != string(config.AuthModeBearer) {
+		t.Fatalf("AuditReport.AuthMode = %q, want %q", rep.AuthMode, config.AuthModeBearer)
+	}
+	if len(rep.SkippedProbes) != 0 {
+		t.Fatalf("expected no skipped probes after Bearer flip, got %v", rep.SkippedProbes)
+	}
 }
