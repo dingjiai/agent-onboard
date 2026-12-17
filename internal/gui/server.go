@@ -28,7 +28,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/inspect"
-	"github.com/dingjiai/agent-onboard/internal/launch"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/redact"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
@@ -1484,7 +1483,7 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 	}
 	targetID := catalog.ResolveAlias(req.TargetID)
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
-		target, err := s.eng.LaunchTarget(launch.WithRequireNewWindow(r.Context()), targetID)
+		target, err := s.eng.LaunchTarget(r.Context(), targetID)
 		if err != nil {
 			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 			return

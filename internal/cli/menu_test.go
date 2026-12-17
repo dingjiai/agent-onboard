@@ -24,6 +24,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/inspect"
+	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -66,82 +67,150 @@ func TestModularMenuSelfConfigureSkipPrintsPathWithoutWriting(t *testing.T) {
 	}
 }
 
-func TestWorkspaceSubcommandLaunchesCLIAndDesktopApp(t *testing.T) {
-	root := t.TempDir()
-	desktopDir := filepath.Join(root, "Desktop")
-	if err := os.MkdirAll(desktopDir, 0o755); err != nil {
+func TestWorkspaceSubcommandRemovedAndPostInstallConfigureHints(t *testing.T) {
+	// 1. Removed `workspace` subcommand and its help topic must be rejected.
+	if _, err := Parse([]string{"workspace", "--target", "codex-cli"}); err == nil {
+		t.Fatal("expected `workspace` subcommand to be rejected")
+	}
+	if _, err := Parse([]string{"help", "workspace"}); err == nil {
+		t.Fatal("expected `help workspace` to be rejected")
+	}
+
+	// 2. Post-install PATH / Start-menu hints across Windows, macOS, and Linux.
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	macOS := detect.OSInfo{GOOS: "darwin", GOARCH: "arm64"}
+	linuxOS := detect.OSInfo{GOOS: "linux", GOARCH: "amd64"}
+
+	checkInstallHint := func(name string, osInfo detect.OSInfo, env map[string]string, targetID string, setupFn func(*engine.Engine), wantParts []string, forbidParts []string) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+				e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+				e.DetectOpts = &detect.Options{OSOverride: &osInfo}
+				e.LookupEnvFn = func(k string) string { return env[k] }
+				if setupFn != nil {
+					setupFn(e)
+				}
+			})
+			printPostInstallHint(eng, targetID)
+			got := out.String()
+			for _, w := range wantParts {
+				if !strings.Contains(got, w) {
+					t.Fatalf("expected %q in output:\n%s", w, got)
+				}
+			}
+			for _, f := range forbidParts {
+				if strings.Contains(got, f) {
+					t.Fatalf("unexpected %q in output:\n%s", f, got)
+				}
+			}
+		})
+	}
+
+	checkInstallHint("windows codex-cli", win11, nil, catalog.ComponentCodexCLI, nil, []string{"PATH", "codex"}, []string{"source"})
+	checkInstallHint("windows codex-app", win11, nil, catalog.ComponentCodexApp, nil, []string{"开始菜单", "Codex App"}, []string{"PATH", "source"})
+	checkInstallHint("darwin claude-cli", macOS, nil, catalog.ComponentClaudeCLI, nil, []string{"source ~/.zshrc", "claude"}, []string{"CLAUDE_CODE_GIT_BASH_PATH"})
+	checkInstallHint("linux bash agy", linuxOS, map[string]string{"SHELL": "/bin/bash"}, catalog.ComponentAntigravityCLI, nil, []string{"source ~/.bashrc", "agy"}, nil)
+	checkInstallHint("linux zsh agy", linuxOS, map[string]string{"SHELL": "/usr/bin/zsh"}, catalog.ComponentAntigravityCLI, nil, []string{"source ~/.zshrc", "agy"}, nil)
+
+	// 3. Windows Claude + managed PortableGit-only emits CLAUDE_CODE_GIT_BASH_PATH hint;
+	//    suppressed when CLAUDE_CODE_GIT_BASH_PATH is set or standard system Git exists.
+	checkInstallHint("windows claude managed portable git hint", win11, map[string]string{}, catalog.ComponentClaudeCLI, func(e *engine.Engine) {
+		bash := install.GitBashPath(e.AppHome)
+		if err := os.MkdirAll(filepath.Dir(bash), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(bash, []byte("fake"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}, []string{"CLAUDE_CODE_GIT_BASH_PATH", "agent-onboard gui"}, nil)
+
+	checkInstallHint("windows claude suppresses git bash hint when env set", win11, map[string]string{
+		"CLAUDE_CODE_GIT_BASH_PATH": `C:\Custom\bash.exe`,
+	}, catalog.ComponentClaudeCLI, func(e *engine.Engine) {
+		bash := install.GitBashPath(e.AppHome)
+		_ = os.MkdirAll(filepath.Dir(bash), 0o755)
+		_ = os.WriteFile(bash, []byte("fake"), 0o644)
+	}, []string{"claude"}, []string{"CLAUDE_CODE_GIT_BASH_PATH"})
+
+	sysRoot := t.TempDir()
+	sysBash := filepath.Join(sysRoot, "Git", "bin", "bash.exe")
+	if err := os.MkdirAll(filepath.Dir(sysBash), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	if err := os.WriteFile(sysBash, []byte("sys"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	checkInstallHint("windows claude suppresses git bash hint when system git exists", win11, map[string]string{
+		"ProgramFiles": sysRoot,
+	}, catalog.ComponentClaudeCLI, func(e *engine.Engine) {
+		bash := install.GitBashPath(e.AppHome)
+		_ = os.MkdirAll(filepath.Dir(bash), 0o755)
+		_ = os.WriteFile(bash, []byte("fake"), 0o644)
+	}, []string{"claude"}, []string{"CLAUDE_CODE_GIT_BASH_PATH"})
 
-	// 1. CLI workspace launch via `workspace` subcommand
-	var launched []engine.WorkspaceLaunchRequest
-	var out, errOut bytes.Buffer
-	p := ui.NewPrinter(strings.NewReader(""), &out, &errOut)
-	eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
-		e.Version = "v0.4.0-test"
-		e.UI = p
-		e.Registry = agent.NewRegistry(codex.NewCLI(), claude.NewCLI())
-		e.WorkspacePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
-		e.DetectOpts = &detect.Options{
-			OSOverride: &win11,
-			LookToolFn: func(_ context.Context, bin string, _ []string, _ string) (string, string, bool) {
-				switch bin {
-				case "codex":
-					return filepath.Join(root, "codex.cmd"), "0.9.0", true
-				case "node":
-					return filepath.Join(root, "node.exe"), "22.0.0", true
+	// 4. Antigravity CLI third-party API Key post-configure hint differs cleanly on Windows vs Unix,
+	//    and stays silent when unconfigured.
+	for _, tc := range []struct {
+		name     string
+		osInfo   detect.OSInfo
+		writeKey bool
+		want     []string
+		forbid   []string
+	}{
+		{
+			name:     "windows agy api key hint",
+			osInfo:   win11,
+			writeKey: true,
+			want:     []string{"agent-onboard gui", "GEMINI_API_KEY"},
+			forbid:   []string{"source ~/.gemini"},
+		},
+		{
+			name:     "linux agy api key hint",
+			osInfo:   linuxOS,
+			writeKey: true,
+			want:     []string{"source ~/.gemini/antigravity-cli/.agent-onboard.env", "agy"},
+			forbid:   []string{"agent-onboard gui"},
+		},
+		{
+			name:     "linux agy unconfigured stays silent",
+			osInfo:   linuxOS,
+			writeKey: false,
+			forbid:   []string{"GEMINI_API_KEY", ".agent-onboard.env"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			agyHome := filepath.Join(t.TempDir(), "agy")
+			eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+				e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+				e.Registry = agent.NewRegistry(antigravity.NewCLI())
+				e.SetAgentHome(catalog.ComponentAntigravityCLI, agyHome)
+				e.DetectOpts = &detect.Options{OSOverride: &tc.osInfo}
+				e.LookupEnvFn = func(string) string { return "" }
+			})
+			if tc.writeKey {
+				if _, err := antigravity.NewWriter(agyHome).Write(config.WriteOptions{
+					BaseURL: "https://generativelanguage.googleapis.com",
+					APIKey:  "AIzaSyTestHintKey123456789",
+				}); err != nil {
+					t.Fatal(err)
 				}
-				return "", "", false
-			},
-		}
-		e.LaunchWorkspaceFn = func(req engine.WorkspaceLaunchRequest) error {
-			launched = append(launched, req)
-			return nil
-		}
-	})
-	inv, err := Parse([]string{"workspace", "--target", "codex-cli"})
-	if err != nil {
-		t.Fatalf("Parse workspace: %v", err)
-	}
-	if err := (&App{Engine: eng}).RunInvocation(context.Background(), inv); err != nil {
-		t.Fatalf("workspace CLI failed: %v", err)
-	}
-	if len(launched) != 1 || launched[0].BinaryName != "codex" {
-		t.Fatalf("expected workspace subcommand to launch codex CLI, got %+v", launched)
-	}
-
-	// 2. Desktop app launch (Codex App) via `workspace --target codex-app`
-	var launchedApp string
-	var appOut, appErr bytes.Buffer
-	engApp := newIsolatedCLIEngine(t, func(e *engine.Engine) {
-		e.Version = "v0.6.0-test"
-		e.UI = ui.NewPrinter(strings.NewReader(""), &appOut, &appErr)
-		e.Registry = agent.NewRegistry(codex.NewCLI(), codex.NewApp())
-		e.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
-			if id == catalog.ComponentCodexApp {
-				return engine.ComponentProbeResult{ID: id, Installed: true, Version: "1.0", Location: `C:\Apps\Codex.exe`}, true
 			}
-			return engine.ComponentProbeResult{}, false
-		}
-		e.DetectOpts = &detect.Options{
-			OSOverride: &win11,
-			LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
-		}
-		e.LaunchAppFn = func(_ context.Context, loc string) error {
-			launchedApp = loc
-			return nil
-		}
-	})
-	invApp, err := Parse([]string{"workspace", "--target", "codex-app"})
-	if err != nil {
-		t.Fatalf("Parse workspace codex-app: %v", err)
-	}
-	if err := (&App{Engine: engApp}).RunInvocation(context.Background(), invApp); err != nil {
-		t.Fatalf("workspace codex-app failed: %v", err)
-	}
-	if launchedApp != `C:\Apps\Codex.exe` {
-		t.Fatalf("expected Codex App launched via workspace subcommand, got %q", launchedApp)
+			printPostConfigureHintIfNeeded(eng, catalog.ComponentAntigravityCLI)
+			got := out.String()
+			for _, w := range tc.want {
+				if !strings.Contains(got, w) {
+					t.Fatalf("expected %q in output:\n%s", w, got)
+				}
+			}
+			for _, f := range tc.forbid {
+				if strings.Contains(got, f) {
+					t.Fatalf("unexpected %q in output:\n%s", f, got)
+				}
+			}
+		})
 	}
 }
 
@@ -1072,21 +1141,15 @@ func TestCitizenLevel2MenuStatesAndRecommendedDepDelta(t *testing.T) {
 		}
 	})
 
-	t.Run("level-2 includes uninstall, account level-3, and pure launch without requiring config", func(t *testing.T) {
+	t.Run("level-2 includes uninstall and account level-3 without launch item", func(t *testing.T) {
 		root := t.TempDir()
 		codexHome := filepath.Join(root, "codex")
-		desktopDir := filepath.Join(root, "Desktop")
-		if err := os.MkdirAll(desktopDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		var launched []engine.WorkspaceLaunchRequest
 
 		// Flow:
 		//   Home [1] Codex CLI
-		//   -> Level-2 [5] Launch (works even with ZERO config!)
 		//   -> Level-2 [4] Account & Config -> Level-3 [2] API Key -> [2] Manual Skip (prints path without writing) -> Level-3 [0] Back
 		//   -> Level-2 [0] Back -> Home [0] Exit
-		input := "1\n5\n4\n2\n2\n0\n0\n0\n"
+		input := "1\n4\n2\n2\n0\n0\n0\n"
 		var out, errOut bytes.Buffer
 		p := ui.NewPrinter(strings.NewReader(input), &out, &errOut)
 		p.IsTTYFunc = func() bool { return true }
@@ -1102,11 +1165,6 @@ func TestCitizenLevel2MenuStatesAndRecommendedDepDelta(t *testing.T) {
 			e.SetAgentHome("codex", codexHome)
 			e.HTTPClient = mock404
 			e.ProxyOverride = &direct
-			e.WorkspacePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
-			e.LaunchWorkspaceFn = func(req engine.WorkspaceLaunchRequest) error {
-				launched = append(launched, req)
-				return nil
-			}
 			e.DetectAppxFn = func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
 				return detect.AppxPackageInfo{}, false
 			}
@@ -1128,9 +1186,6 @@ func TestCitizenLevel2MenuStatesAndRecommendedDepDelta(t *testing.T) {
 		if err := RunInteractiveMenu(context.Background(), eng); err != nil {
 			t.Fatalf("RunInteractiveMenu scheme-1 full flow failed: %v", err)
 		}
-		if len(launched) != 1 || launched[0].BinaryName != "codex" {
-			t.Fatalf("expected [5] Launch to open codex without config, got %+v", launched)
-		}
 		if _, err := os.Stat(codexHome); !os.IsNotExist(err) {
 			t.Fatalf("manual path view must not create codexHome: %v", err)
 		}
@@ -1140,7 +1195,6 @@ func TestCitizenLevel2MenuStatesAndRecommendedDepDelta(t *testing.T) {
 			"登录认证",
 			"[3]", "卸载",
 			"[4]", "登录认证",
-			"[5]", "启动",
 			"← Codex CLI · 登录认证",
 			dim + "| 当前生效",
 			"官方账号",
@@ -1151,6 +1205,9 @@ func TestCitizenLevel2MenuStatesAndRecommendedDepDelta(t *testing.T) {
 			if !strings.Contains(got, want) {
 				t.Fatalf("expected %q in scheme-1 flow output:\n%s", want, got)
 			}
+		}
+		if strings.Contains(got, "[5]") || strings.Contains(got, "启动") {
+			t.Fatalf("CLI level-2 menu must not show a Launch item:\n%s", got)
 		}
 
 		// Verify API key prefix masking & official account display in level-2 overview (never leaks full secret).

@@ -38,8 +38,6 @@ func renderHelp(w io.Writer, topic CommandKind) {
 		printConfigureHelp(w)
 	case CommandVerify:
 		printVerifyHelp(w)
-	case CommandWorkspace:
-		printWorkspaceHelp(w)
 	case CommandUninstall:
 		printUninstallHelp(w)
 	case CommandUpdate:
@@ -65,7 +63,6 @@ func printRootHelp(w io.Writer) {
   agent-onboard login            清理第三方 Key 冲突并启动官方 OAuth 账号登录
   agent-onboard configure        离线原样保存接口地址、API Key 或默认模型（零联网）
   agent-onboard verify           发一条极小消息实测对话是否通畅（会产生极少正常费用）
-  agent-onboard workspace        在桌面 AI-Workspace 目录新开终端并启动已安装的 AI 助手
   agent-onboard uninstall        逐项卸载已装主程序或依赖（保留用户配置；详见 uninstall --help）
   agent-onboard update           检查并更新 agent-onboard 到最新版本
   agent-onboard version          显示版本号
@@ -87,7 +84,6 @@ Usage:
   agent-onboard login            Clear conflicting third-party keys and launch official OAuth login
   agent-onboard configure        Save API base URL, API Key, or default model offline verbatim (no network requests)
   agent-onboard verify           Send a minimal test message to verify live chat connectivity (incurs a tiny normal API cost)
-  agent-onboard workspace        Open a new terminal in Desktop/AI-Workspace and launch the installed AI assistant
   agent-onboard uninstall        Uninstall installed clients or dependencies (preserves user configs; see uninstall --help)
   agent-onboard update           Check for and update agent-onboard to the latest version
   agent-onboard version          Show version information
@@ -189,20 +185,6 @@ Options:
   --allow-insecure-http       Allow testing public plaintext http:// API URLs
 
 Security: Passing API Keys via CLI flags is forbidden; for temporary checks, provide the key via AGENT_ONBOARD_API_KEY or hidden interactive input.`))
-}
-
-func printWorkspaceHelp(w io.Writer) {
-	fmt.Fprintln(w, i18n.T(`用法：agent-onboard workspace [选项]
-
-在桌面创建/打开 AI-Workspace 工作文件夹，并优先使用 wt.exe + pwsh.exe 新开带最新托管 PATH 与环境变量的终端窗口启动指定目标（或直接拉起 codex-app 桌面端）。
-
-选项：
-  --target / --agent <名称>   指定目标：codex-cli / codex-app / claude-cli / antigravity-cli（支持简写 codex / claude / agy；仅安装一个时可省略）`, `Usage: agent-onboard workspace [options]
-
-Create/open the Desktop AI-Workspace folder and launch the specified target in a new terminal (preferring wt.exe + pwsh.exe with managed PATH and env vars), or launch codex-app directly.
-
-Options:
-  --target / --agent <name>   Target: codex-cli / codex-app / claude-cli / antigravity-cli (shorthand: codex / claude / agy; auto-selected if only one is installed)`))
 }
 
 func printUninstallHelp(w io.Writer) {

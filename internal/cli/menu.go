@@ -84,7 +84,7 @@ func normalizeMenuExitErr(err error) error {
 
 // RunInteractiveMenu handles zero-argument invocation: in an interactive terminal it opens
 // the minimalist borderless main menu; in non-TTY scripts it prompts the caller to use
-// explicit subcommands (doctor, install, configure, verify, login, workspace, uninstall).
+// explicit subcommands (doctor, install, configure, verify, login, uninstall).
 func RunInteractiveMenu(ctx context.Context, eng *engine.Engine) error {
 	if err := eng.EnsureDefaults(); err != nil {
 		return err
@@ -93,7 +93,7 @@ func RunInteractiveMenu(ctx context.Context, eng *engine.Engine) error {
 		return &ui.UserError{
 			Title: i18n.T("非交互终端请使用明确子命令", "Use an explicit subcommand in non-interactive mode"),
 			Cause: i18n.T("当前标准输入不是交互式终端，无法打开交互主菜单。", "Standard input is not a TTY; interactive menu cannot be displayed."),
-			Fix:   []string{i18n.T("运行 agent-onboard --help 查看所有独立子命令（doctor / install / configure / verify / login / workspace / uninstall）。", "Run `agent-onboard --help` to see all subcommands (doctor / install / configure / verify / login / workspace / uninstall).")},
+			Fix:   []string{i18n.T("运行 agent-onboard --help 查看所有独立子命令（doctor / install / configure / verify / login / uninstall）。", "Run `agent-onboard --help` to see all subcommands (doctor / install / configure / verify / login / uninstall).")},
 		}
 	}
 	return runModularMenu(ctx, eng)
@@ -752,11 +752,17 @@ func execCitizenPrimary(ctx context.Context, eng *engine.Engine, summary *engine
 		if act.installMain {
 			res, err := eng.RunInstallWithDependencies(ctx, tg.TargetID)
 			renderInstallResults(eng, res)
+			if err == nil {
+				printPostInstallHint(eng, tg.TargetID)
+			}
 			return nil, err
 		}
 		if len(act.installDepIDs) > 0 {
 			res, err := eng.RunInstallComponents(ctx, act.installDepIDs)
 			renderInstallResults(eng, res)
+			if err == nil {
+				printPostInstallHint(eng, tg.TargetID)
+			}
 			return nil, err
 		}
 		return nil, nil
@@ -784,7 +790,9 @@ func execCitizenPrimary(ctx context.Context, eng *engine.Engine, summary *engine
 			}
 			res, err := eng.RunInstallExternalTakeover(ctx, id, c.Location, c.Version)
 			renderInstallResults(eng, res)
-			if err != nil && firstErr == nil {
+			if err == nil {
+				printPostInstallHint(eng, id)
+			} else if firstErr == nil {
 				firstErr = err
 			}
 		}
@@ -796,7 +804,7 @@ func execCitizenPrimary(ctx context.Context, eng *engine.Engine, summary *engine
 	return nil, nil
 }
 
-func execCitizenRec(ctx context.Context, eng *engine.Engine, act citizenRecAction) error {
+func execCitizenRec(ctx context.Context, eng *engine.Engine, tg engine.TargetStatus, act citizenRecAction) error {
 	switch act.mode {
 	case recUpToDate:
 		eng.UI.OK(i18n.T("所有推荐依赖均已安装且为最新版本。", "All recommended dependencies are already installed and up to date."))
@@ -809,6 +817,14 @@ func execCitizenRec(ctx context.Context, eng *engine.Engine, act citizenRecActio
 	case recInstall, recUpdate:
 		res, err := eng.RunInstallComponents(ctx, act.targetIDs)
 		renderInstallResults(eng, res)
+		if err == nil && tg.TargetID == catalog.ComponentClaudeCLI {
+			for _, id := range act.targetIDs {
+				if id == catalog.ComponentGit {
+					printClaudePortableGitBashHintIfNeeded(eng)
+					break
+				}
+			}
+		}
 		for _, msg := range act.manualNotices {
 			eng.UI.Warn(msg)
 		}
@@ -824,7 +840,6 @@ const (
 	citizenActRec
 	citizenActUninstall
 	citizenActAccount
-	citizenActLaunch
 )
 
 type citizenMenuEntry struct {
@@ -858,17 +873,6 @@ func buildCitizenMenuEntries(tg engine.TargetStatus, primary citizenPrimaryActio
 		},
 	})
 
-	launchItem := ui.MenuItem{
-		Title: i18n.T("启动", "Launch"),
-		Desc:  tg.LaunchLabel,
-	}
-	if !tg.CanLaunch {
-		launchItem.Desc = ""
-		launchItem.Badge = i18n.T("未安装", "Not installed")
-		launchItem.Tier = ui.MenuTierMuted
-	}
-	entries = append(entries, citizenMenuEntry{kind: citizenActLaunch, item: launchItem})
-
 	for i := range entries {
 		entries[i].item.Key = strconv.Itoa(i + 1)
 	}
@@ -886,23 +890,6 @@ func execCitizenUninstall(ctx context.Context, eng *engine.Engine, summary *engi
 		opts.Expected = &expected
 	}
 	return eng.RunUninstall(ctx, opts)
-}
-
-func execCitizenLaunch(ctx context.Context, eng *engine.Engine, tg engine.TargetStatus) error {
-	if !tg.CanLaunch {
-		eng.UI.Warn(i18n.Tf("%s 尚未完成安装（或缺少必装依赖），请先选择 [1] 一键安装。", "%s is not ready yet (missing client or required dependency). Select [1] One-Click Install first.", tg.DisplayName))
-		return nil
-	}
-	target, err := eng.LaunchTarget(ctx, tg.TargetID)
-	if err != nil {
-		return err
-	}
-	if tg.Kind == string(catalog.TargetKindApp) {
-		eng.UI.OK(i18n.Tf("已为你启动客户端：%s", "Launched client: %s", target))
-	} else {
-		eng.UI.OK(i18n.Tf("已为你启动 %s（工作目录：%s）", "Launched %s (workspace: %s)", tg.DisplayName, target))
-	}
-	return nil
 }
 
 func formatAccountOverviewLines(eng *engine.Engine, tg engine.TargetStatus) []string {
@@ -1004,10 +991,15 @@ func runCitizenAPIKeyAction(ctx context.Context, eng *engine.Engine, adapter age
 			}
 			if res != nil {
 				eng.UI.OK(i18n.Tf("已切回 %s 的第三方 API Key 配置。", "Switched %s back to third-party API Key.", tg.DisplayName))
+				printPostConfigureHintIfNeeded(eng, tg.TargetID)
 			}
 			return true, nil, nil
 		case 2:
-			return true, nil, eng.RunConfigure(ctx, engine.ConfigureOptions{Agent: tg.TargetID})
+			cErr := eng.RunConfigure(ctx, engine.ConfigureOptions{Agent: tg.TargetID})
+			if cErr == nil {
+				printPostConfigureHintIfNeeded(eng, tg.TargetID)
+			}
+			return true, nil, cErr
 		case 3:
 			PrintManualConfigPaths(eng, adapter)
 			return true, nil, nil
@@ -1170,14 +1162,12 @@ func runCitizenMenu(ctx context.Context, eng *engine.Engine, targetID, fallbackN
 		case citizenActPrimary:
 			execReadErr, execErr = execCitizenPrimary(ctx, eng, summary, tg, primary)
 		case citizenActRec:
-			execErr = execCitizenRec(ctx, eng, rec)
+			execErr = execCitizenRec(ctx, eng, tg, rec)
 		case citizenActUninstall:
 			execErr = execCitizenUninstall(ctx, eng, summary, tg)
 		case citizenActAccount:
 			needPause = false
 			execReadErr, execErr = runCitizenAccountMenu(ctx, eng, tg.TargetID, tg.DisplayName)
-		case citizenActLaunch:
-			execErr = execCitizenLaunch(ctx, eng, tg)
 		}
 		if execReadErr != nil {
 			return execReadErr, nil
@@ -1772,7 +1762,11 @@ func runConfigureForAdapter(ctx context.Context, eng *engine.Engine, target agen
 	}
 	switch mode {
 	case 1:
-		return true, nil, eng.RunConfigure(ctx, engine.ConfigureOptions{Agent: meta.ID})
+		cErr := eng.RunConfigure(ctx, engine.ConfigureOptions{Agent: meta.ID})
+		if cErr == nil {
+			printPostConfigureHintIfNeeded(eng, meta.ID)
+		}
+		return true, nil, cErr
 	case 2:
 		PrintManualConfigPaths(eng, target)
 		return true, nil, nil

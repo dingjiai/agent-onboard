@@ -5,12 +5,15 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/catalog"
+	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -53,39 +56,26 @@ func (a *App) RunInvocation(ctx context.Context, inv Invocation) error {
 			return err
 		}
 		_, err := eng.RunInstallWithOptions(ctx, inv.Install)
+		if err == nil {
+			printPostInstallHint(eng, resolveTargetIDOrDefault(inv.Install.Agent))
+		}
 		return err
 
 	case CommandConfigure:
 		if err := a.validateResolvedAgent(inv.Configure.Agent); err != nil {
 			return err
 		}
-		return eng.RunConfigure(ctx, inv.Configure)
+		if err := eng.RunConfigure(ctx, inv.Configure); err != nil {
+			return err
+		}
+		printPostConfigureHintIfNeeded(eng, resolveTargetIDOrDefault(inv.Configure.Agent))
+		return nil
 
 	case CommandVerify:
 		if err := a.validateResolvedAgent(inv.Verify.Agent); err != nil {
 			return err
 		}
 		return eng.RunVerifyWithOptions(ctx, inv.Verify)
-
-	case CommandWorkspace:
-		if err := a.validateResolvedAgent(inv.Agent); err != nil {
-			return err
-		}
-		target, err := eng.LaunchClient(ctx, inv.Agent, inv.WorkspaceClient)
-		if err != nil {
-			return err
-		}
-		if eng.UI != nil {
-			if strings.TrimSpace(inv.WorkspaceClient) != "" && !strings.EqualFold(strings.TrimSpace(inv.WorkspaceClient), strings.TrimSpace(inv.Agent)) {
-				eng.UI.OK(i18n.Tf("已为你启动客户端：%s", "Launched client: %s", target))
-			} else if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-				eng.UI.OK(i18n.Tf("已为你打开新终端并进入工作目录：%s", "Opened a new terminal in workspace: %s", target))
-			} else {
-				eng.UI.OK(i18n.Tf("已在工作目录运行完成：%s", "Finished session in workspace: %s", target))
-			}
-			eng.UI.SkipExitPause = true
-		}
-		return nil
 
 	case CommandUninstall:
 		if err := a.validateExplicitAgent(inv.Uninstall.Agent); err != nil {
@@ -155,4 +145,157 @@ func (a *App) validateExplicitAgent(candidate string) error {
 			i18n.T("运行 agent-onboard --help 查看完整用法。", "Run agent-onboard --help to see full usage."),
 		},
 	}
+}
+
+func resolveTargetIDOrDefault(flagVal string) string {
+	candidate := strings.TrimSpace(flagVal)
+	if candidate == "" {
+		candidate = strings.TrimSpace(os.Getenv("AGENT_ONBOARD_AGENT"))
+	}
+	if candidate == "" {
+		return catalog.ComponentCodexCLI
+	}
+	return catalog.ResolveAlias(candidate)
+}
+
+func effectiveTargetOS(eng *engine.Engine) string {
+	if eng != nil && eng.DetectOpts != nil && eng.DetectOpts.OSOverride != nil {
+		if goos := strings.ToLower(strings.TrimSpace(eng.DetectOpts.OSOverride.GOOS)); goos != "" {
+			return goos
+		}
+	}
+	return runtime.GOOS
+}
+
+func cliLookupEnv(eng *engine.Engine, name string) string {
+	if eng != nil && eng.LookupEnvFn != nil {
+		return strings.TrimSpace(eng.LookupEnvFn(name))
+	}
+	return strings.TrimSpace(os.Getenv(name))
+}
+
+func printPostInstallHint(eng *engine.Engine, targetID string) {
+	if eng == nil || eng.UI == nil {
+		return
+	}
+	resolved := catalog.ResolveAlias(targetID)
+	recipe, ok := catalog.GetTargetRecipe(resolved)
+	if !ok {
+		return
+	}
+	if recipe.Kind == catalog.TargetKindApp {
+		eng.UI.Info(i18n.Tf(
+			"提示：安装完成后，可从开始菜单直接打开 %s。",
+			"Tip: Open %s directly from the Start menu.",
+			recipe.DisplayName,
+		))
+		return
+	}
+	spec, ok := catalog.GetComponent(recipe.MainComponentID)
+	if !ok {
+		return
+	}
+	bin := strings.TrimSpace(spec.BinaryName)
+	if bin == "" {
+		return
+	}
+	switch effectiveTargetOS(eng) {
+	case "windows":
+		eng.UI.Info(i18n.Tf(
+			"提示：请新开一个终端窗口刷新 PATH，然后直接运行 %s。",
+			"Tip: Open a new terminal window to refresh PATH, then run `%s`.",
+			bin,
+		))
+	case "darwin":
+		eng.UI.Info(i18n.Tf(
+			"提示：请执行 source ~/.zshrc（或新开终端），然后直接运行 %s。",
+			"Tip: Run `source ~/.zshrc` (or open a new terminal), then run `%s`.",
+			bin,
+		))
+	default:
+		rcFile := "~/.bashrc"
+		if strings.EqualFold(filepath.Base(cliLookupEnv(eng, "SHELL")), "zsh") {
+			rcFile = "~/.zshrc"
+		}
+		eng.UI.Info(i18n.Tf(
+			"提示：请执行 source %s（或新开终端），然后直接运行 %s。",
+			"Tip: Run `source %s` (or open a new terminal), then run `%s`.",
+			rcFile, bin,
+		))
+	}
+	if resolved == catalog.ComponentClaudeCLI {
+		printClaudePortableGitBashHintIfNeeded(eng)
+	}
+}
+
+func printClaudePortableGitBashHintIfNeeded(eng *engine.Engine) {
+	if eng == nil || eng.UI == nil || effectiveTargetOS(eng) != "windows" {
+		return
+	}
+	if cliLookupEnv(eng, "CLAUDE_CODE_GIT_BASH_PATH") != "" {
+		return
+	}
+	managedBash := install.GitBashPath(eng.AppHome)
+	if managedBash == "" {
+		return
+	}
+	if info, err := os.Stat(managedBash); err != nil || info.IsDir() {
+		return
+	}
+	if hasStandardSystemGitBash(eng) {
+		return
+	}
+	eng.UI.Info(i18n.Tf(
+		"提示：当前仅检测到托管便携版 Git Bash；如直接运行 claude 提示找不到 bash，请先在当前终端执行 $env:CLAUDE_CODE_GIT_BASH_PATH = '%s'，或通过 agent-onboard gui 启动（自动注入）。",
+		"Tip: Only managed Portable Git Bash was detected; if running `claude` directly cannot find bash, run `$env:CLAUDE_CODE_GIT_BASH_PATH = '%s'` in your terminal or launch via `agent-onboard gui`.",
+		managedBash,
+	))
+}
+
+func hasStandardSystemGitBash(eng *engine.Engine) bool {
+	var cands []string
+	if pf := cliLookupEnv(eng, "ProgramFiles"); pf != "" {
+		cands = append(cands, filepath.Join(pf, "Git", "bin", "bash.exe"), filepath.Join(pf, "Git", "usr", "bin", "bash.exe"))
+	}
+	if pf86 := cliLookupEnv(eng, "ProgramFiles(x86)"); pf86 != "" {
+		cands = append(cands, filepath.Join(pf86, "Git", "bin", "bash.exe"), filepath.Join(pf86, "Git", "usr", "bin", "bash.exe"))
+	}
+	if localApp := cliLookupEnv(eng, "LOCALAPPDATA"); localApp != "" {
+		cands = append(cands, filepath.Join(localApp, "Programs", "Git", "bin", "bash.exe"), filepath.Join(localApp, "Programs", "Git", "usr", "bin", "bash.exe"))
+	}
+	for _, p := range cands {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+func printPostConfigureHintIfNeeded(eng *engine.Engine, agentID string) {
+	if eng == nil || eng.UI == nil {
+		return
+	}
+	resolved := catalog.ResolveAlias(agentID)
+	if resolved != catalog.ComponentAntigravityCLI {
+		return
+	}
+	adapter, ok := menuRegistry(eng).Get(resolved)
+	if !ok {
+		return
+	}
+	st, ok := eng.InspectAuth(adapter)
+	if !ok || st.State != config.CredAPIKey {
+		return
+	}
+	if effectiveTargetOS(eng) == "windows" {
+		eng.UI.Info(i18n.T(
+			"提示：Antigravity CLI（agy）的第三方 API Key 保存在本机 0600 文件中，直接敲 agy 不会自动注入；请通过 agent-onboard gui 启动，或在当前终端手动设置 GEMINI_API_KEY（及 GOOGLE_GEMINI_BASE_URL）后再运行 agy。",
+			"Tip: Antigravity CLI (agy) third-party API Key is saved in a local 0600 file and is not auto-injected when running `agy` directly; launch via `agent-onboard gui` or set GEMINI_API_KEY (and GOOGLE_GEMINI_BASE_URL) in your current terminal first.",
+		))
+		return
+	}
+	eng.UI.Info(i18n.T(
+		"提示：Antigravity CLI（agy）的第三方 API Key 保存在本机 0600 文件中，直接敲 agy 不会自动注入；请在当前终端执行 source ~/.gemini/antigravity-cli/.agent-onboard.env 后再运行 agy。",
+		"Tip: Antigravity CLI (agy) third-party API Key is saved in a local 0600 file and is not auto-injected when running `agy` directly; run `source ~/.gemini/antigravity-cli/.agent-onboard.env` in your current terminal before running `agy`.",
+	))
 }

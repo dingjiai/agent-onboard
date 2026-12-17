@@ -23,7 +23,7 @@ Every change in this repository MUST preserve strict orthogonal separation betwe
 5. **`⚡ 检测` Button & CLI `verify` = 100% In-Memory Active Network Probe**:
    - Owns all active network diagnostics: URL sanitization & `/v1` auto-completion probing, `x-api-key` vs `Bearer` dual-auth detection, model listing, and minimal live chat ("你好") + HTTP 402/quota diagnosis.
    - Strictly read-only on disk (zero config writes). Any discovered normalized URL, `auth_mode`, or selected model chip is only populated into UI inputs (`dirty = true`); nothing is persisted until the user clicks Save.
-6. **Launch Client (Bottom Button & CLI `workspace`) = Pure Process Launcher**:
+6. **Launch Client (GUI Bottom Button) = Pure Process Launcher**:
    - Checks ONLY whether the target main binary and its required minimum-version dependencies are installed. NEVER inspects or requires Card 2 configuration, API keys, or network connectivity.
    - Dynamically detects an existing `bash.exe` on disk and injects `CLAUDE_CODE_GIT_BASH_PATH` strictly into the child process's in-memory environment when launching `claude-cli`.
 

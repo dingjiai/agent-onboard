@@ -29,38 +29,17 @@ const DefaultWorkspaceFolderName = fsutil.DefaultWorkspaceFolderName
 // WorkspaceLaunchRequest describes a request to create/open a workspace folder and spawn
 // a fresh terminal session running the selected AI coding agent.
 type WorkspaceLaunchRequest struct {
-	AppHome          string
-	WorkspaceDir     string
-	BinaryName       string
-	BinaryPath       string
-	Args             []string
-	DisplayName      string
-	TargetOS         string
-	ExtraPaths       []string
-	ExtraEnv         map[string]string
-	UnsetEnv         []string
-	MergedEnv        []string
-	RequireNewWindow bool
-}
-
-type requireNewWindowCtxKey struct{}
-
-// WithRequireNewWindow marks a launch context as requiring a detached new
-// terminal window (e.g., GUI HTTP handlers) so headless/Linux environments fail
-// fast instead of blocking synchronously in the foreground.
-func WithRequireNewWindow(ctx context.Context) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, requireNewWindowCtxKey{}, true)
-}
-
-func requireNewWindowFromContext(ctx context.Context) bool {
-	if ctx == nil {
-		return false
-	}
-	v, _ := ctx.Value(requireNewWindowCtxKey{}).(bool)
-	return v
+	AppHome      string
+	WorkspaceDir string
+	BinaryName   string
+	BinaryPath   string
+	Args         []string
+	DisplayName  string
+	TargetOS     string
+	ExtraPaths   []string
+	ExtraEnv     map[string]string
+	UnsetEnv     []string
+	MergedEnv    []string
 }
 
 // TargetProbe is the minimal installation probe result needed by the pure launcher.
@@ -523,7 +502,7 @@ func (r *Runner) resolveWorkspaceTarget(ctx context.Context, agentID string) (ag
 		return nil, nil, &ui.UserError{
 			Title: i18n.T("检测到多个已安装的 AI 助手，请指定要启动的助手", "Multiple AI assistants installed; specify which to launch"),
 			Cause: i18n.Tf("当前本机已安装：%s。", "Installed assistants: %s.", strings.Join(names, i18n.T("、", ", "))),
-			Fix:   []string{i18n.Tf("请附加 --agent 参数指定目标助手（可选：%s），例如：agent-onboard workspace --agent %s。", "Pass --agent (%s), e.g. `agent-onboard workspace --agent %s`.", strings.Join(ids, " / "), ids[0])},
+			Fix:   []string{i18n.Tf("请在图形工作台中选择要启动的目标助手，或在终端中直接运行对应命令（可选目标：%s）。", "Select the target assistant in the GUI workbench, or run its command directly in your terminal (targets: %s).", strings.Join(ids, " / "))},
 		}
 	}
 }
@@ -687,7 +666,6 @@ func (r *Runner) launchWorkspaceWithAdapter(ctx context.Context, adapter agent.A
 	}
 
 	req := r.BuildWorkspaceLaunchRequest(adapter, det, workspaceDir)
-	req.RequireNewWindow = requireNewWindowFromContext(ctx)
 	if launchFn == nil {
 		launchFn = defaultLaunchWorkspace
 	}
@@ -728,7 +706,6 @@ func (r *Runner) ExecOfficialLogin(ctx context.Context, adapter agent.Adapter, d
 	command = append([]string{bin}, args...)
 
 	if spawnWindow {
-		req.RequireNewWindow = true
 		launchFn := defaultLaunchWorkspace
 		if r.LaunchWorkspaceFn != nil {
 			launchFn = r.LaunchWorkspaceFn

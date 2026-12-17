@@ -17,7 +17,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
-	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
@@ -978,21 +977,10 @@ func TestSinglePassParseConsistencyAndEdgeCases(t *testing.T) {
 	}
 
 	var out, errOut bytes.Buffer
-	var launchedApp string
 	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 	eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
 		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
 		e.DetectOpts = &detect.Options{OSOverride: &win11}
-		e.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
-			if id == catalog.ComponentCodexApp {
-				return engine.ComponentProbeResult{ID: id, Installed: true, Version: "1.0.0", Location: `C:\Apps\Codex.exe`}, true
-			}
-			return engine.ComponentProbeResult{}, false
-		}
-		e.LaunchAppFn = func(_ context.Context, loc string) error {
-			launchedApp = loc
-			return nil
-		}
 	})
 	t.Setenv("AGENT_ONBOARD_API_KEY", "sk-cli-dispatch-claude-123456")
 	app := &App{Engine: eng, Out: &out}
@@ -1004,16 +992,9 @@ func TestSinglePassParseConsistencyAndEdgeCases(t *testing.T) {
 		t.Fatalf("unexpected claude config after dispatch: cfg=%+v err=%v", gotClaude, err)
 	}
 
-	// 5. `workspace --agent codex --client codex-app` parses and dispatches to Engine.LaunchClient.
-	invWS, err := Parse([]string{"workspace", "--agent", "codex", "--client", "codex-app"})
-	if err != nil || invWS.Command != CommandWorkspace || invWS.Agent != "codex" || invWS.WorkspaceClient != "codex-app" {
-		t.Fatalf("expected workspace --agent codex --client codex-app parsed cleanly, got inv=%+v err=%v", invWS, err)
-	}
-	if err := app.RunInvocation(context.Background(), invWS); err != nil {
-		t.Fatalf("RunInvocation workspace failed: %v", err)
-	}
-	if launchedApp != `C:\Apps\Codex.exe` || !eng.UI.SkipExitPause {
-		t.Fatalf("unexpected workspace dispatch result: launchedApp=%q SkipExitPause=%v", launchedApp, eng.UI.SkipExitPause)
+	// 5. Removed `workspace` subcommand must be rejected as an unknown subcommand on CLI.
+	if _, err := Parse([]string{"workspace", "--agent", "codex"}); err == nil {
+		t.Fatalf("expected removed workspace subcommand to fail parsing")
 	}
 }
 

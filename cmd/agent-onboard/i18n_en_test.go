@@ -99,7 +99,6 @@ func TestEnglishModeZeroHanRegression(t *testing.T) {
 		{"login", "--help"},
 		{"configure", "--help"},
 		{"verify", "--help"},
-		{"workspace", "--help"},
 		{"uninstall", "--help"},
 		{"update", "--help"},
 	}
