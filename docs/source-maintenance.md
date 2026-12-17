@@ -30,15 +30,15 @@ All mirror pools and pinned release baselines live in one Single Source of Truth
 
 The reusable multi-furnace real-world test harness lives in [`scripts/bench/`](../scripts/bench/):
 
-- **Quick smoke (~30–45 min)**: Double-click `scripts/bench/start-smoke.cmd` or run:
+- **Quick smoke (~30–45 min)**: Double-click `scripts/bench/1-快速冒烟压测-smoke.cmd` or run:
   ```powershell
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bench/run-bench.ps1 -Profile smoke
   ```
-- **Full 2-hour+ matrix** (every mirror isolated × 4 rounds, No-VPN, dead/blackhole/flaky-drop proxies, hardware-offline Sandbox, dirty dependencies/configs, no-PowerShell `cmd.exe`, non-admin standard user, simulated AV file locks & quarantine, 8-round soak + Linux suite):
+- **Full 2-hour+ matrix** (every mirror isolated × 4 rounds, No-VPN, dead/blackhole/flaky-drop proxies, hardware-offline Sandbox, dirty dependencies/configs, no-PowerShell `cmd.exe`, non-admin standard user, simulated AV file locks & quarantine, 8-round soak + Linux suite): Double-click `scripts/bench/2-全量压测-Win和Linux-full.cmd` or run:
   ```powershell
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bench/run-bench.ps1 -Profile full
   ```
-- **Linux-only run** (supports WSL Ubuntu/Debian or Docker `ubuntu:24.04` automatically):
+- **Linux-only run** (supports WSL Ubuntu/Debian or Docker `ubuntu:24.04` automatically): Double-click `scripts/bench/3-仅Linux全量压测-wsl.cmd` or run:
   ```powershell
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bench/run-bench.ps1 -Profile full -Furnaces linux
   ```
