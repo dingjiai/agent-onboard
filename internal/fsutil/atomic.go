@@ -5,11 +5,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
 
 const maxSymlinkHops = 16
+
+func hasParentSegment(path string) bool {
+	return slices.Contains(strings.Split(strings.ReplaceAll(path, `\`, "/"), "/"), "..")
+}
 
 func resolveFileTarget(path string) (string, error) {
 	cur := path
@@ -32,7 +38,13 @@ func resolveFileTarget(path string) (string, error) {
 			return "", err
 		}
 		if !filepath.IsAbs(linkTarget) {
-			linkTarget = filepath.Join(filepath.Dir(cur), linkTarget)
+			dir := filepath.Dir(cur)
+			if hasParentSegment(linkTarget) {
+				if realDir, evalErr := filepath.EvalSymlinks(fixLongPlatformPath(dir)); evalErr == nil && realDir != "" {
+					dir = realDir
+				}
+			}
+			linkTarget = filepath.Join(dir, linkTarget)
 		}
 		cur = filepath.Clean(linkTarget)
 	}
