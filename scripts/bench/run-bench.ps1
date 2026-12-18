@@ -311,7 +311,10 @@ $totalSw.Stop()
 
 Write-Host ""
 Write-Host "[4/4] Generating aggregated report..."
-& (Join-Path $benchRoot 'build-report.ps1') -RunDir $runDir
+& (Join-Path $payloadDir 'bench-helper.exe') report -run-dir $runDir
+if ($LASTEXITCODE -ne 0) {
+    throw "bench-helper.exe report failed with exit code $LASTEXITCODE"
+}
 Write-Host ("ALL DONE in {0:N1} minutes! Report: {1}" -f $totalSw.Elapsed.TotalMinutes, (Join-Path $runDir 'report.md'))
 if ($OpenReportDir) {
     Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$runDir`""

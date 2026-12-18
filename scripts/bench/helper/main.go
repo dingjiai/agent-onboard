@@ -1,7 +1,10 @@
 package main
 
 import (
+	"archive/zip"
 	"bufio"
+	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -10,17 +13,25 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,7 +40,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: bench-helper <mock-api|fault-proxy|av-lock|scan-secrets> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: bench-helper <mock-api|fault-proxy|av-lock|scan-secrets|now-ms|run-timeout|report> [flags]")
 		os.Exit(2)
 	}
 	sub := os.Args[1]
@@ -44,6 +55,13 @@ func main() {
 		err = runAVLock(args)
 	case "scan-secrets":
 		err = runScanSecrets(args)
+	case "now-ms":
+		fmt.Println(time.Now().UnixMilli())
+		return
+	case "run-timeout":
+		err = runWithTimeout(args)
+	case "report":
+		err = runBuildReport(args)
 	default:
 		err = fmt.Errorf("unknown subcommand: %s", sub)
 	}
@@ -62,6 +80,8 @@ func runMockAPI(args []string) error {
 	caOut := fs.String("ca-out", "", "path to write PEM cert for trusting ephemeral HTTPS cert")
 	binWin := fs.String("bin-win", "", "path to windows binary for mock self-update")
 	binLin := fs.String("bin-linux", "", "path to linux binary for mock self-update")
+	binDarwin := fs.String("bin-darwin", "", "path to darwin binary for mock self-update")
+	darwinArch := fs.String("darwin-arch", runtime.GOARCH, "darwin architecture key for mock self-update")
 	readyFile := fs.String("ready-file", "", "write bound addr here once listening")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -144,6 +164,27 @@ func runMockAPI(args []string) error {
 				}
 			}
 		}
+		if *binDarwin != "" {
+			sum, err := sha256File(*binDarwin)
+			if err == nil {
+				if tamper {
+					sum = strings.Repeat("0", 64)
+				}
+				archKey := strings.TrimSpace(*darwinArch)
+				if archKey == "" {
+					archKey = runtime.GOARCH
+				}
+				u := base + "/update/bin/darwin/" + archKey
+				if redirectHTTP {
+					u = base + "/update/redirect-downgrade"
+				}
+				artifacts["darwin/"+archKey] = map[string]any{
+					"url":    u,
+					"urls":   []string{u},
+					"sha256": sum,
+				}
+			}
+		}
 		writeJSON(w, 200, map[string]any{
 			"version":   ver,
 			"artifacts": artifacts,
@@ -164,8 +205,102 @@ func runMockAPI(args []string) error {
 		}
 		http.ServeFile(w, r, *binLin)
 	})
+	mux.HandleFunc("/update/bin/darwin/", func(w http.ResponseWriter, r *http.Request) {
+		if *binDarwin == "" {
+			http.NotFound(w, r)
+			return
+		}
+		http.ServeFile(w, r, *binDarwin)
+	})
 	mux.HandleFunc("/update/redirect-downgrade", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "http://example.invalid/downgrade.exe", http.StatusFound)
+	})
+
+	// Mock macOS Sparkle appcast + dynamically generated .zip bundle (zero binaries in git):
+	// /codex-app/appcast.xml?version=26.1.0&build=100&bundle_id=com.openai.codex&zip_slip=0&redirect_http=0&min_os=13.0
+	mux.HandleFunc("/codex-app/appcast.xml", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		ver := strings.TrimSpace(q.Get("version"))
+		if ver == "" {
+			ver = "26.1.0"
+		}
+		build := strings.TrimSpace(q.Get("build"))
+		if build == "" {
+			build = "100"
+		}
+		minOS := strings.TrimSpace(q.Get("min_os"))
+		if minOS == "" {
+			minOS = "13.0"
+		}
+		arch := strings.TrimSpace(q.Get("arch"))
+		if arch == "" {
+			arch = "arm64"
+		}
+		bundleID := strings.TrimSpace(q.Get("bundle_id"))
+		if bundleID == "" {
+			bundleID = "com.openai.codex"
+		}
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		base := scheme + "://" + r.Host
+		pkgURL := base + "/codex-app/pkg.zip?version=" + url.QueryEscape(ver) + "&build=" + url.QueryEscape(build) + "&bundle_id=" + url.QueryEscape(bundleID)
+		zipSlip := q.Get("zip_slip") == "1"
+		if zipSlip {
+			pkgURL += "&zip_slip=1"
+		}
+		if q.Get("redirect_http") == "1" {
+			pkgURL = base + "/update/redirect-downgrade"
+		}
+		zipBytes, zErr := buildMockMacCodexZip("ChatGPT.app", bundleID, ver, build, zipSlip)
+		if zErr != nil {
+			http.Error(w, zErr.Error(), 500)
+			return
+		}
+		xmlBody := fmt.Sprintf(`<?xml version='1.0' encoding='utf-8'?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <title>Codex</title>
+    <item>
+      <title>%s</title>
+      <sparkle:version>%s</sparkle:version>
+      <sparkle:shortVersionString>%s</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>%s</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>%s</sparkle:hardwareRequirements>
+      <enclosure url="%s" length="%d" type="application/octet-stream" />
+    </item>
+  </channel>
+</rss>`, ver, build, ver, minOS, arch, strings.ReplaceAll(pkgURL, "&", "&amp;"), len(zipBytes))
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(xmlBody))
+	})
+
+	mux.HandleFunc("/codex-app/pkg.zip", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		ver := strings.TrimSpace(q.Get("version"))
+		if ver == "" {
+			ver = "26.1.0"
+		}
+		build := strings.TrimSpace(q.Get("build"))
+		if build == "" {
+			build = "100"
+		}
+		bundleID := strings.TrimSpace(q.Get("bundle_id"))
+		if bundleID == "" {
+			bundleID = "com.openai.codex"
+		}
+		zipSlip := q.Get("zip_slip") == "1"
+		data, err := buildMockMacCodexZip("ChatGPT.app", bundleID, ver, build, zipSlip)
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.WriteHeader(200)
+		_, _ = w.Write(data)
 	})
 
 	// Universal protocol simulator:
@@ -711,5 +846,395 @@ func runScanSecrets(args []string) error {
 	if len(findings) > 0 {
 		os.Exit(3)
 	}
+	return nil
+}
+
+func buildMockMacCodexZip(topAppName, bundleID, ver, build string, injectZipSlip bool) ([]byte, error) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	add := func(name string, mode os.FileMode, body string) error {
+		hdr := &zip.FileHeader{Name: name, Method: zip.Deflate}
+		hdr.SetMode(mode)
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			return err
+		}
+		_, err = w.Write([]byte(body))
+		return err
+	}
+	plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>%s</string>
+  <key>CFBundleName</key><string>ChatGPT</string>
+  <key>CFBundleDisplayName</key><string>ChatGPT</string>
+  <key>CFBundleExecutable</key><string>ChatGPT</string>
+  <key>CFBundleShortVersionString</key><string>%s</string>
+  <key>CFBundleVersion</key><string>%s</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+</dict></plist>`, bundleID, ver, build)
+	for _, fn := range []func() error{
+		func() error { return add(topAppName+"/Contents/Info.plist", 0o644, plist) },
+		func() error { return add(topAppName+"/Contents/MacOS/ChatGPT", 0o755, "#!/bin/sh\nexit 0\n") },
+		func() error {
+			return add(topAppName+"/Contents/Frameworks/Helper.framework/Versions/A/Helper", 0o755, "helper-bin")
+		},
+		func() error {
+			return add(topAppName+"/Contents/Frameworks/Helper.framework/Versions/Current", os.ModeSymlink|0o777, "A")
+		},
+	} {
+		if err := fn(); err != nil {
+			_ = zw.Close()
+			return nil, err
+		}
+	}
+	if injectZipSlip {
+		if err := add(topAppName+"/Contents/escape", os.ModeSymlink|0o777, "../../../../etc/passwd"); err != nil {
+			_ = zw.Close()
+			return nil, err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// ---------- 5. run-timeout: Cross-platform command timeout (stock macOS lacks GNU timeout) ----------
+
+func runWithTimeout(args []string) error {
+	fs := flag.NewFlagSet("run-timeout", flag.ExitOnError)
+	sec := fs.Int("sec", 120, "timeout in seconds")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cmdArgs := fs.Args()
+	if len(cmdArgs) == 0 {
+		return fmt.Errorf("usage: bench-helper run-timeout -sec N -- <cmd> [args...]")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(*sec)*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, cmdArgs[0], cmdArgs[1:]...)
+	configureTimeoutCmd(cmd)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	err := cmd.Run()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		fmt.Fprintf(os.Stderr, "timed out after %ds\n", *sec)
+		os.Exit(124)
+	}
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			os.Exit(ee.ExitCode())
+		}
+		return err
+	}
+	return nil
+}
+
+// ---------- 6. report: Pure-Go schema-identical report generator (replaces PowerShell on macOS) ----------
+
+type benchRecord struct {
+	Timestamp      string  `json:"timestamp"`
+	Platform       string  `json:"platform"`
+	Furnace        string  `json:"furnace"`
+	CaseID         string  `json:"case_id"`
+	Suite          string  `json:"suite"`
+	Round          int     `json:"round"`
+	Dimension      string  `json:"dimension"`
+	Target         string  `json:"target"`
+	Mirror         string  `json:"mirror"`
+	NetworkProfile string  `json:"network_profile"`
+	Status         string  `json:"status"`
+	DurationMS     float64 `json:"duration_ms"`
+	ExitCode       int     `json:"exit_code"`
+	DiskDeltaMB    float64 `json:"disk_delta_mb"`
+	NpmCacheMB     float64 `json:"npm_cache_mb"`
+	LeakCheckPass  bool    `json:"leak_check_pass"`
+	PathDiff       string  `json:"path_diff"`
+	ConfigDiff     string  `json:"config_diff"`
+	Summary        string  `json:"summary"`
+	ErrorSnippet   string  `json:"error_snippet"`
+	ArtifactPath   string  `json:"artifact_path"`
+}
+
+func percentile(vals []float64, pct float64) float64 {
+	if len(vals) == 0 {
+		return 0
+	}
+	cp := append([]float64(nil), vals...)
+	sort.Float64s(cp)
+	idx := int(math.Ceil((pct/100.0)*float64(len(cp)))) - 1
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(cp) {
+		idx = len(cp) - 1
+	}
+	return math.Round(cp[idx]*10) / 10
+}
+
+type statusSummary struct {
+	pass, fail, warn, skip int
+	sumMS                  float64
+	durs                   []float64
+}
+
+func summarizeStatuses(recs []benchRecord) statusSummary {
+	s := statusSummary{durs: make([]float64, 0, len(recs))}
+	for _, r := range recs {
+		s.sumMS += r.DurationMS
+		s.durs = append(s.durs, r.DurationMS)
+		switch r.Status {
+		case "PASS":
+			s.pass++
+		case "FAIL":
+			s.fail++
+		case "WARN":
+			s.warn++
+		case "SKIP":
+			s.skip++
+		}
+	}
+	return s
+}
+
+func runBuildReport(args []string) error {
+	fs := flag.NewFlagSet("report", flag.ExitOnError)
+	runDir := fs.String("run-dir", "", "bench run directory containing results.jsonl")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*runDir) == "" {
+		return fmt.Errorf("-run-dir is required")
+	}
+	resultsPath := filepath.Join(*runDir, "results.jsonl")
+	csvPath := filepath.Join(*runDir, "metrics.csv")
+	reportPath := filepath.Join(*runDir, "report.md")
+
+	f, err := os.Open(resultsPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	var recs []benchRecord
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	lineNo := 0
+	for sc.Scan() {
+		lineNo++
+		line := strings.TrimSpace(strings.TrimPrefix(sc.Text(), "\xef\xbb\xbf"))
+		if line == "" {
+			continue
+		}
+		var r benchRecord
+		if jErr := json.Unmarshal([]byte(line), &r); jErr != nil {
+			return fmt.Errorf("malformed JSONL at %s:%d: %w", resultsPath, lineNo, jErr)
+		}
+		recs = append(recs, r)
+	}
+	if err := sc.Err(); err != nil {
+		return fmt.Errorf("failed reading %s: %w", resultsPath, err)
+	}
+	if len(recs) == 0 {
+		return fmt.Errorf("results.jsonl is empty in %s", *runDir)
+	}
+
+	// Write 21-column metrics.csv.
+	cf, err := os.Create(csvPath)
+	if err != nil {
+		return err
+	}
+	cw := csv.NewWriter(cf)
+	_ = cw.Write([]string{
+		"timestamp", "platform", "furnace", "case_id", "suite", "round", "dimension",
+		"target", "mirror", "network_profile", "status", "duration_ms", "exit_code",
+		"disk_delta_mb", "npm_cache_mb", "leak_check_pass", "path_diff", "config_diff",
+		"summary", "error_snippet", "artifact_path",
+	})
+	for _, r := range recs {
+		_ = cw.Write([]string{
+			r.Timestamp, r.Platform, r.Furnace, r.CaseID, r.Suite, strconv.Itoa(r.Round), r.Dimension,
+			r.Target, r.Mirror, r.NetworkProfile, r.Status, fmt.Sprintf("%.0f", r.DurationMS), strconv.Itoa(r.ExitCode),
+			fmt.Sprintf("%.2f", r.DiskDeltaMB), fmt.Sprintf("%.2f", r.NpmCacheMB), strconv.FormatBool(r.LeakCheckPass),
+			r.PathDiff, r.ConfigDiff, r.Summary, r.ErrorSnippet, r.ArtifactPath,
+		})
+	}
+	cw.Flush()
+	if err := cw.Error(); err != nil {
+		_ = cf.Close()
+		return err
+	}
+	if err := cf.Close(); err != nil {
+		return err
+	}
+
+	all := summarizeStatuses(recs)
+	var secretLeaks, invViolations int
+	for _, r := range recs {
+		if !r.LeakCheckPass {
+			secretLeaks++
+		}
+		if strings.Contains(r.ErrorSnippet, "INVARIANT VIOLATION") {
+			invViolations++
+		}
+	}
+	total := len(recs)
+	passRate := math.Round(float64(all.pass)*10000.0/float64(total)) / 100.0
+	totalSec := math.Round(all.sumMS/100.0) / 10.0
+
+	var md strings.Builder
+	fmt.Fprintf(&md, "# agent-onboard Exhaustive Real-World Bench Report\n\n")
+	fmt.Fprintf(&md, "- **Run Directory**: `%s`\n", *runDir)
+	fmt.Fprintf(&md, "- **Generated At**: %s\n", time.Now().Format("2006-01-02 15:04:05 -0700"))
+	fmt.Fprintf(&md, "- **Total Cases**: **%d** (PASS: **%d** | FAIL: **%d** | WARN: **%d** | SKIP: **%d** | Pass Rate: **%.2f%%**)\n", total, all.pass, all.fail, all.warn, all.skip, passRate)
+	fmt.Fprintf(&md, "- **Cumulative Case Execution Time**: **%.1fs** (~%.1f min)\n", totalSec, totalSec/60.0)
+	fmt.Fprintf(&md, "- **Security & Invariant Audit**: Secret Leaks = **%d** | Config-Touch Violations = **%d**\n\n", secretLeaks, invViolations)
+
+	// 1. Platform & Furnace Overview
+	md.WriteString("## 1. Platform & Furnace Overview\n\n")
+	md.WriteString("| Platform | Furnace | Total | PASS | FAIL | WARN | SKIP | Pass Rate | Sum Time (s) |\n")
+	md.WriteString("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
+	byPF := map[string][]benchRecord{}
+	for _, r := range recs {
+		k := r.Platform + "|" + r.Furnace
+		byPF[k] = append(byPF[k], r)
+	}
+	var pfKeys []string
+	for k := range byPF {
+		pfKeys = append(pfKeys, k)
+	}
+	sort.Strings(pfKeys)
+	for _, k := range pfKeys {
+		parts := strings.SplitN(k, "|", 2)
+		grp := byPF[k]
+		g := summarizeStatuses(grp)
+		fmt.Fprintf(&md, "| %s | %s | %d | %d | %d | %d | %d | %.1f%% | %.1f |\n",
+			parts[0], parts[1], len(grp), g.pass, g.fail, g.warn, g.skip, float64(g.pass)*100.0/float64(len(grp)), g.sumMS/1000.0)
+	}
+	md.WriteString("\n")
+
+	// 2. Coverage by Dimension
+	md.WriteString("## 2. Coverage by Dimension\n\n")
+	md.WriteString("| Dimension | Total | PASS | FAIL | WARN | SKIP | P50 (ms) | P95 (ms) |\n")
+	md.WriteString("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
+	byDim := map[string][]benchRecord{}
+	for _, r := range recs {
+		byDim[r.Dimension] = append(byDim[r.Dimension], r)
+	}
+	var dimKeys []string
+	for k := range byDim {
+		dimKeys = append(dimKeys, k)
+	}
+	sort.Strings(dimKeys)
+	for _, k := range dimKeys {
+		grp := byDim[k]
+		g := summarizeStatuses(grp)
+		fmt.Fprintf(&md, "| %s | %d | %d | %d | %d | %d | %.1f | %.1f |\n",
+			k, len(grp), g.pass, g.fail, g.warn, g.skip, percentile(g.durs, 50), percentile(g.durs, 95))
+	}
+	md.WriteString("\n")
+
+	// 3. Mirror Scorecard
+	byMir := map[string][]benchRecord{}
+	for _, r := range recs {
+		if strings.TrimSpace(r.Mirror) != "" {
+			k := r.Platform + "|" + r.Mirror + "|" + r.Target
+			byMir[k] = append(byMir[k], r)
+		}
+	}
+	if len(byMir) > 0 {
+		md.WriteString("## 3. Mirror & Download Source Scorecard\n\n")
+		md.WriteString("| Platform | Mirror | Target | Runs | PASS | FAIL | Pass Rate | Min (ms) | P50 (ms) | P95 (ms) | Max (ms) | Max npm-cache (MB) |\n")
+		md.WriteString("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
+		var mKeys []string
+		for k := range byMir {
+			mKeys = append(mKeys, k)
+		}
+		sort.Strings(mKeys)
+		for _, k := range mKeys {
+			parts := strings.SplitN(k, "|", 3)
+			grp := byMir[k]
+			g := summarizeStatuses(grp)
+			var minV, maxV, maxCache float64
+			for i, r := range grp {
+				if i == 0 || r.DurationMS < minV {
+					minV = r.DurationMS
+				}
+				if r.DurationMS > maxV {
+					maxV = r.DurationMS
+				}
+				if r.NpmCacheMB > maxCache {
+					maxCache = r.NpmCacheMB
+				}
+			}
+			fmt.Fprintf(&md, "| %s | %s | %s | %d | %d | %d | %.1f%% | %.1f | %.1f | %.1f | %.1f | %.2f |\n",
+				parts[0], parts[1], parts[2], len(grp), g.pass, g.fail, float64(g.pass)*100.0/float64(len(grp)),
+				minV, percentile(g.durs, 50), percentile(g.durs, 95), maxV, maxCache)
+		}
+		md.WriteString("\n")
+	}
+
+	// 4. Soak Stability
+	var soakRecs []benchRecord
+	for _, r := range recs {
+		if r.Dimension == "soak" {
+			soakRecs = append(soakRecs, r)
+		}
+	}
+	if len(soakRecs) > 0 {
+		md.WriteString("## 4. Multi-Round Lifecycle Soak Trend\n\n")
+		md.WriteString("| Platform | Case ID | Round | Status | Duration (ms) | npm-cache (MB) | Summary |\n")
+		md.WriteString("| --- | --- | ---: | --- | ---: | ---: | --- |\n")
+		for _, sr := range soakRecs {
+			sum := strings.NewReplacer("|", "/", "\r", "", "\n", " ").Replace(sr.Summary)
+			fmt.Fprintf(&md, "| %s | %s | %d | %s | %.0f | %.2f | %s |\n",
+				sr.Platform, sr.CaseID, sr.Round, sr.Status, sr.DurationMS, sr.NpmCacheMB, sum)
+		}
+		md.WriteString("\n")
+	}
+
+	// 5. Failure & Warning Catalog
+	var issues []benchRecord
+	for _, r := range recs {
+		if r.Status == "FAIL" || r.Status == "WARN" {
+			issues = append(issues, r)
+		}
+	}
+	fmt.Fprintf(&md, "## 5. Failure & Warning Catalog (%d items)\n\n", len(issues))
+	if len(issues) == 0 {
+		md.WriteString("Zero failures or warnings recorded across all runs.\n")
+	} else {
+		md.WriteString("| Status | Platform | Case ID | Dimension | Mirror / Net | Exit | Error / Summary | Artifact |\n")
+		md.WriteString("| --- | --- | --- | --- | --- | ---: | --- | --- |\n")
+		for _, it := range issues {
+			netInfo := it.NetworkProfile
+			if it.Mirror != "" {
+				netInfo = it.Mirror + " / " + it.NetworkProfile
+			}
+			msg := it.ErrorSnippet
+			if msg == "" {
+				msg = it.Summary
+			}
+			msg = strings.NewReplacer("|", "/", "\r", "", "\n", " ").Replace(msg)
+			art := "-"
+			if it.ArtifactPath != "" {
+				art = filepath.Base(it.ArtifactPath)
+			}
+			fmt.Fprintf(&md, "| **%s** | %s | `%s` | %s | %s | %d | %s | `%s` |\n",
+				it.Status, it.Platform, it.CaseID, it.Dimension, netInfo, it.ExitCode, msg, art)
+		}
+	}
+	md.WriteString("\n## 6. Raw Data Files\n\n")
+	md.WriteString("- JSONL raw telemetry: `results.jsonl`\n")
+	md.WriteString("- Flat CSV for pivot analysis: `metrics.csv`\n")
+	md.WriteString("- Failure/warning logs: `artifacts/`\n")
+
+	if err := os.WriteFile(reportPath, []byte(md.String()), 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("Generated report: %s (CSV: %s)\n", reportPath, csvPath)
 	return nil
 }
