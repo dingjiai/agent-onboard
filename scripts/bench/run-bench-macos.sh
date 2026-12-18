@@ -117,33 +117,8 @@ $p:ABSENT"
 
 HOST_FP_BEFORE="$(host_fingerprint)"
 
-# Build native darwin candidate binaries using host Go toolchain (before restricting PATH).
-if [ "$SKIP_BUILD" != "1" ]; then
-  if ! command -v go >/dev/null 2>&1; then
-    echo "Error: Go toolchain not found in PATH (required unless --skip-build is passed)." >&2
-    exit 1
-  fi
-  echo "[1/3] Building native darwin/$GOARCH_TARGET binaries into $PAYLOAD_DIR ..."
-  (
-    cd "$REPO_DIR" || exit 1
-    CGO_ENABLED=0 GOOS=darwin GOARCH="$GOARCH_TARGET" go build -ldflags "-s -w -X 'main.version=0.2.25-bench'" -o "$PAYLOAD_DIR/agent-onboard" ./cmd/agent-onboard || exit 1
-    CGO_ENABLED=0 GOOS=darwin GOARCH="$GOARCH_TARGET" go build -ldflags "-s -w -X 'main.version=0.2.10'" -o "$PAYLOAD_DIR/agent-onboard-old" ./cmd/agent-onboard || exit 1
-    CGO_ENABLED=0 GOOS=darwin GOARCH="$GOARCH_TARGET" go build -ldflags "-s -w -X 'main.version=0.2.99'" -o "$PAYLOAD_DIR/agent-onboard-new" ./cmd/agent-onboard || exit 1
-  ) || exit 1
-  (
-    cd "$SCRIPT_DIR/helper" || exit 1
-    CGO_ENABLED=0 GOOS=darwin GOARCH="$GOARCH_TARGET" go build -ldflags "-s -w" -o "$PAYLOAD_DIR/bench-helper" . || exit 1
-  ) || exit 1
-fi
-
-for req_bin in agent-onboard agent-onboard-old agent-onboard-new bench-helper; do
-  if [ ! -x "$PAYLOAD_DIR/$req_bin" ]; then
-    echo "Error: missing binary $PAYLOAD_DIR/$req_bin" >&2
-    exit 1
-  fi
-done
-
 # Strictly isolated temporary root (canonicalized via pwd -P to avoid /tmp -> /private/tmp drift).
+# Created before any build/bootstrap step so temporary Go toolchains/caches are always cleaned up on exit.
 RAW_ISOLATED="$(mktemp -d "${TMPDIR:-/tmp}/ao-macos-bench.XXXXXX")" || exit 1
 ISOLATED_ROOT="$(cd "$RAW_ISOLATED" && pwd -P)" || exit 1
 MOCK_PID=""
@@ -171,6 +146,149 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+has_prebuilt_binaries() {
+  local b=""
+  for b in agent-onboard agent-onboard-old agent-onboard-new bench-helper; do
+    if [ ! -s "$PAYLOAD_DIR/$b" ]; then
+      return 1
+    fi
+  done
+  return 0
+}
+
+has_fresh_prebuilt_binaries() {
+  has_prebuilt_binaries || return 1
+  if [ "$REPO_DIR/go.mod" -nt "$PAYLOAD_DIR/agent-onboard" ]; then
+    return 1
+  fi
+  local newer_src=""
+  newer_src="$(find "$REPO_DIR/cmd" "$REPO_DIR/internal" "$SCRIPT_DIR/helper" -name '*.go' -newer "$PAYLOAD_DIR/agent-onboard" 2>/dev/null || true)"
+  [ -z "$newer_src" ]
+}
+
+find_go_bin() {
+  if command -v go >/dev/null 2>&1; then
+    command -v go
+    return 0
+  fi
+  local cand=""
+  for cand in \
+    "/usr/local/go/bin/go" \
+    "/opt/homebrew/bin/go" \
+    "/usr/local/bin/go" \
+    "$ORIG_HOME/go/bin/go" \
+    "$ORIG_HOME/.local/go/bin/go"; do
+    if [ -x "$cand" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+BOOTSTRAPPED_GO_ROOT=""
+BOOTSTRAPPED_GO_BIN=""
+
+bootstrap_portable_go() {
+  local go_ver="1.23.8"
+  local tarball="go${go_ver}.darwin-${GOARCH_TARGET}.tar.gz"
+  local expected_sha=""
+  case "$GOARCH_TARGET" in
+    arm64) expected_sha="d4f53dcaecd67d9d2926eab7c3d674030111c2491e68025848f6839e04a4d3d1" ;;
+    amd64) expected_sha="4a0f0a5eb539013c1f4d989e0864aed45973c0a9d4b655ff9fd56013e74c1303" ;;
+    *) return 1 ;;
+  esac
+  local boot_dir="$ISOLATED_ROOT/go-bootstrap"
+  local tar_path="$boot_dir/$tarball"
+  mkdir -p "$boot_dir"
+  local base_url=""
+  local downloaded="0"
+  echo "[1/3] Go toolchain not found; downloading portable Go ${go_ver} (darwin/${GOARCH_TARGET}) into temp sandbox (zero host install, auto-deleted on exit) ..."
+  for base_url in \
+    "https://golang.google.cn/dl" \
+    "https://mirrors.aliyun.com/golang" \
+    "https://go.dev/dl"; do
+    echo "      Trying ${base_url}/${tarball} ..."
+    rm -f "$tar_path"
+    if curl -fSL --connect-timeout 15 --max-time 300 --progress-bar "${base_url}/${tarball}" -o "$tar_path"; then
+      local got_sha=""
+      got_sha="$(shasum -a 256 "$tar_path" 2>/dev/null | awk '{print $1}')"
+      if [ "$got_sha" = "$expected_sha" ]; then
+        downloaded="1"
+        break
+      fi
+      echo "      Warning: SHA256 mismatch from ${base_url} (got ${got_sha:-none}), trying next mirror..." >&2
+      rm -f "$tar_path"
+    fi
+  done
+  if [ "$downloaded" != "1" ]; then
+    echo "Error: failed to download verified Go ${go_ver} archive from all mirrors." >&2
+    return 1
+  fi
+  echo "      Extracting portable Go ${go_ver} ..."
+  tar -xzf "$tar_path" -C "$boot_dir" || return 1
+  rm -f "$tar_path"
+  BOOTSTRAPPED_GO_ROOT="$boot_dir/go"
+  BOOTSTRAPPED_GO_BIN="$BOOTSTRAPPED_GO_ROOT/bin/go"
+  [ -x "$BOOTSTRAPPED_GO_BIN" ]
+}
+
+build_darwin_binaries() {
+  local go_bin="$1"
+  local isolate_env="${2:-0}"
+  echo "[1/3] Building native darwin/$GOARCH_TARGET binaries into $PAYLOAD_DIR ..."
+  (
+    if [ "$isolate_env" = "1" ]; then
+      mkdir -p "$ISOLATED_ROOT/go-home" "$ISOLATED_ROOT/go-env/gopath" "$ISOLATED_ROOT/go-env/gocache" "$ISOLATED_ROOT/go-env/gomodcache" "$ISOLATED_ROOT/tmp"
+      export HOME="$ISOLATED_ROOT/go-home"
+      export GOROOT="$BOOTSTRAPPED_GO_ROOT"
+      export GOPATH="$ISOLATED_ROOT/go-env/gopath"
+      export GOCACHE="$ISOLATED_ROOT/go-env/gocache"
+      export GOMODCACHE="$ISOLATED_ROOT/go-env/gomodcache"
+      export GOENV="$ISOLATED_ROOT/go-env/env"
+      export GOTMPDIR="$ISOLATED_ROOT/tmp"
+      export GOTELEMETRY="off"
+      export GOTOOLCHAIN="local"
+      export GOPROXY="${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct}"
+      export GOSUMDB="${GOSUMDB:-sum.golang.google.cn}"
+    fi
+    export CGO_ENABLED=0
+    export GOOS=darwin
+    export GOARCH="$GOARCH_TARGET"
+    cd "$REPO_DIR" || exit 1
+    "$go_bin" build -buildvcs=false -ldflags "-s -w -X 'main.version=0.2.25-bench'" -o "$PAYLOAD_DIR/agent-onboard" ./cmd/agent-onboard || exit 1
+    "$go_bin" build -buildvcs=false -ldflags "-s -w -X 'main.version=0.2.10'" -o "$PAYLOAD_DIR/agent-onboard-old" ./cmd/agent-onboard || exit 1
+    "$go_bin" build -buildvcs=false -ldflags "-s -w -X 'main.version=0.2.99'" -o "$PAYLOAD_DIR/agent-onboard-new" ./cmd/agent-onboard || exit 1
+    cd "$SCRIPT_DIR/helper" || exit 1
+    "$go_bin" build -buildvcs=false -ldflags "-s -w" -o "$PAYLOAD_DIR/bench-helper" . || exit 1
+  ) || return 1
+  if [ "$isolate_env" = "1" ]; then
+    chmod -R u+rwx "$ISOLATED_ROOT/go-bootstrap" "$ISOLATED_ROOT/go-env" "$ISOLATED_ROOT/go-home" 2>/dev/null || true
+    rm -rf "$ISOLATED_ROOT/go-bootstrap" "$ISOLATED_ROOT/go-env" "$ISOLATED_ROOT/go-home" 2>/dev/null || true
+  fi
+}
+
+# Build native darwin candidate binaries using host Go toolchain (before restricting PATH),
+# reuse fresh prebuilt payloads when Go is absent, or bootstrap a temporary portable Go inside $ISOLATED_ROOT.
+if [ "$SKIP_BUILD" != "1" ]; then
+  GO_BIN="$(find_go_bin || true)"
+  if [ -n "$GO_BIN" ]; then
+    build_darwin_binaries "$GO_BIN" 0 || exit 1
+  elif has_fresh_prebuilt_binaries; then
+    echo "[1/3] Go toolchain not found; reusing up-to-date prebuilt darwin/$GOARCH_TARGET binaries from $PAYLOAD_DIR ..."
+  else
+    bootstrap_portable_go || exit 1
+    build_darwin_binaries "$BOOTSTRAPPED_GO_BIN" 1 || exit 1
+  fi
+fi
+
+for req_bin in agent-onboard agent-onboard-old agent-onboard-new bench-helper; do
+  if [ ! -s "$PAYLOAD_DIR/$req_bin" ]; then
+    echo "Error: missing binary $PAYLOAD_DIR/$req_bin" >&2
+    exit 1
+  fi
+done
+
 BIN_DIR="$ISOLATED_ROOT/bin"
 mkdir -p "$BIN_DIR"
 cp "$PAYLOAD_DIR/agent-onboard" "$BIN_DIR/agent-onboard"
@@ -178,6 +296,9 @@ cp "$PAYLOAD_DIR/agent-onboard-old" "$BIN_DIR/agent-onboard-old"
 cp "$PAYLOAD_DIR/agent-onboard-new" "$BIN_DIR/agent-onboard-new"
 cp "$PAYLOAD_DIR/bench-helper" "$BIN_DIR/bench-helper"
 chmod +x "$BIN_DIR/agent-onboard" "$BIN_DIR/agent-onboard-old" "$BIN_DIR/agent-onboard-new" "$BIN_DIR/bench-helper"
+if command -v xattr >/dev/null 2>&1; then
+  xattr -d com.apple.quarantine "$BIN_DIR/agent-onboard" "$BIN_DIR/agent-onboard-old" "$BIN_DIR/agent-onboard-new" "$BIN_DIR/bench-helper" 2>/dev/null || true
+fi
 
 EXE="$BIN_DIR/agent-onboard"
 HELPER="$BIN_DIR/bench-helper"
