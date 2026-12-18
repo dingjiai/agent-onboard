@@ -355,10 +355,14 @@ json_escape() {
 config_fingerprint() {
   local out=""
   local p=""
+  local chunk=""
   for p in "$HOME/.codex" "$HOME/.claude" "$HOME/.claude.json" "$HOME/.gemini/antigravity-cli" "$HOME/.gemini/config"; do
     if [ -e "$p" ]; then
-      out="$out
-$(find "$p" -type f ! -path '*/.codex/tmp/*' -exec shasum -a 256 {} + 2>/dev/null | sort)"
+      chunk="$(find "$p" -type f ! -path '*/.codex/tmp/*' -exec shasum -a 256 {} + 2>/dev/null | sort)"
+      if [ -n "$chunk" ]; then
+        out="${out}${chunk}
+"
+      fi
     fi
   done
   printf '%s' "$out" | shasum -a 256 | awk '{print $1}'
@@ -805,7 +809,7 @@ run_case "mac-deadproxy-update-check" "network-proxy" "self" "" "dead-proxy-refu
 reset_app_state 0
 start_proxy -latency-ms 500 -throttle-kbps 400 -drop-first-kb 512 -drop-count 1
 run_case "mac-flaky-drop-install-codex" "network-flaky" "codex-cli" "domestic-race" "latency500ms-drop1" 1 1 1 \
-  env HTTP_PROXY="http://$PROXY_ADDR" HTTPS_PROXY="http://$PROXY_ADDR" "$HELPER" run-timeout -sec 240 -- "$EXE" install --target codex-cli
+  env HTTP_PROXY="http://$PROXY_ADDR" HTTPS_PROXY="http://$PROXY_ADDR" "$HELPER" run-timeout -sec 420 -- "$EXE" install --target codex-cli
 [ -n "$PROXY_PID" ] && kill "$PROXY_PID" 2>/dev/null || true
 PROXY_PID=""
 

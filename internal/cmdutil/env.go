@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -81,8 +82,28 @@ func FirstVersionLine(stdout, stderr []byte) string {
 	return firstNonEmptyLine(stderr)
 }
 
+func isCodexProbeBinary(name string) bool {
+	base := strings.TrimSpace(filepath.Base(strings.TrimSpace(name)))
+	if base == "" {
+		return false
+	}
+	ext := filepath.Ext(base)
+	return strings.EqualFold(strings.TrimSuffix(base, ext), "codex")
+}
+
 func RunVersionProbe(ctx context.Context, name string, args, extraEnv []string) (string, error) {
-	cmd, err := PrepareCommandWithBaseEnv(ctx, name, args, UnsetEnv(os.Environ(), "NODE_OPTIONS"), extraEnv)
+	probeEnv := extraEnv
+	if isCodexProbeBinary(name) {
+		if _, explicit := lookupEnv(extraEnv, "CODEX_HOME"); !explicit {
+			// Isolate CODEX_HOME so `codex --version` cannot create tmp/arg0-macos
+			// symlinks or lock files inside the user's real ~/.codex directory.
+			if tmpHome, tErr := os.MkdirTemp("", "agent-onboard-codex-probe-*"); tErr == nil {
+				defer os.RemoveAll(tmpHome)
+				probeEnv = append(append([]string(nil), extraEnv...), "CODEX_HOME="+tmpHome)
+			}
+		}
+	}
+	cmd, err := PrepareCommandWithBaseEnv(ctx, name, args, UnsetEnv(os.Environ(), "NODE_OPTIONS"), probeEnv)
 	if err != nil {
 		return "", err
 	}

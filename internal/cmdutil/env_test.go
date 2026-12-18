@@ -1,6 +1,10 @@
 package cmdutil
 
 import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -85,5 +89,60 @@ func TestMergeUnsetLookupAndFirstVersionLineBOM(t *testing.T) {
 	}
 	if got := FirstVersionLine([]byte("\xef\xbb\xbf  v22.15.0 \r\n"), nil); got != "v22.15.0" {
 		t.Fatalf("FirstVersionLine UTF-8 BOM = %q, want v22.15.0", got)
+	}
+}
+
+func TestIsCodexProbeBinaryAndRunVersionProbeIsolatesCodexHome(t *testing.T) {
+	for _, wantTrue := range []string{"codex", "CODEX.EXE", `/usr/local/bin/codex`, `C:\tools\codex.cmd`} {
+		if !isCodexProbeBinary(wantTrue) {
+			t.Fatalf("isCodexProbeBinary(%q) = false, want true", wantTrue)
+		}
+	}
+	for _, wantFalse := range []string{"", "claude", "codex-app", "node.exe"} {
+		if isCodexProbeBinary(wantFalse) {
+			t.Fatalf("isCodexProbeBinary(%q) = true, want false", wantFalse)
+		}
+	}
+
+	dir := t.TempDir()
+	fakeUserCodex := filepath.Join(dir, "real-codex-home")
+	t.Setenv("CODEX_HOME", fakeUserCodex)
+
+	var binPath string
+	if runtime.GOOS == "windows" {
+		binPath = filepath.Join(dir, "codex.cmd")
+		script := "@echo off\r\nif defined CODEX_HOME echo %CODEX_HOME%\r\n"
+		if err := os.WriteFile(binPath, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		binPath = filepath.Join(dir, "codex")
+		script := "#!/bin/sh\nprintf '%s\\n' \"$CODEX_HOME\"\n"
+		if err := os.WriteFile(binPath, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := RunVersionProbe(context.Background(), binPath, []string{"--version"}, nil)
+	if err != nil {
+		t.Fatalf("RunVersionProbe failed: %v", err)
+	}
+	if got == "" || got == fakeUserCodex {
+		t.Fatalf("expected isolated temp CODEX_HOME, got %q (real=%q)", got, fakeUserCodex)
+	}
+	if _, statErr := os.Stat(got); !os.IsNotExist(statErr) {
+		t.Fatalf("expected temp CODEX_HOME %q to be cleaned up after probe, statErr=%v", got, statErr)
+	}
+	if _, statErr := os.Stat(fakeUserCodex); !os.IsNotExist(statErr) {
+		t.Fatalf("expected real CODEX_HOME %q untouched, statErr=%v", fakeUserCodex, statErr)
+	}
+
+	explicitDir := filepath.Join(dir, "explicit")
+	gotExplicit, err := RunVersionProbe(context.Background(), binPath, []string{"--version"}, []string{"CODEX_HOME=" + explicitDir})
+	if err != nil {
+		t.Fatalf("RunVersionProbe explicit failed: %v", err)
+	}
+	if gotExplicit != explicitDir {
+		t.Fatalf("expected explicit CODEX_HOME %q preserved, got %q", explicitDir, gotExplicit)
 	}
 }

@@ -336,7 +336,9 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 				return fmt.Errorf(i18n.T("创建 npm 隔离缓存目录失败：%w", "failed to create isolated npm cache directory: %w"), err)
 			}
 		}
-		installCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		// Allow up to 10 minutes per registry so large native-binary packages (e.g. ~170 MB @openai/codex)
+		// can complete on slow connections; stalled sockets are still bounded by npm_config_fetch_timeout=60000.
+		installCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		args := append(append([]string{}, prefixArgs...),
 			"install", "-g", pkgSpec, "--registry="+registry, "--prefix", stageDir, "--include=optional", "--no-audit", "--no-fund")
 		var out string
