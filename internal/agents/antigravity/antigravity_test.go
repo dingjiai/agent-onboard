@@ -14,6 +14,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/provider"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -141,6 +142,12 @@ func TestSelectModel(t *testing.T) {
 	})
 	if isFallback || got != "gemini-3.0-pro-preview" {
 		t.Fatalf("SelectModel = (%q, %v), want (gemini-3.0-pro-preview, false)", got, isFallback)
+	}
+	if fbModel, fb := SelectModel(nil); !fb || fbModel != DefaultModel {
+		t.Fatalf("SelectModel(nil) = (%q, %v), want (%q, true)", fbModel, fb, DefaultModel)
+	}
+	if want := provider.ProtocolMeta[provider.ProtocolGeminiGenerateContent].DefaultModel; DefaultModel != want {
+		t.Fatalf("DefaultModel = %q, want sync with provider.ProtocolMeta (%q)", DefaultModel, want)
 	}
 }
 

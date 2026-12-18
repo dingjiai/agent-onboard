@@ -259,6 +259,9 @@ func TestCodexAdapterSelectModelAndVerify(t *testing.T) {
 	if selFB != FallbackModel || !isFB {
 		t.Fatalf("SelectModel fallback: got=(%q, %v)", selFB, isFB)
 	}
+	if want := provider.ProtocolMeta[provider.ProtocolOpenAIResponses].DefaultModel; FallbackModel != want {
+		t.Fatalf("FallbackModel = %q, want sync with provider.ProtocolMeta (%q)", FallbackModel, want)
+	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/responses" {

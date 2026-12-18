@@ -26,7 +26,7 @@ const (
 	// ManagedSubdir is the isolated managed npm prefix relative to AppHome.
 	ManagedSubdir = catalog.CodexCLIManagedSubdir
 	// FallbackModel is the conservative default Codex model when probing returns no match.
-	FallbackModel = "gpt-5-codex"
+	FallbackModel = "gpt-6.2-sol"
 
 	// WindowsSandboxDefaultKey is the canonical DefaultPreview.Key and WriteResult.AppliedDefaults
 	// identifier for Codex's Windows Tier-2 non-admin sandbox out-of-box default.

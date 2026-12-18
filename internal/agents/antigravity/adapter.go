@@ -26,7 +26,7 @@ const (
 	AuthScope                        = catalog.AuthScopeAntigravityCLI
 	BinaryName                       = "agy"
 	DefaultBaseURL                   = "https://generativelanguage.googleapis.com"
-	DefaultModel                     = "gemini-2.5-pro"
+	DefaultModel                     = "gemini-4-hydrogen"
 	ManagedSubdir                    = "agents/antigravity-cli/bin"
 	gatewayConfigFileName            = "config.json"
 	settingsFileName                 = "settings.json"

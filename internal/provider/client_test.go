@@ -34,8 +34,14 @@ func TestNormalizeBaseURLCandidatesAndTransportClassification(t *testing.T) {
 		t.Fatalf("NormalizeAnthropicBaseURL = %q, err=%v", anth, err)
 	}
 
-	if got := ProtocolMeta[ProtocolOpenAIResponses].DefaultModel; got != "gpt-5-codex" {
-		t.Fatalf("ProtocolMeta[ProtocolOpenAIResponses].DefaultModel = %q, want gpt-5-codex", got)
+	for proto, want := range map[Protocol]string{
+		ProtocolOpenAIResponses:       "gpt-6.2-sol",
+		ProtocolAnthropicMessages:     "claude-sonnet-5-5",
+		ProtocolGeminiGenerateContent: "gemini-4-hydrogen",
+	} {
+		if got := ProtocolMeta[proto].DefaultModel; got != want {
+			t.Fatalf("ProtocolMeta[%s].DefaultModel = %q, want %q", proto, got, want)
+		}
 	}
 
 	for _, tc := range []struct {

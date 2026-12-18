@@ -141,6 +141,9 @@ func TestSelectDefaultClaudeModelAndAdapterSelectModel(t *testing.T) {
 	}
 
 	a := New()
+	if want := provider.ProtocolMeta[provider.ProtocolAnthropicMessages].DefaultModel; FallbackModel != want {
+		t.Fatalf("FallbackModel = %q, want sync with provider.ProtocolMeta (%q)", FallbackModel, want)
+	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			got, isFallback := a.SelectModel(tc.models)
