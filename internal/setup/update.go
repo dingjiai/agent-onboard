@@ -43,6 +43,7 @@ func (r *Runner) buildSelfUpdateConfig(opts UpdateOptions, client *http.Client) 
 		CurrentVersion: r.Version, ExplicitManifestURL: opts.ManifestURL, UpdateBaseURL: r.UpdateBaseURL,
 		UpdateManifestURL: r.UpdateManifestURL, UpdateBases: r.UpdateBases, AllowLoopbackHTTP: r.AllowLoopbackHTTP,
 		RetryBaseDelay: UpdateRetryBaseDelay, HTTPClient: client, AppHome: r.AppHome, ExePathFunc: r.ExePathFn,
+		Progress: r.progressLogger(i18n.T("本体更新下载进度", "Self-update download progress")),
 		OnNewVersion: func(cur, rem string) {
 			r.UI.Info(i18n.Tf("发现新版本：%s（当前：%s）", "New version available: %s (current: %s)", rem, cur))
 		},

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
@@ -609,4 +610,50 @@ func TestInstallRefusalIncludesLocationMinVersionAndFix(t *testing.T) {
 			t.Fatalf("expected actionable Fix steps for external CLI refusal, got none")
 		}
 	})
+}
+
+func TestProgressLoggerHeartbeatSpeedSlowHintAndSelfUpdateWiring(t *testing.T) {
+	origNow := progressNow
+	t.Cleanup(func() { progressNow = origNow })
+	now := time.Date(2026, 12, 18, 8, 0, 0, 0, time.UTC)
+	progressNow = func() time.Time { return now }
+
+	var out bytes.Buffer
+	r := &Runner{
+		Version: "0.2.22",
+		UI:      ui.NewPrinter(strings.NewReader(""), &out, &out),
+	}
+
+	// 1. Slow download emits heartbeat every 5s with KB/s speed and fires slow hint once after 15s (<50 KB/s).
+	const total = int64(50 * 1024 * 1024)
+	cb := r.progressLoggerWithSlowHint("Antigravity CLI", "slow google hint")
+	cb(100*1024, total) // 0% initial milestone
+	now = now.Add(6 * time.Second)
+	cb(200*1024, total) // heartbeat at 6s (~33 KB/s), below 15s -> no slow hint yet
+	if strings.Contains(out.String(), "slow google hint") {
+		t.Fatalf("slow hint must not fire before 15s:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "KB/s") {
+		t.Fatalf("expected KB/s speed on heartbeat output:\n%s", out.String())
+	}
+	now = now.Add(10 * time.Second) // 16s total
+	cb(320*1024, total)             // 20 KB/s -> fires slow hint once
+	now = now.Add(6 * time.Second)  // 22s total
+	cb(440*1024, total)             // must not repeat slow hint
+	if strings.Count(out.String(), "slow google hint") != 1 {
+		t.Fatalf("expected slow hint exactly once, got:\n%s", out.String())
+	}
+
+	// 2. Self-update config wires non-nil Progress callback.
+	out.Reset()
+	cfg := r.buildSelfUpdateConfig(UpdateOptions{}, nil)
+	if cfg.Progress == nil {
+		t.Fatal("expected buildSelfUpdateConfig to wire Progress callback")
+	}
+	cfg.Progress(2*1024*1024, 10*1024*1024)
+	now = now.Add(2 * time.Second)
+	cfg.Progress(10*1024*1024, 10*1024*1024)
+	if !strings.Contains(out.String(), "100%") || !strings.Contains(out.String(), "MB/s") {
+		t.Fatalf("expected self-update progress output with 100%% and MB/s, got:\n%s", out.String())
+	}
 }

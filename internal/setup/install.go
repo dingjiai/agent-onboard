@@ -3,6 +3,7 @@ package setup
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -204,25 +205,63 @@ func (r *Runner) lookupAgent(id string) (agent.Adapter, error) {
 	return r.registry().LookupOrUserError(id)
 }
 
+var progressNow = time.Now
+
 func (r *Runner) progressLogger(label string) func(done, total int64) {
+	return r.progressLoggerWithSlowHint(label, "")
+}
+
+func (r *Runner) progressLoggerWithSlowHint(label, slowHint string) func(done, total int64) {
+	const (
+		unknownStepBytes  = 5 * 1024 * 1024
+		heartbeatInterval = 5 * time.Second
+		slowHintAfter     = 15 * time.Second
+		slowHintMaxBPS    = 50 * 1024
+	)
+	var startedAt, lastEmit time.Time
+	var lastDone, lastMBStep int64
 	lastPct := -1
-	var lastMBStep int64
-	const unknownStepBytes = 5 * 1024 * 1024
+	slowWarned := false
+
+	formatRate := func(done int64, now time.Time) string {
+		sec := now.Sub(startedAt).Seconds()
+		if sec < 1 || done <= 0 {
+			return ""
+		}
+		bps := float64(done) / sec
+		if bps >= 1024*1024 {
+			return fmt.Sprintf(" (%.1f MB/s)", bps/(1024*1024))
+		}
+		return fmt.Sprintf(" (%.0f KB/s)", bps/1024)
+	}
+
 	return func(done, total int64) {
-		if r.UI == nil {
+		if r.UI == nil || done <= 0 {
 			return
 		}
+		now := progressNow()
+		if startedAt.IsZero() {
+			startedAt, lastEmit = now, now
+		}
+		heartbeat := done > lastDone && now.Sub(lastEmit) >= heartbeatInterval
 		if total <= 0 {
-			if step := done / unknownStepBytes; done > 0 && step > lastMBStep {
-				lastMBStep = step
-				r.UI.Printf("  %s%s%.1f MB\n", label, i18n.T("：", ": "), float64(done)/(1024*1024))
+			step := done / unknownStepBytes
+			if step > lastMBStep || heartbeat {
+				lastMBStep, lastDone, lastEmit = step, done, now
+				r.UI.Printf("  %s%s%.1f MB%s\n", label, i18n.T("：", ": "), float64(done)/(1024*1024), formatRate(done, now))
 			}
-			return
+		} else {
+			pct := int(done * 100 / total)
+			if pct/10 != lastPct/10 || (pct == 100 && lastPct != 100) || heartbeat {
+				lastPct, lastDone, lastEmit = pct, done, now
+				r.UI.Printf("  %s%s%d%% (%.1f / %.1f MB)%s\n", label, i18n.T("：", ": "), pct, float64(done)/(1024*1024), float64(total)/(1024*1024), formatRate(done, now))
+			}
 		}
-		pct := int(done * 100 / total)
-		if pct/10 != lastPct/10 || (pct == 100 && lastPct != 100) {
-			lastPct = pct
-			r.UI.Printf("  %s%s%d%% (%.1f / %.1f MB)\n", label, i18n.T("：", ": "), pct, float64(done)/(1024*1024), float64(total)/(1024*1024))
+		if slowHint != "" && !slowWarned && (total <= 0 || done < total) {
+			if sec := now.Sub(startedAt).Seconds(); sec >= slowHintAfter.Seconds() && float64(done)/sec < slowHintMaxBPS {
+				slowWarned = true
+				r.UI.Warn(slowHint)
+			}
 		}
 	}
 }
