@@ -37,6 +37,7 @@
     busy: false,
     summary: null,
     dirty: false,
+    saveJustDone: false,
     keyRevealed: false,
     keyFromVault: false,
     keyMaskedSaved: false,
@@ -109,6 +110,35 @@
   const SAVED_KEY_MASK = '****************';
   const EYE_OPEN_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
   const EYE_OFF_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
+  const CHECK_ICO_SVG = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5"/></svg>';
+  const ZOOM_MAX_SVG = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2h4v4M6 14H2v-4M14 2l-4.5 4.5M2 14l4.5-4.5"/></svg>';
+  const ZOOM_RESTORE_SVG = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 6h-4V2M2 10h4v4M10 6l4-4M6 10l-4 4"/></svg>';
+
+  let saveFeedbackTimer = null;
+  const clearSaveFeedback = (restoreLabel = true) => {
+    if (saveFeedbackTimer) { clearTimeout(saveFeedbackTimer); saveFeedbackTimer = null; }
+    if (!state.saveJustDone) return;
+    state.saveJustDone = false;
+    const btn = $('btnSaveCfg');
+    if (btn) {
+      btn.classList.remove('is-saved');
+      if (restoreLabel) btn.textContent = t('cfg.saveBtn');
+    }
+  };
+  const flashSaveFeedback = () => {
+    clearSaveFeedback(false);
+    const btn = $('btnSaveCfg');
+    if (!btn) return;
+    state.saveJustDone = true;
+    btn.classList.add('is-saved');
+    btn.innerHTML = CHECK_ICO_SVG;
+    btn.appendChild(document.createTextNode(t('cfg.savedBtn')));
+    saveFeedbackTimer = setTimeout(() => {
+      saveFeedbackTimer = null;
+      clearSaveFeedback(true);
+      syncSaveBtnState();
+    }, 1200);
+  };
 
   const updateKeyVisUI = () => {
     const inp = $('inpAPIKey');
@@ -143,6 +173,7 @@
   updateKeyVisUI();
 
   const setView = (v) => {
+    if (v !== 'main') clearSaveFeedback(true);
     if (v !== 'main' && (state.keyFromVault || state.keyRevealed)) {
       const tg = currentTargetObj();
       const hasKey = Boolean(tg?.key_configured) || Boolean(tg?.saved_profile?.has_key);
@@ -229,7 +260,12 @@
   };
   const setLogOpen = (open) => {
     state.logOpen = Boolean(open);
-    $('logDrawer').hidden = !state.logOpen;
+    const drawer = $('logDrawer');
+    if (drawer) {
+      drawer.classList.toggle('is-open', state.logOpen);
+      drawer.inert = !state.logOpen;
+      drawer.setAttribute('aria-hidden', state.logOpen ? 'false' : 'true');
+    }
     updateLogToggleLabel();
     if (state.logOpen) $('logBox').scrollTop = $('logBox').scrollHeight;
   };
@@ -348,6 +384,8 @@
   const setBusy = (busy, label) => {
     const locked = busy || exiting;
     state.busy = locked;
+    document.body.dataset.busy = locked ? 'true' : 'false';
+    if (locked) clearSaveFeedback(true);
     document.querySelectorAll('.env-rows input[type="checkbox"], #advPresetsList input, #advPresetsList button').forEach((el) => { el.disabled = locked; });
     if (locked && typeof closePresetSelectMenu === 'function') closePresetSelectMenu();
     document.querySelectorAll('button').forEach((b) => {
@@ -404,14 +442,6 @@
     if (ver) btn.textContent = t(ready ? 'status.restartUpdateBtn' : 'status.downloadUpdateBtn', { ver });
   };
 
-  const makeBadge = (text, variant, extraClass = '') => {
-    const span = document.createElement('span');
-    span.className = 'badge' + (extraClass ? ' ' + extraClass : '');
-    if (variant) span.dataset.variant = variant;
-    span.textContent = text;
-    return span;
-  };
-
   const normalizeVer = (v) => String(v || '').trim().replace(/^[vV]+/, '');
 
   const makeCompChip = ({ name, version = '', showVersion = false, optional = false, installed, meetsMin = true, updateAvailable = false, title = '', onClick }) => {
@@ -437,9 +467,17 @@
       chip.append(dot, document.createTextNode(name));
       appendVer();
     } else if (updateAvailable) {
-      chip.classList.add('is-warn');
-      chip.appendChild(document.createTextNode(`↑ ${name}`));
+      chip.classList.add('is-update');
+      const dot = document.createElement('span');
+      dot.className = 'env-chip-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      chip.append(dot, document.createTextNode(name));
       appendVer();
+      const up = document.createElement('span');
+      up.className = 'env-chip-up';
+      up.setAttribute('aria-hidden', 'true');
+      up.textContent = '↑';
+      chip.appendChild(up);
     } else {
       chip.classList.add('is-ok');
       const dot = document.createElement('span');
@@ -490,6 +528,7 @@
       btn.disabled = state.busy;
       btn.addEventListener('click', () => {
         if (state.busy || state.activeGroup === g.id) return;
+        clearSaveFeedback(true);
         const prevScope = scopeOf(currentTargetObj());
         state.activeGroup = g.id;
         if (scopeOf(currentTargetObj()) !== prevScope) {
@@ -514,6 +553,7 @@
       if (!isSingleTarget) {
         b.addEventListener('click', () => {
           if (state.busy || tg.target_id === item.target_id) return;
+          clearSaveFeedback(true);
           const prevScope = scopeOf(tg);
           state.activeTargetByGroup[grp.id] = item.target_id;
           if (scopeOf(item) !== prevScope) {
@@ -562,7 +602,7 @@
     } else if (updating) {
       btn.textContent = t('env.oneClickUpdate');
       btn.dataset.variant = 'outline';
-      btn.classList.add('btn-update-accent');
+      btn.classList.add(items.some((item) => item.selected && item.belowMin) ? 'btn-warn-accent' : 'btn-update-accent');
     } else {
       btn.className = 'env-action-btn is-ready';
       const components = items.map((item) => state.summary.components[item.id]);
@@ -593,10 +633,16 @@
       });
       container.appendChild(box);
     };
+    const appendEnvItem = (container, id, chipOpts) => {
+      const wrap = document.createElement('span');
+      wrap.className = 'env-item';
+      if (id) addChoice(wrap, id);
+      wrap.appendChild(makeCompChip(chipOpts));
+      container.appendChild(wrap);
+    };
     const cliBox = $('clientBadges');
     cliBox.innerHTML = '';
-    addChoice(cliBox, tg.target_id);
-    cliBox.appendChild(makeCompChip({
+    appendEnvItem(cliBox, tg.target_id, {
       name: tg.display_name,
       version: tg.version || '',
       showVersion: true,
@@ -605,7 +651,7 @@
       updateAvailable: Boolean(tg.update_available),
       title: tg.short_desc || tg.display_name,
       onClick: () => openCompDetailDialog('main', tg.target_id),
-    }));
+    });
 
     const reqBox = $('reqDepBadges');
     reqBox.innerHTML = '';
@@ -617,8 +663,7 @@
       reqBox.appendChild(none);
     } else {
       for (const d of reqDeps) {
-        addChoice(reqBox, d.id);
-        reqBox.appendChild(makeCompChip({
+        appendEnvItem(reqBox, d.id, {
           name: d.name,
           version: d.version || '',
           showVersion: true,
@@ -627,7 +672,7 @@
           updateAvailable: Boolean(d.update_available),
           title: d.min_version ? `${d.name} (${t('env.minVerReq', { ver: d.min_version })})` : d.name,
           onClick: () => openCompDetailDialog('required', d.id),
-        }));
+        });
       }
     }
 
@@ -638,7 +683,7 @@
     if (recDeps.length > 0) {
       recRow.hidden = false;
       for (const d of recDeps) {
-        recBox.appendChild(makeCompChip({
+        appendEnvItem(recBox, '', {
           name: d.name,
           version: d.version || '',
           showVersion: false,
@@ -648,7 +693,7 @@
           updateAvailable: Boolean(d.update_available),
           title: d.reason || d.name,
           onClick: () => openCompDetailDialog('recommended', d.id),
-        }));
+        });
       }
     } else {
       recRow.hidden = true;
@@ -747,7 +792,10 @@
       useOAuthBtn.disabled = state.busy;
     }
 
-    $('btnSaveCfg').textContent = t('cfg.saveBtn');
+    if (!state.saveJustDone) {
+      $('btnSaveCfg').textContent = t('cfg.saveBtn');
+      $('btnSaveCfg').classList.remove('is-saved');
+    }
 
     const supportsModelSlots = gid === 'claude';
     $('authModeWrap').hidden = !supportsAuthMode;
@@ -844,8 +892,8 @@
       const left = document.createElement('span');
       left.textContent = item.name || item.Name || '';
       const right = document.createElement('span');
+      right.className = 'diag-val';
       right.textContent = item.detail || item.Detail || '';
-      right.style.textAlign = 'right';
       row.append(left, right);
       diagList.appendChild(row);
     }
@@ -1035,6 +1083,7 @@
     const btn = e.target.closest('[data-auth-tab]');
     const tg = currentTargetObj();
     if (!btn || !tg || state.busy) return;
+    clearSaveFeedback(true);
     if (btn.dataset.authTab !== 'apikey') hideSavedKeyForTabSwitch(tg);
     state.authTabByScope[scopeOf(tg)] = btn.dataset.authTab;
     render();
@@ -1517,6 +1566,7 @@
   let advSnapshot = null;
   const openAdvDialog = (mode) => {
     if (state.busy) return;
+    clearSaveFeedback(true);
     const tg = currentTargetObj();
     const isOAuth = mode === 'oauth';
     state.advMode = isOAuth ? 'oauth' : 'apikey';
@@ -1651,6 +1701,7 @@
     if (!el) return;
     const isSubSlot = SUB_MODEL_SLOT_IDS.includes(id);
     const onMod = () => {
+      clearSaveFeedback(true);
       if (id === 'inpBaseURL' && (state.keyFromVault || state.keyMaskedSaved) && !sameEffectiveBaseURL(state.loadedBaseURL, el.value, currentTargetObj())) {
         resetKeyVisibility(true, false);
       }
@@ -1668,6 +1719,7 @@
 
   const keyInp = $('inpAPIKey');
   const onKeyInput = () => {
+    clearSaveFeedback(true);
     state.keyMaskedSaved = false;
     state.keyFromVault = false;
     state.dirty = true;
@@ -1812,6 +1864,7 @@
         if (data.summary.locale) {
           const nextLoc = data.summary.locale === 'en' ? 'en' : 'zh-CN';
           if (nextLoc !== locale) {
+            clearSaveFeedback(true);
             locale = nextLoc;
             applyStaticI18n();
             updateAuthModeCopy();
@@ -1955,7 +2008,7 @@
       const errDetail = res.chat_status_code > 0
         ? `${t('status.connFailed')} (HTTP ${res.chat_status_code})`
         : t('status.connFailed');
-      banner.textContent = '✗ ' + errDetail;
+      banner.textContent = '✕ ' + errDetail;
     } else {
       banner.className = 'diag-banner warn';
       const statusText = res.chat_status_code > 0
@@ -2037,7 +2090,7 @@
     state.auditDiagCtx = null;
     const banner = $('diagBanner');
     banner.className = 'diag-banner err';
-    banner.textContent = '✗ ' + (res.title || res.error || t('status.connFailed'));
+    banner.textContent = '✕ ' + (res.title || res.error || t('status.connFailed'));
 
     $('diagAddr').textContent = baseURL || '';
     $('diagAddrSub').textContent = t('diag.errAddrSub');
@@ -2052,7 +2105,7 @@
     $('diagModelsLabel').textContent = fixes.length > 0 ? t('diag.errFixSteps') : t('diag.errFixDefaultLabel');
     if (fixes.length > 0) {
       const ul = document.createElement('div');
-      ul.style.cssText = 'display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--foreground)';
+      ul.className = 'diag-fix-list';
       for (const f of fixes) {
         const line = document.createElement('div');
         line.textContent = '• ' + f;
@@ -2129,7 +2182,6 @@
     iframe.className = 'pelican-frame';
     iframe.setAttribute('sandbox', '');
     iframe.setAttribute('referrerpolicy', 'no-referrer');
-    iframe.setAttribute('style', 'pointer-events:none');
     iframe.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;"><style>html,body{margin:0;width:100%;height:100%;display:grid;place-items:center;overflow:hidden;background:#fff}svg{max-width:100%;max-height:100%;display:block}</style></head><body>${clean}</body></html>`;
     $('auditPelicanCanvas').replaceChildren(iframe);
   };
@@ -2262,14 +2314,19 @@
     state.lastAuditSummary = rep.ai_summary_text || '';
     $('btnAuditCopyAI').hidden = !state.lastAuditSummary;
     const diag = $('auditDiagArea');
+    const head = $('auditDiagHead');
     if (rep.all_passed) {
       diag.className = 'audit-diag is-pass';
-      $('auditDiagHead').textContent = t('audit.allPass', { ttft: rep.stream?.true_ttft_ms || 0, tps: rep.stream?.tokens_per_sec || 0 });
+      const dot = mkEl('span', 'status-dot');
+      dot.setAttribute('aria-hidden', 'true');
+      head.replaceChildren(dot, document.createTextNode(t('audit.allPass', { ttft: rep.stream?.true_ttft_ms || 0, tps: rep.stream?.tokens_per_sec || 0 })));
       $('auditDiagSub').hidden = true;
     } else {
       const hasErr = (rep.findings || []).some((f) => f.severity === 'error');
       diag.className = 'audit-diag ' + (hasErr ? 'is-fail' : 'is-warn');
-      $('auditDiagHead').textContent = (hasErr ? '🔴 ' : '🟡 ') + t('audit.issuesHead', { count: (rep.findings || []).length });
+      const dot = mkEl('span', 'status-dot ' + (hasErr ? 'err' : 'warn'));
+      dot.setAttribute('aria-hidden', 'true');
+      head.replaceChildren(dot, document.createTextNode(t('audit.issuesHead', { count: (rep.findings || []).length })));
       $('auditDiagSub').hidden = true;
     }
     renderAuditChecks('report', rep);
@@ -2299,7 +2356,7 @@
     resetAuditView();
     state.auditZoomMax = false;
     auditDlg.classList.remove('is-max');
-    $('btnAuditZoom').textContent = '⤢';
+    $('btnAuditZoom').innerHTML = ZOOM_MAX_SVG;
     if (isNative) {
       postNative('window_audit');
     } else if (window.outerWidth <= 600 && window.outerHeight <= 680) {
@@ -2318,7 +2375,7 @@
   $('btnAuditZoom')?.addEventListener('click', () => {
     state.auditZoomMax = !state.auditZoomMax;
     auditDlg.classList.toggle('is-max', state.auditZoomMax);
-    $('btnAuditZoom').textContent = state.auditZoomMax ? '⤡' : '⤢';
+    $('btnAuditZoom').innerHTML = state.auditZoomMax ? ZOOM_RESTORE_SVG : ZOOM_MAX_SVG;
     if (isNative) postNative(state.auditZoomMax ? 'window_audit_max' : 'window_audit');
   });
   $('btnCloseAudit')?.addEventListener('click', () => auditDlg.close());
@@ -2377,7 +2434,9 @@
           setStatus(res.report.all_passed ? t('audit.allPass', { ttft: res.report.stream?.true_ttft_ms || 0, tps: res.report.stream?.tokens_per_sec || 0 }) : t('audit.issuesHead', { count: (res.report.findings || []).length }), res.report.all_passed ? 'ok' : 'warn', false);
         } else {
           diag.className = 'audit-diag is-fail';
-          $('auditDiagHead').textContent = '✗ ' + (res.title || t('audit.errTitle'));
+          const errDot = mkEl('span', 'status-dot err');
+          errDot.setAttribute('aria-hidden', 'true');
+          $('auditDiagHead').replaceChildren(errDot, document.createTextNode(res.title || t('audit.errTitle')));
           $('auditDiagSub').textContent = res.cause || res.error || t('diag.noUpstreamErr');
           $('auditDiagSub').hidden = false;
           renderAuditChecks('idle');
@@ -2392,7 +2451,9 @@
           $('auditDiagSub').hidden = false;
         } else {
           diag.className = 'audit-diag is-fail';
-          $('auditDiagHead').textContent = '✗ ' + t('audit.errTitle');
+          const errDot = mkEl('span', 'status-dot err');
+          errDot.setAttribute('aria-hidden', 'true');
+          $('auditDiagHead').replaceChildren(errDot, document.createTextNode(t('audit.errTitle')));
           $('auditDiagSub').textContent = e.message || '';
           $('auditDiagSub').hidden = false;
           setStatus(t('status.reqFailed', { msg: e.message }), 'err', true);
@@ -2497,10 +2558,10 @@
     badge.dataset.variant = 'outline';
     if (!comp.installed) {
       badge.textContent = t('comp.statusMissing');
-      badge.classList.add('badge-update');
+      badge.classList.add('badge-warn');
     } else if (belowMin) {
       badge.textContent = t('comp.statusBelowMin');
-      badge.classList.add('badge-update');
+      badge.classList.add('badge-warn');
     } else if (comp.update_available) {
       badge.textContent = t('comp.statusUpdate');
       badge.classList.add('badge-update');
@@ -2556,7 +2617,7 @@
     } else if (belowMin || comp.update_available) {
       actBtn.textContent = t(externalManual ? 'comp.manualUpdate' : externalTakeover ? 'comp.installAndSwitch' : 'env.update');
       actBtn.dataset.variant = 'outline';
-      actBtn.classList.add('btn-update-accent');
+      actBtn.classList.add(belowMin ? 'btn-warn-accent' : 'btn-update-accent');
       actBtn.disabled = state.busy || externalManual;
     } else {
       actBtn.textContent = confirmedLatest ? t('comp.statusInstalled') : t('env.installedBtn');
@@ -2818,6 +2879,7 @@
   const saveConfigAction = async ({ presetExplicit = false } = {}) => {
     const tg = currentTargetObj();
     if (!tg || state.busy) return false;
+    clearSaveFeedback(true);
     const form = readConfigForm(tg, { presetExplicit });
     if (!form.base_url && !tg.key_configured && !tg.saved_profile?.has_key) {
       setStatus(t('status.fillBaseURL'), 'err', false);
@@ -2845,6 +2907,7 @@
         setStatus(res.title || res.error || t('status.saveFailed'), 'err', true);
       }
     });
+    if (saved) flashSaveFeedback();
     return saved;
   };
   $('btnSaveCfg').addEventListener('click', () => saveConfigAction());

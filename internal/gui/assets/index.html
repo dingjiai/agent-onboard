@@ -14,19 +14,20 @@
       <span class="brand-mark" aria-hidden="true"><svg width="15" height="15" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none"><g stroke="currentColor" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"><path d="M38.2 161.4L49.7 197.5L145.9 197.5C181.2 202.3 208.7 169.9 217.8 139.1C158.6 151.1 98.4 157.0 38.2 161.4Z"/><path d="M96.4 156.4L96.4 52.2C124.8 69.8 149.4 96.9 156.4 130.4C135.9 130.7 115.6 134.6 96.4 141.3"/></g><circle cx="167.4" cy="169.1" r="8.7" fill="currentColor"/></svg></span>
       <span class="title-name">agent-onboard</span>
       <span class="ver-text" id="verBadge">...</span>
-      <button class="btn" data-size="xs" id="btnRestartUpdate" hidden></button>
+      <button type="button" class="btn" data-size="xs" id="btnRestartUpdate" hidden></button>
     </div>
     <div class="win-ctrls">
-      <button class="win-btn" id="btnMinimize" title="最小化" aria-label="最小化" data-i18n-title="win.minimize" data-i18n-aria="win.minimize" hidden>—</button>
-      <button class="win-btn win-close" id="btnClose" title="关闭" aria-label="关闭" data-i18n-title="win.close" data-i18n-aria="win.close">✕</button>
+      <button type="button" class="win-btn" id="btnMinimize" title="最小化" aria-label="最小化" data-i18n-title="win.minimize" data-i18n-aria="win.minimize" hidden><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2 6h8"/></svg></button>
+      <button type="button" class="win-btn win-close" id="btnClose" title="关闭" aria-label="关闭" data-i18n-title="win.close" data-i18n-aria="win.close"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
     </div>
   </header>
 
   <main class="workspace">
+    <div class="busy-bar" aria-hidden="true"></div>
     <div class="boot-overlay" id="bootOverlay">
       <div class="ao-spinner" id="bootSpinner" aria-hidden="true"></div>
       <div class="muted-xs" id="bootText" data-i18n="boot.loading">正在检测本机环境...</div>
-      <button class="btn" data-variant="outline" data-size="sm" id="btnBootRetry" data-i18n="boot.retry" hidden>重试</button>
+      <button type="button" class="btn" data-variant="outline" data-size="sm" id="btnBootRetry" data-i18n="boot.retry" hidden>重试</button>
     </div>
     <section class="view" id="mainView" hidden>
       <nav class="agent-nav" id="agentNav">
@@ -36,11 +37,11 @@
       <div class="main-content">
         <div class="reg-bar" id="regConflictBar" hidden>
           <span class="reg-bar-text" id="regConflictText"></span>
-          <button class="btn" data-variant="outline" data-size="xs" id="btnCopyRegCmd" style="flex-shrink:0" data-i18n="reg.copyBtn">复制清理命令</button>
+          <button type="button" class="btn" data-variant="outline" data-size="xs" id="btnCopyRegCmd" data-i18n="reg.copyBtn">复制清理命令</button>
         </div>
         <div class="reg-bar" id="opWarnBar" hidden>
-          <span class="reg-bar-text" id="opWarnText" style="white-space:pre-line;word-break:break-word"></span>
-          <button type="button" class="dialog-close-btn" id="btnCloseOpWarn" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close" style="flex-shrink:0">✕</button>
+          <span class="reg-bar-text is-multiline" id="opWarnText"></span>
+          <button type="button" class="dialog-close-btn" id="btnCloseOpWarn" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
         </div>
 
         <div class="card compact-card" data-size="sm">
@@ -91,7 +92,7 @@
           <section id="authOAuthPane" class="auth-pane" hidden>
             <div class="auth-oauth-body">
               <div class="muted-xs" id="oauthDesc"></div>
-              <div class="diag-banner ok" id="oauthActiveNote" style="padding:4px 8px;font-size:11px;line-height:1.35" hidden data-i18n="auth.oauthActiveNote">✓ 当前已使用官方账号登录，可随时切回或重新登录其他账号。</div>
+              <div class="oauth-note is-ok" id="oauthActiveNote" hidden data-i18n="auth.oauthActiveNote">✓ 当前已使用官方账号登录，可随时切回或重新登录其他账号。</div>
               <div class="oauth-note" id="oauthConflictNote" hidden></div>
             </div>
             <div class="auth-footer">
@@ -123,13 +124,13 @@
             <div class="auth-footer">
               <button type="button" class="adv-ghost-btn" id="btnAdvOptions"><span data-i18n="cfg.advBtn">高级选项</span><span class="adv-custom-tag" id="advCustomTag" hidden></span></button>
               <div class="auth-actions">
-                <button type="button" class="btn" data-variant="outline" data-size="sm" id="btnTestConn" title="纯内存检测接口连通性、模型列表与对话回复（不修改本地配置）" data-i18n="cfg.testBtn" data-i18n-title="cfg.testTitle">⚡ 检测</button>
+                <button type="button" class="btn" data-variant="outline" data-size="sm" id="btnTestConn" title="纯内存检测接口连通性、模型列表与对话回复（不修改本地配置）" data-i18n-title="cfg.testTitle"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg><span data-i18n="cfg.testBtn">检测</span></button>
                 <button type="button" class="btn" data-size="sm" id="btnUseAPIKey" hidden data-i18n="auth.useAPIKeyBtn">启用 API Key</button>
                 <button type="button" class="btn" data-variant="outline" data-size="sm" id="btnSaveCfg" data-i18n="cfg.saveBtn">保存配置</button>
               </div>
             </div>
           </section>
-          <div class="muted-xs" id="sharedAuthNote" style="padding-top:4px;border-top:1px solid var(--border)" hidden></div>
+          <div class="muted-xs shared-auth-note" id="sharedAuthNote" hidden></div>
         </div>
 
         <div class="launch-footer">
@@ -147,43 +148,43 @@
 
     <section class="view" id="maintView" hidden>
       <div class="settings-head">
-        <button class="btn" data-variant="ghost" data-size="icon-sm" id="btnBackMain" title="返回" aria-label="返回" data-i18n-title="nav.back" data-i18n-aria="nav.back"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg></button>
-        <h2 style="font-size:14px;font-weight:600;margin:0" data-i18n="nav.settings">设置</h2>
+        <button type="button" class="btn" data-variant="ghost" data-size="icon-sm" id="btnBackMain" title="返回" aria-label="返回" data-i18n-title="nav.back" data-i18n-aria="nav.back"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg></button>
+        <h2 class="settings-title" data-i18n="nav.settings">设置</h2>
       </div>
 
       <div class="card compact-card" data-size="sm">
         <section>
           <div class="maint-row">
-            <div style="min-width:0;flex:1">
-              <div style="font-size:13px;font-weight:600" data-i18n="maint.wsTitle">CLI 项目启动目录</div>
-              <div class="muted-xs" id="maintWorkspaceDir" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" data-allow-copy></div>
+            <div class="maint-meta">
+              <div class="maint-title" data-i18n="maint.wsTitle">CLI 项目启动目录</div>
+              <div class="muted-xs maint-path" id="maintWorkspaceDir" data-allow-copy></div>
             </div>
-            <button class="btn" data-variant="outline" data-size="sm" id="btnResetWorkspace" style="flex-shrink:0" data-i18n="maint.wsResetBtn">恢复默认</button>
+            <button type="button" class="btn" data-variant="outline" data-size="sm" id="btnResetWorkspace" data-i18n="maint.wsResetBtn">恢复默认</button>
           </div>
 
           <div class="maint-row">
-            <div>
-              <div style="font-size:13px;font-weight:600" data-i18n="maint.updateTitle">检查工具本体更新</div>
+            <div class="maint-meta">
+              <div class="maint-title" data-i18n="maint.updateTitle">检查工具本体更新</div>
               <div class="muted-xs" data-i18n="maint.updateDesc">检查 agent-onboard 最新版本，确认后再下载（主程序与依赖请在主界面更新）</div>
             </div>
-            <button class="btn" data-variant="outline" data-size="sm" id="btnCheckUpdate" data-i18n="maint.updateBtn">检查更新</button>
+            <button type="button" class="btn" data-variant="outline" data-size="sm" id="btnCheckUpdate" data-i18n="maint.updateBtn">检查更新</button>
           </div>
 
           <div class="maint-row">
-            <div>
-              <div style="font-size:13px;font-weight:600" data-i18n="maint.uninstallTitle">卸载与彻底清理</div>
+            <div class="maint-meta">
+              <div class="maint-title" data-i18n="maint.uninstallTitle">卸载与彻底清理</div>
               <div class="muted-xs" data-i18n="maint.uninstallDesc">逐项二次确认卸载主程序、运行依赖（含系统目录软件）及工具本体</div>
             </div>
-            <button class="btn" data-variant="destructive" data-size="sm" id="btnOpenUninstall" data-i18n="maint.uninstallBtn">卸载...</button>
+            <button type="button" class="btn" data-variant="destructive" data-size="sm" id="btnOpenUninstall" data-i18n="maint.uninstallBtn">卸载...</button>
           </div>
         </section>
       </div>
 
       <div class="card compact-card" data-size="sm">
         <section>
-          <details class="adv-details" style="border-top:0;padding-top:0" id="diagDetails">
+          <details class="adv-details diag-details-plain" id="diagDetails">
             <summary id="diagDetailsSummary" data-i18n="maint.diagSummaryDefault">▸ 查看高级体检明细</summary>
-            <div class="adv-body" id="diagList" style="max-height:170px;overflow-y:auto;gap:4px"></div>
+            <div class="adv-body diag-list" id="diagList"></div>
           </details>
         </section>
       </div>
@@ -201,18 +202,18 @@
           <div class="net-status-tip" id="netStatusTip" role="tooltip"></div>
         </div>
         <span class="status-dot" id="drawerDot" hidden></span>
-        <span id="drawerText" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0"></span>
+        <span id="drawerText"></span>
       </div>
       <div class="status-actions">
         <button type="button" class="log-toggle-btn icon-action-btn" id="btnOpenGitHub" title="GitHub 项目主页" aria-label="GitHub 项目主页" data-i18n-title="nav.github" data-i18n-aria="nav.github"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg></button>
-        <button class="log-toggle-btn" id="btnOpenSettings" data-i18n="nav.settings" disabled>设置</button>
-        <button class="log-toggle-btn" id="btnToggleLog" data-i18n="log.show">查看日志 ▴</button>
+        <button type="button" class="log-toggle-btn" id="btnOpenSettings" data-i18n="nav.settings" disabled>设置</button>
+        <button type="button" class="log-toggle-btn" id="btnToggleLog" data-i18n="log.show">查看日志 ▴</button>
       </div>
     </div>
-    <div class="log-drawer" id="logDrawer" hidden>
+    <div class="log-drawer" id="logDrawer" inert aria-hidden="true">
       <div class="log-drawer-head">
         <span class="log-drawer-title" data-i18n="log.title">运行日志</span>
-        <button type="button" class="log-close-btn" id="btnCloseLog" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button>
+        <button type="button" class="log-close-btn" id="btnCloseLog" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
       </div>
       <pre class="log-box" id="logBox" data-allow-copy></pre>
     </div>
@@ -221,18 +222,19 @@
 
 <dialog class="dialog" id="diagDialog">
   <div class="dialog-std">
+    <div class="busy-bar" aria-hidden="true"></div>
     <header>
       <div class="dialog-head-row">
         <div class="dialog-head-main">
-          <h2 style="font-size:15px" data-i18n="diag.title">连通性诊断结果</h2>
-          <p class="muted-xs" style="margin:2px 0 0" data-i18n="diag.subtitle">纯内存检测 · 未修改本地配置文件</p>
+          <h2 data-i18n="diag.title">连通性诊断结果</h2>
+          <p class="muted-xs" data-i18n="diag.subtitle">纯内存检测 · 未修改本地配置文件</p>
         </div>
-        <button type="button" class="dialog-close-btn" id="btnCloseDiag" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button>
+        <button type="button" class="dialog-close-btn" id="btnCloseDiag" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
       </div>
     </header>
-    <section class="dialog-std-body" style="gap:6px">
+    <section class="dialog-std-body is-compact">
       <div class="diag-banner ok" id="diagBanner"></div>
-      <pre class="log-box" id="diagLiveLog" style="margin:0;height:128px" data-allow-copy hidden></pre>
+      <pre class="log-box is-embedded" id="diagLiveLog" data-allow-copy hidden></pre>
       <div id="diagResultBody">
         <div class="diag-kv">
           <div class="diag-k" data-i18n="diag.addrLabel">生效接口地址与延迟</div>
@@ -249,7 +251,7 @@
           <div class="model-chips" id="diagModels"></div>
         </div>
         <div class="diag-actions" id="diagAuditWrap" hidden>
-          <button type="button" class="btn" data-size="sm" id="btnOpenAudit" style="width:100%" data-i18n="audit.openBtn">⚡ 检测更多细节</button>
+          <button type="button" class="btn btn-block" data-size="sm" id="btnOpenAudit"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg><span data-i18n="audit.openBtn">检测更多细节</span></button>
         </div>
       </div>
     </section>
@@ -258,26 +260,27 @@
 
 <dialog class="dialog" id="compDetailDialog">
   <div class="dialog-std">
+    <div class="busy-bar" aria-hidden="true"></div>
     <header>
       <div class="dialog-head-row">
-        <div class="dialog-head-main row-wrap" style="gap:7px">
-          <h2 id="compDetailTitle" style="font-size:15px;margin:0"></h2>
+        <div class="dialog-head-main row-wrap is-title-row">
+          <h2 id="compDetailTitle"></h2>
           <span class="badge" data-variant="outline" id="compDetailStatusBadge"></span>
         </div>
-        <button type="button" class="dialog-close-btn" id="btnCloseCompDetail" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button>
+        <button type="button" class="dialog-close-btn" id="btnCloseCompDetail" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
       </div>
     </header>
     <div class="uninstall-notice" id="compDetailNotice" hidden></div>
-    <section class="dialog-std-body" style="gap:4px">
+    <section class="dialog-std-body is-tight">
       <div class="diag-kv">
         <div class="diag-k" id="compDetailDescLabel" data-i18n="comp.aboutLabel">组件说明</div>
-        <div class="diag-v" id="compDetailDesc" style="font-size:12px;line-height:1.45"></div>
+        <div class="diag-v is-body-copy" id="compDetailDesc"></div>
       </div>
       <div class="diag-kv">
         <div class="diag-k" data-i18n="comp.localLabel">本机状态</div>
         <div class="diag-v" id="compDetailLocal"></div>
         <div class="comp-min-warn" id="compDetailMinWarn" hidden></div>
-        <div class="muted-xs" id="compDetailLocation" data-allow-copy style="word-break:break-all"></div>
+        <div class="muted-xs text-break-all" id="compDetailLocation" data-allow-copy></div>
       </div>
       <div class="diag-kv">
         <div class="diag-k" id="compDetailTargetVerLabel" data-i18n="comp.targetVerLabel">目标版本</div>
@@ -285,43 +288,44 @@
       </div>
     </section>
     <footer>
-      <button class="btn" data-size="sm" id="btnCompDetailAction" data-i18n="env.install">点击安装</button>
+      <button type="button" class="btn" data-size="sm" id="btnCompDetailAction" data-i18n="env.install">点击安装</button>
     </footer>
   </div>
 </dialog>
 
 <dialog class="dialog" id="uninstallDialog">
   <div class="dialog-std">
+    <div class="busy-bar" aria-hidden="true"></div>
     <header>
       <div class="dialog-head-row">
         <div class="dialog-head-main">
-          <h2 style="font-size:15px" data-i18n="uninstall.title">卸载与环境管理</h2>
-          <p class="muted-xs" style="margin:2px 0 0" data-i18n="uninstall.subtitle">单项卸载仅移除所选程序，保留其他组件、用户配置与 API Key。</p>
+          <h2 data-i18n="uninstall.title">卸载与环境管理</h2>
+          <p class="muted-xs" data-i18n="uninstall.subtitle">单项卸载仅移除所选程序，保留其他组件、用户配置与 API Key。</p>
         </div>
-        <button type="button" class="dialog-close-btn" id="btnCancelUninstall" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button>
+        <button type="button" class="dialog-close-btn" id="btnCancelUninstall" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
       </div>
     </header>
     <div class="uninstall-notice" id="uninstallNotice" hidden></div>
-    <section id="uninstallBody" class="dialog-std-body" style="gap:10px"></section>
+    <section id="uninstallBody" class="dialog-std-body is-relaxed"></section>
   </div>
 </dialog>
 
 <dialog class="dialog" id="uninstallConfirmDialog">
-  <div style="max-width:400px;width:88vw">
-    <header style="padding-bottom:6px">
+  <div class="dialog-compact">
+    <header>
       <div class="dialog-head-row">
-        <div class="dialog-head-main"><h2 style="font-size:15px;margin:0" id="uninstallConfirmTitle">确认卸载</h2></div>
-        <button type="button" class="dialog-close-btn" id="btnCloseUninstallConfirm" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button>
+        <div class="dialog-head-main"><h2 id="uninstallConfirmTitle">确认卸载</h2></div>
+        <button type="button" class="dialog-close-btn" id="btnCloseUninstallConfirm" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
       </div>
     </header>
-    <section style="display:flex;flex-direction:column;gap:8px">
+    <section class="dialog-compact-body">
       <div class="diag-kv">
         <div class="diag-v" id="uninstallConfirmMeta"></div>
-        <div class="muted-xs" id="uninstallConfirmLocation" data-allow-copy style="word-break:break-all"></div>
+        <div class="muted-xs text-break-all" id="uninstallConfirmLocation" data-allow-copy></div>
       </div>
-      <div class="uninstall-notice warn" id="uninstallConfirmWarn" hidden style="white-space:pre-line"></div>
+      <div class="uninstall-notice warn is-multiline" id="uninstallConfirmWarn" hidden></div>
     </section>
-    <footer style="padding-top:10px;display:flex;justify-content:flex-end;gap:8px">
+    <footer>
       <button type="button" class="btn" data-variant="outline" data-size="sm" id="btnUninstallConfirmCancel" data-i18n="uninstall.confirmCancel">取消</button>
       <button type="button" class="btn" data-variant="destructive" data-size="sm" id="btnUninstallConfirmOk" data-i18n="uninstall.confirmOk">确认卸载</button>
     </footer>
@@ -332,14 +336,14 @@
   <div class="dialog-std">
     <header>
       <div class="dialog-head-row">
-        <div class="dialog-head-main"><h2 style="font-size:15px;margin:0" data-i18n="cfg.advTitle">高级选项</h2></div>
-        <button type="button" class="dialog-close-btn" id="btnCloseAdvConfig" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button>
+        <div class="dialog-head-main"><h2 data-i18n="cfg.advTitle">高级选项</h2></div>
+        <button type="button" class="dialog-close-btn" id="btnCloseAdvConfig" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
       </div>
     </header>
     <section class="dialog-std-body">
       <div id="advAPIKeyFields" class="adv-apikey-fields">
-        <div class="field" style="gap:3px">
-          <label class="label" for="inpModel" style="font-size:12px" data-i18n="cfg.modelLabel">Model（可选，留空自动挑选）</label>
+        <div class="field">
+          <label class="label" for="inpModel" data-i18n="cfg.modelLabel">Model（可选，留空自动挑选）</label>
           <input class="input" id="inpModel" type="text" autocomplete="off" spellcheck="false" placeholder="">
         </div>
         <details class="adv-details claude-slots-details" id="claudeSlotsDetails" hidden>
@@ -359,8 +363,8 @@
             </div>
           </div>
         </details>
-        <div class="field" id="authModeWrap" style="gap:3px" hidden>
-          <label class="label" for="selAuthMode" style="font-size:12px" id="authModeLabel">鉴权头（Claude）</label>
+        <div class="field" id="authModeWrap" hidden>
+          <label class="label" for="selAuthMode" id="authModeLabel">鉴权头（Claude）</label>
           <select class="input" id="selAuthMode">
             <option value="x_api_key" id="optAuthModeXAPIKey">x-api-key（ANTHROPIC_API_KEY）</option>
             <option value="bearer" id="optAuthModeBearer">Bearer Token（ANTHROPIC_AUTH_TOKEN，第三方默认）</option>
@@ -374,7 +378,7 @@
     </section>
     <div class="preset-select-menu" id="presetSelectMenu" role="listbox" hidden></div>
     <div class="preset-float-tip" id="presetFloatTip" role="tooltip" hidden></div>
-    <footer class="row-between" style="gap:8px">
+    <footer class="row-between">
       <button type="button" class="btn" data-variant="outline" data-size="sm" id="btnAdvReset" data-i18n="cfg.advReset">恢复默认</button>
       <button type="button" class="btn" data-size="sm" id="btnAdvDone" data-i18n="cfg.advDone">确定</button>
     </footer>
@@ -383,31 +387,33 @@
 
 <dialog class="dialog" id="envQueueDialog">
   <div class="dialog-std">
+    <div class="busy-bar" aria-hidden="true"></div>
     <header>
       <div class="dialog-head-row">
-        <div class="dialog-head-main"><h2 id="envQueueTitle" style="font-size:15px;margin:0"></h2></div>
-        <button type="button" class="dialog-close-btn" id="btnCloseEnvQueue" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button>
+        <div class="dialog-head-main"><h2 id="envQueueTitle"></h2></div>
+        <button type="button" class="dialog-close-btn" id="btnCloseEnvQueue" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
       </div>
     </header>
     <div class="uninstall-notice info" id="envQueueLive" hidden></div>
-    <section id="envQueueList" class="dialog-std-body" style="gap:0"></section>
+    <section id="envQueueList" class="dialog-std-body is-flush"></section>
     <footer>
-      <button class="btn" data-size="sm" id="btnEnvQueueDone" data-i18n="queue.doneBtn">完成</button>
+      <button type="button" class="btn" data-size="sm" id="btnEnvQueueDone" data-i18n="queue.doneBtn">完成</button>
     </footer>
   </div>
 </dialog>
 
 <dialog class="dialog audit-dialog" id="auditDialog">
   <div class="audit-shell">
+    <div class="busy-bar" aria-hidden="true"></div>
     <header class="audit-header" id="auditDragBar">
-      <div class="dialog-head-row" style="align-items:center">
+      <div class="dialog-head-row is-centered">
         <div class="dialog-head-main">
-          <h2 style="font-size:15px;margin:0" data-i18n="audit.title">检测更多细节</h2>
-          <p class="muted-xs" style="margin:2px 0 0" data-i18n="audit.subtitle">7 项链路与协议检测 · 动态 SVG 沙箱画布 · 全程只读零落盘</p>
+          <h2 data-i18n="audit.title">检测更多细节</h2>
+          <p class="muted-xs" data-i18n="audit.subtitle">7 项链路与协议检测 · 动态 SVG 沙箱画布 · 全程只读零落盘</p>
         </div>
-        <div class="row-wrap" style="gap:4px;flex-shrink:0">
-          <button type="button" class="audit-zoom-btn" id="btnAuditZoom" title="铺满工作区 / 还原尺寸" aria-label="铺满工作区 / 还原尺寸" data-i18n-title="audit.zoomToggle" data-i18n-aria="audit.zoomToggle">⤢</button>
-          <button type="button" class="dialog-close-btn" id="btnCloseAudit" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button>
+        <div class="dialog-head-actions">
+          <button type="button" class="audit-zoom-btn" id="btnAuditZoom" title="铺满工作区 / 还原尺寸" aria-label="铺满工作区 / 还原尺寸" data-i18n-title="audit.zoomToggle" data-i18n-aria="audit.zoomToggle"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2h4v4M6 14H2v-4M14 2l-4.5 4.5M2 14l4.5-4.5"/></svg></button>
+          <button type="button" class="dialog-close-btn" id="btnCloseAudit" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
         </div>
       </div>
     </header>

@@ -23,7 +23,7 @@ func LaunchAppWindow(targetURL string) (func(), error) {
 		if tmpProfile, err := os.MkdirTemp("", "agent-onboard-gui-*"); err == nil {
 			args := []string{
 				"--app=" + targetURL,
-				"--window-size=510,600",
+				"--window-size=510,628",
 				"--new-window",
 				"--no-first-run",
 				"--no-default-browser-check",

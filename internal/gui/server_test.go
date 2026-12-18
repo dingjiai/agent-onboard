@@ -3762,3 +3762,101 @@ func TestGUIAntigravitySurfaceAssetsAndWarningScrubbing(t *testing.T) {
 		t.Fatalf("expected scrubbed corrupt warning in UI log output, got:\n%s", logBuf.String())
 	}
 }
+
+func TestGUIPolishAssetContracts(t *testing.T) {
+	htmlStr := string(indexHTML)
+	cssStr := string(appCSS)
+	baseStr := string(basecoatCSS)
+	jsStr := string(appJS)
+	i18nStr := string(i18nJS)
+
+	// 1. Log drawer uses smooth opacity/transform + inert instead of abrupt hidden attribute.
+	if !strings.Contains(htmlStr, `<div class="log-drawer" id="logDrawer" inert`) {
+		t.Fatalf("index.html #logDrawer must initialize with inert for smooth transitions")
+	}
+	if !strings.Contains(cssStr, ".log-drawer.is-open") || !strings.Contains(jsStr, "drawer.classList.toggle('is-open'") || !strings.Contains(jsStr, "drawer.inert = !state.logOpen") {
+		t.Fatalf("log drawer smooth .is-open / inert wiring missing in app.css or app.js")
+	}
+
+	// 2. Ultra-thin 2px pure-CSS indeterminate busy progress line & reduced-motion guard.
+	if !strings.Contains(htmlStr, `class="busy-bar"`) || !strings.Contains(cssStr, `body[data-busy="true"] .busy-bar`) || !strings.Contains(jsStr, `document.body.dataset.busy`) {
+		t.Fatalf("busy-bar progress line wiring missing across index.html / app.css / app.js")
+	}
+	if !strings.Contains(cssStr, "@media (prefers-reduced-motion: reduce)") {
+		t.Fatalf("app.css missing global prefers-reduced-motion rule")
+	}
+
+	// 3. Elevated white pill segmented controls, unified cool-neutral & semantic tokens, tabular-nums, min-height auth pane.
+	for _, wantBase := range []string{
+		"--canvas: #f5f6f8;",
+		"--ok: #047857;",
+		"--warn: #b45309;",
+		"--info: #1d4ed8;",
+		"--err: #b91c1c;",
+		"--font-sans:",
+		"--font-mono:",
+		`.input[type="button"],`,
+		"select.input {",
+	} {
+		if !strings.Contains(baseStr, wantBase) {
+			t.Fatalf("basecoat.min.css missing expected token/rule %q", wantBase)
+		}
+	}
+	for _, wantCSS := range []string{
+		"::-webkit-scrollbar {",
+		".win-btn:focus-visible,",
+		".sub-pill.is-active { background: #ffffff;",
+		".env-item {",
+		".env-chip.is-update {",
+		"font-variant-numeric: tabular-nums;",
+		".auth-pane { min-height: 124px;",
+		".dialog[open] > * { animation: aoDialogIn",
+		".dialog > .dialog-std { width: min(420px, 90vw); height: min(430px, calc(100vh - 2rem)); overflow: hidden; }",
+		".btn.is-saved",
+	} {
+		if !strings.Contains(cssStr, wantCSS) {
+			t.Fatalf("app.css missing expected polish rule %q", wantCSS)
+		}
+	}
+
+	// 4. Style-hygiene locks: zero inline style="..." in index.html, no redundant !important in app.css, no dead makeBadge.
+	if strings.Contains(htmlStr, `style="`) {
+		t.Fatalf("index.html must not contain hand-rolled inline style attributes")
+	}
+	for i, rawLine := range strings.Split(strings.ReplaceAll(cssStr, "\r\n", "\n"), "\n") {
+		if !strings.Contains(rawLine, "!important") {
+			continue
+		}
+		trimmed := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(trimmed, ".view[hidden]") || strings.HasPrefix(trimmed, "*, *::before") || strings.HasPrefix(trimmed, ".ao-spinner") || strings.HasPrefix(trimmed, `body[data-busy="true"]`) {
+			continue
+		}
+		t.Fatalf("app.css:%d contains redundant !important outside [hidden]/prefers-reduced-motion: %s", i+1, trimmed)
+	}
+	if strings.Contains(jsStr, "makeBadge") || strings.Contains(jsStr, `iframe.setAttribute('style'`) {
+		t.Fatalf("app.js must not reintroduce dead makeBadge helper or redundant iframe inline style")
+	}
+
+	// 5. Proximity grouping (.env-item), calm blue update state (is-update), transient Save feedback.
+	for _, wantJS := range []string{"wrap.className = 'env-item'", "chip.classList.add('is-update')", "flashSaveFeedback", "cfg.savedBtn"} {
+		if !strings.Contains(jsStr, wantJS) {
+			t.Fatalf("app.js missing expected polish logic %q", wantJS)
+		}
+	}
+	if !strings.Contains(i18nStr, "'cfg.savedBtn'") {
+		t.Fatalf("i18n.js missing cfg.savedBtn")
+	}
+
+	// 6. Monochrome SVG icons replace raw Unicode window controls and colored status/action emojis.
+	for _, forbidden := range []string{"⚡", "🟢", "🔴", "🟡"} {
+		if strings.Contains(htmlStr, forbidden) || strings.Contains(i18nStr, forbidden) {
+			t.Fatalf("GUI HTML/i18n must not contain colored emoji %q", forbidden)
+		}
+	}
+	if strings.Contains(htmlStr, `id="btnMinimize"`) && !strings.Contains(htmlStr, `id="btnMinimize" title="最小化" aria-label="最小化" data-i18n-title="win.minimize" data-i18n-aria="win.minimize" hidden><svg`) {
+		t.Fatalf("#btnMinimize must use an inline monochrome SVG")
+	}
+	if strings.Contains(htmlStr, `id="btnClose"`) && !strings.Contains(htmlStr, `id="btnClose" title="关闭" aria-label="关闭" data-i18n-title="win.close" data-i18n-aria="win.close"><svg`) {
+		t.Fatalf("#btnClose must use an inline monochrome SVG")
+	}
+}
