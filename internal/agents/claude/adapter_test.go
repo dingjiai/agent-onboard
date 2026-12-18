@@ -35,8 +35,8 @@ func TestClaudeAdapterMetaAndConfigHome(t *testing.T) {
 	if meta.ID != "claude-cli" {
 		t.Fatalf("Meta.ID = %q, want claude-cli", meta.ID)
 	}
-	if meta.DisplayName != "Claude Code" {
-		t.Fatalf("Meta.DisplayName = %q, want Claude Code", meta.DisplayName)
+	if meta.DisplayName != "Claude Code CLI" {
+		t.Fatalf("Meta.DisplayName = %q, want Claude Code CLI", meta.DisplayName)
 	}
 	if meta.BinaryName != "claude" {
 		t.Fatalf("Meta.BinaryName = %q, want claude", meta.BinaryName)

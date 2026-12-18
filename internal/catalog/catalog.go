@@ -64,7 +64,7 @@ const (
 	CodexCLINpmPackage    = "@openai/codex"
 	CodexCLIManagedSubdir = "agents/codex-cli/npm"
 
-	ClaudeCLIName          = "Claude Code"
+	ClaudeCLIName          = "Claude Code CLI"
 	ClaudeCLIBinary        = "claude"
 	ClaudeCLINpmPackage    = "@anthropic-ai/claude-code"
 	ClaudeCLIManagedSubdir = "agents/claude-cli/npm"

@@ -297,7 +297,7 @@ func TestQuickMenuReturnZeroDoesNotConsumeInvalidAttemptsAndPrintsHint(t *testin
 	if !strings.Contains(got, "无效选项") {
 		t.Fatalf("expected invalid option warning on '8':\n%s", got)
 	}
-	if !strings.Contains(got, "已返回主菜单（1 Codex CLI · 2 Claude Code · 0 退出）。") {
+	if !strings.Contains(got, "已返回主菜单（1 Codex CLI · 2 Claude Code CLI · 0 退出）。") {
 		t.Fatalf("expected concise return reminder line:\n%s", got)
 	}
 	if !strings.Contains(got, "已退出。") {
@@ -363,7 +363,7 @@ func TestModularMenuMultiAgentVerifyClaude(t *testing.T) {
 	}
 	menuOut := outMenu.String()
 	for _, want := range []string{
-		"← Claude Code · 登录认证",
+		"← Claude Code CLI · 登录认证",
 		"检测当前已保存配置",
 		"Claude快捷验活成功",
 	} {

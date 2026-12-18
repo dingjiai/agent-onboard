@@ -1057,7 +1057,7 @@ func TestGUIIndexAndInspectEnglishLocaleZeroFOUCAndReadOnly(t *testing.T) {
 	if !body.OK || body.Summary.Locale != i18n.LocaleEN {
 		t.Fatalf("expected ok=true and summary.locale=en, got ok=%v locale=%q", body.OK, body.Summary.Locale)
 	}
-	wantENLabels := map[string]string{"codex-cli": "Open Codex CLI", "codex-app": "Open Codex App", "claude-cli": "Open Claude Code"}
+	wantENLabels := map[string]string{"codex-cli": "Open Codex CLI", "codex-app": "Open Codex App", "claude-cli": "Open Claude Code CLI", "antigravity-cli": "Open Antigravity CLI"}
 	gotLabels := map[string]string{}
 	for _, tg := range body.Summary.Targets {
 		gotLabels[tg.TargetID] = tg.LaunchLabel
@@ -1085,7 +1085,7 @@ func TestGUIIndexAndInspectEnglishLocaleZeroFOUCAndReadOnly(t *testing.T) {
 	if err := json.NewDecoder(respZH.Body).Decode(&bodyZH); err != nil || !bodyZH.OK {
 		t.Fatalf("decode zh-CN /api/inspect: err=%v ok=%v", err, bodyZH.OK)
 	}
-	wantZHLabels := map[string]string{"codex-cli": "打开 Codex CLI", "codex-app": "打开 Codex App", "claude-cli": "打开 Claude Code"}
+	wantZHLabels := map[string]string{"codex-cli": "打开 Codex CLI", "codex-app": "打开 Codex App", "claude-cli": "打开 Claude Code CLI", "antigravity-cli": "打开 Antigravity CLI"}
 	gotZH := map[string]string{}
 	for _, tg := range bodyZH.Summary.Targets {
 		gotZH[tg.TargetID] = tg.LaunchLabel
@@ -1125,8 +1125,8 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 		}
 	}
 	i18nStr := string(i18nJS)
-	if !strings.Contains(i18nStr, "Free / Plus / Pro / Team") {
-		t.Fatalf("i18n.js Codex official login copy must mention Free / Plus / Pro / Team")
+	if !strings.Contains(i18nStr, "使用 ChatGPT 官方账号授权登录。") || !strings.Contains(i18nStr, "Sign in with your ChatGPT account.") {
+		t.Fatalf("i18n.js Codex official login copy must remain concise and symmetric")
 	}
 	if strings.Contains(i18nStr, "Claude 官方订阅账号（Free") || strings.Contains(i18nStr, "Claude subscription (Free") {
 		t.Fatalf("i18n.js Claude official login copy must NOT claim Free tier support")
@@ -3648,11 +3648,14 @@ func TestGUIDesktopAppFocusAndLoginGuard(t *testing.T) {
 }
 
 func TestGUIAntigravitySurfaceAssetsAndWarningScrubbing(t *testing.T) {
-	// 1. Embedded GUI assets support per-target auth mode labels without static data-i18n clobber,
-	//    shared-scope notice, and visible warning banner rendering.
+	// 1. Embedded GUI assets support per-target auth mode labels without static data-i18n clobber
+	//    and visible warning banner rendering (with redundant #sharedAuthNote removed from GUI).
 	htmlStr := string(indexHTML)
-	if !strings.Contains(htmlStr, `id="sharedAuthNote"`) || !strings.Contains(htmlStr, `id="opWarnBar"`) {
-		t.Fatalf("index.html missing sharedAuthNote or opWarnBar")
+	if !strings.Contains(htmlStr, `id="opWarnBar"`) {
+		t.Fatalf("index.html missing opWarnBar")
+	}
+	if strings.Contains(htmlStr, `id="sharedAuthNote"`) {
+		t.Fatalf("index.html must not contain removed sharedAuthNote")
 	}
 	if strings.Contains(htmlStr, `data-i18n="cfg.authModeLabel"`) ||
 		strings.Contains(htmlStr, `data-i18n="cfg.authModeXAPIKey"`) ||
@@ -3660,24 +3663,27 @@ func TestGUIAntigravitySurfaceAssetsAndWarningScrubbing(t *testing.T) {
 		t.Fatalf("index.html must not bind static data-i18n to #selAuthMode label/options")
 	}
 	appStr := string(appJS)
-	for _, want := range []string{"defaultAuthMode", "updateAuthModeCopy", "applyActionSuccess", "shared_auth_note"} {
+	for _, want := range []string{"defaultAuthMode", "updateAuthModeCopy", "applyActionSuccess"} {
 		if !strings.Contains(appStr, want) {
 			t.Fatalf("app.js missing %q", want)
 		}
 	}
-	if strings.Contains(appStr, "defaultClaudeAuthMode") {
-		t.Fatalf("app.js still contains legacy defaultClaudeAuthMode")
+	if strings.Contains(appStr, "defaultClaudeAuthMode") || strings.Contains(appStr, "sharedAuthNote") {
+		t.Fatalf("app.js still contains legacy defaultClaudeAuthMode or removed sharedAuthNote")
 	}
 	i18nStr := string(i18nJS)
 	for _, key := range []string{
 		"cfg.authModeLabel.antigravity",
 		"cfg.authModeXAPIKey.antigravity",
 		"cfg.authModeBearer.antigravity",
-		"auth.sharedNote.codex",
-		"auth.sharedNote.antigravity",
 	} {
 		if !strings.Contains(i18nStr, key) {
 			t.Fatalf("i18n.js missing key %q", key)
+		}
+	}
+	for _, removed := range []string{"auth.sharedNote.codex", "auth.sharedNote.antigravity"} {
+		if strings.Contains(i18nStr, removed) {
+			t.Fatalf("i18n.js must not contain removed key %q", removed)
 		}
 	}
 
@@ -3809,7 +3815,10 @@ func TestGUIPolishAssetContracts(t *testing.T) {
 		".env-item {",
 		".env-chip.is-update {",
 		"font-variant-numeric: tabular-nums;",
-		".auth-pane { min-height: 124px;",
+		".target-mode-bar {",
+		".target-mode-btn.is-active {",
+		".target-kind-tag {",
+		".auth-pane { min-height: 106px;",
 		".dialog[open] > * { animation: aoDialogIn",
 		".dialog > .dialog-std { width: min(420px, 90vw); height: min(430px, calc(100vh - 2rem)); overflow: hidden; }",
 		".btn.is-saved",
@@ -3837,14 +3846,34 @@ func TestGUIPolishAssetContracts(t *testing.T) {
 		t.Fatalf("app.js must not reintroduce dead makeBadge helper or redundant iframe inline style")
 	}
 
-	// 5. Proximity grouping (.env-item), calm blue update state (is-update), transient Save feedback.
-	for _, wantJS := range []string{"wrap.className = 'env-item'", "chip.classList.add('is-update')", "flashSaveFeedback", "cfg.savedBtn"} {
+	// 5. Official Antigravity SVG, promoted #targetRow + #targetKindTag, launch button icons, and concise Card 2 copy.
+	if !strings.Contains(htmlStr, `<div class="target-mode-bar" id="targetRow"`) || !strings.Contains(htmlStr, `id="targetKindTag"`) {
+		t.Fatalf("index.html missing promoted #targetRow mode bar or #targetKindTag")
+	}
+	for _, wantJS := range []string{
+		"wrap.className = 'env-item'",
+		"chip.classList.add('is-update')",
+		"flashSaveFeedback",
+		"cfg.savedBtn",
+		`clipPath id="ao-agy-clip"`,
+		"M19.94 20.59",
+		"#3186FF",
+		"#00B95C",
+		"#FFE432",
+		"#FC413D",
+		"kindIconSVG",
+	} {
 		if !strings.Contains(jsStr, wantJS) {
 			t.Fatalf("app.js missing expected polish logic %q", wantJS)
 		}
 	}
-	if !strings.Contains(i18nStr, "'cfg.savedBtn'") {
-		t.Fatalf("i18n.js missing cfg.savedBtn")
+	for _, wantI18n := range []string{"'cfg.savedBtn'", "'env.targetRec'", "'auth.choosePrompt': '选择登录方式'", "'auth.choosePrompt': 'Choose a sign-in method'", "使用 Google 账号授权登录。", "Sign in with your Google account."} {
+		if !strings.Contains(i18nStr, wantI18n) {
+			t.Fatalf("i18n.js missing expected key/copy %q", wantI18n)
+		}
+	}
+	if strings.Contains(i18nStr, "agy ≥ 1.2.15") || strings.Contains(i18nStr, "Free / AI Pro / AI Ultra") || strings.Contains(cssStr, ".shared-auth-note") {
+		t.Fatalf("GUI assets must stay concise without verbose tier/version trivia or removed shared-auth-note styles")
 	}
 
 	// 6. Monochrome SVG icons replace raw Unicode window controls and colored status/action emojis.
