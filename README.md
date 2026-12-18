@@ -4,17 +4,17 @@
 
 # agent-onboard
 
-**Onboard any AI coding agent in one command.**
+**Install, configure, and verify AI coding agents from zero to ready — then get out of your way.**
 
 English (Current) | [简体中文](README.zh-CN.md)
 
-No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors · Zero Surprise Billing
+No WSL · No Admin Rights · No Pre-installed Node.js · No VPN · Zero Background Daemon · Zero Built-in Vendors
 
-[Website](https://get.dingjiai.com) · [Quick Start](#quick-start) · [Commands](#commands) · [FAQ](#faq--windows-common-issues) · [Architecture](#architecture--package-layout) · [Security](#security--trust-principles) · [Verification](#security--verification) · [Releases](https://github.com/dingjiai/agent-onboard/releases) · [Issues](https://github.com/dingjiai/agent-onboard/issues)
+[Website](https://get.dingjiai.com) · [Pain Points Solved](#what-pain-points-it-actually-solves) · [vs CC Switch](#how-it-differs-from-cc-switch--manual-setup) · [Quick Start](#quick-start) · [Commands](#commands) · [FAQ](#faq) · [Architecture & Dev](#architecture--development)
 
 [![Release](https://img.shields.io/github/v/release/dingjiai/agent-onboard?label=Release&style=flat-square&color=0078D4)](https://github.com/dingjiai/agent-onboard/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/dingjiai/agent-onboard/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/dingjiai/agent-onboard/actions/workflows/ci.yml)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20%C2%B7%20macOS%20%C2%B7%20Linux%20%7C%20amd64%20%C2%B7%20arm64-2b3137?style=flat-square)](#supported-platforms--targets)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20%C2%B7%20macOS%20%C2%B7%20Linux%20%7C%20amd64%20%C2%B7%20arm64-2b3137?style=flat-square)](#supported-assistants--platforms)
 [![Go](https://img.shields.io/github/go-mod/go-version/dingjiai/agent-onboard?label=Go&style=flat-square&color=00ADD8)](go.mod)
 [![License](https://img.shields.io/github/license/dingjiai/agent-onboard?label=License&style=flat-square&color=blue)](LICENSE)
 
@@ -22,51 +22,104 @@ No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors �
 
 ---
 
-`agent-onboard` is an independent, open-source single-binary onboarding workbench for people who have never opened a terminal: **no VPN, no pre-installed Node.js, no admin rights, and no English required**.
+`agent-onboard` is an open-source, single-binary, **open-on-demand** workbench for getting AI coding assistants installed, configured, verified, updated, and cleanly uninstalled.
 
-## Highlights
+It takes **OpenAI Codex (CLI & Desktop App)**, **Anthropic Claude Code**, and **Google Antigravity CLI** from a blank machine to a working first reply — even if you have never opened a terminal: **no WSL, no admin rights, no pre-installed Node.js, and no VPN required**.
 
-| Capability | What `agent-onboard` Does |
-| --- | --- |
-| **Native WebView2 Workbench (Windows) & Cross-Platform CLI** | On Windows, double-clicking `agent-onboard.exe` opens a frameless native WebView2 workbench (`490×560` compact panel / `1020×720` audit workbench, automatic Edge `--app` fallback) with a top flat 3-agent navigation bar (`Codex` / `Claude Code` / `Antigravity`) and inline target switching, dual-tier Required/Recommended dependencies, Official OAuth / API Key dual-mode auth, 100% offline verbatim config save, and pure in-memory connectivity probing (`⚡ Test`). On Windows terminals, macOS, and Linux servers, running `agent-onboard` opens the decoupled interactive CLI menu (`--cli` forces CLI mode on Windows). |
-| **Dependency selection** | The GUI preselects the missing client and required dependencies. Only checked items are installed or updated. If you uncheck Node.js and no compatible version is available, setup asks you to install it first. Default CLI installation still handles required dependencies automatically, reuses compatible Node.js versions, and never installs a second copy to replace an external one. Antigravity CLI (`agy`, SHA-512 verified) needs no Node.js. On Windows, Git (`git`), PowerShell 7 (`pwsh`), and Windows Terminal (`wt`) are optional. |
-| **Official OAuth Login & Lossless Dual-Auth Switching** | Physically isolates Codex third-party credentials in `config.toml` (leaving `auth.json` untouched), snapshots API keys into a local private vault (`profiles/<auth_scope>.json`) for `<10ms` zero-network switching between Official OAuth and API Key, enforces a 3.5s pre-login reachability/geo-block gate (warning and allowing non-Cloudflare responses), and supports `--relogin`, `--device-auth`, and `--prepare-only`. |
-| **Zero Admin Rights for Install** | Installs and managed runtimes live exclusively under `%LOCALAPPDATA%\agent-onboard` and update user-level `HKCU\Environment\Path` only (no admin rights needed); when explicitly uninstalling an existing system-wide PC installation on Windows, UAC elevation is requested on demand after user confirmation. |
-| **Vendor-Neutral** | Bring your own API BaseURL and API Key — no commercial vendor presets or affiliate links are bundled. |
-| **100% Offline Verbatim Save & Pure In-Memory Probing** | Installing or uninstalling runtimes and CLIs touches **zero** user config files. Saving configuration (GUI Save / `agent-onboard configure`) is **100% offline verbatim** (zero HTTP requests, zero URL rewriting, atomic multi-file commit with rollback on error and `0600` local vault sync). Active probing (GUI `⚡ Test` / CLI `verify`) runs **100% in memory** with zero disk writes: URL/auth detection (including `x-api-key` / `x-goog-api-key` / `Bearer` dual-auth for Claude & Antigravity), model discovery, minimal live dialogue check, and HTTP 402/quota diagnosis. |
-| **Managed updates and explicit uninstall** | Normal, combined, and single-component operations never silently take over an existing external CLI. An external CLI can only be kept alongside a managed copy and switched explicitly from the GUI or after an interactive CLI confirmation. Node.js has no install-and-switch fallback. An explicit switch may change `PATH` precedence for new terminals. To remove an external installation, explicitly select it in the uninstall dialog and confirm its location. |
+> **Small utility footprint, industrial reliability, consumer-grade simplicity.**
+> Zero background daemons, zero local proxy hijacking, zero bundled commercial relays or affiliate links, and zero telemetry. If you set up your assistant and don't open `agent-onboard` again for months — or uninstall `agent-onboard` itself while keeping your assistants — it has done its job.
 
-## Supported Platforms & Targets
+---
 
-- **First-Class Targets (flat `target_id`)**:
-  - **`codex-cli`** (`@openai/codex`): requires Node.js (`>=18`); Windows / macOS / Linux.
-  - **`codex-app`** (Codex App Desktop): 4-tier admin-free Store/MSIX installer on Windows, sharing `auth_scope = "codex"` and `~/.codex` with `codex-cli`.
-  - **`claude-cli`** (`@anthropic-ai/claude-code`): requires Node.js (`>=22`); Windows / macOS / Linux; configures `~/.claude/settings.json` and `~/.claude.json` (`hasCompletedOnboarding=true`), and dynamically injects `CLAUDE_CODE_GIT_BASH_PATH` on Windows terminal launch.
-  - **`antigravity-cli`** (`agy`, Google Antigravity CLI): native single binary (**zero Node.js required**, SHA-512 verified); Windows / macOS / Linux; auto-detects shared system-keyring Google OAuth login (`gemini:antigravity`), configures native `~/.gemini/config/config.json` gateway mode (`0600`, shared with Antigravity CLI `>=1.2.15` and Desktop/IDE, zero `HKCU\Environment` or Unix shell RC pollution) with Gemini `/v1beta/models` + `generateContent` `x-goog-api-key`/`Bearer` dual-auth probing and `<10ms` Official OAuth / API Key lossless switching.
-- **Recommended Dependencies (Windows on-demand, non-blocking)**:
-  - Portable **Git for Windows** (`git`), portable **PowerShell 7** (`pwsh`), and **Windows Terminal** (`wt`).
-- **Platforms**:
-  - **Windows 10/11** (`amd64` / `arm64`): Native WebView2 GUI workbench + CLI.
-  - **macOS & Linux** (`amd64` / `arm64`): Rootless headless/terminal CLI with portable Node.js `.tar.gz` and fenced shell rc (`~/.zshrc`, `~/.bashrc`, `~/.profile`) PATH management.
-- **Zero built-in vendors**: Bring your own API BaseURL and API Key.
+## What Pain Points It Actually Solves
+
+### 1. Broken Installs & Messy Environments (Node Conflicts, Dead PATH, Missing Git Bash, UAC / WSL Friction)
+- **No WSL, no admin rights, no pre-installed Node.js**: Managed runtimes and CLIs live strictly in user space (`%LOCALAPPDATA%\agent-onboard` on Windows, `~/Library/Application Support/agent-onboard` on macOS, `~/.config/agent-onboard` on Linux) and touch user-level `PATH` only.
+- **Reuses what works; never silently hijacks existing installs**: Compatible system Node.js (`>=18` for Codex, `>=22` for Claude Code) is reused automatically without installing a second copy. Existing external CLIs are never quietly taken over — only an explicit user-confirmed **Install & Switch** keeps the original alongside a managed copy.
+- **Fixes real Windows & macOS setup headaches**:
+  - **Claude Code missing Git Bash on Windows**: Detects existing system Git Bash automatically; if missing, one click on `+ Git` installs SHA-256 verified PortableGit without admin rights. When launching Claude Code from the GUI, `CLAUDE_CODE_GIT_BASH_PATH` is injected **only into the child process's in-memory environment** — never hardcoded into `~/.claude/settings.json`.
+  - **Codex Desktop App without Store failures**: 4-tier admin-free installer on Windows (Microsoft CDN / winget / OpenAI CDN / Store) that bypasses broken Microsoft Store or LTSC restrictions; **Apple Silicon macOS (`arm64`)** installs rootless to `~/Applications/Codex.app` from OpenAI's official Sparkle feed with mandatory Apple `codesign --verify --deep --strict`, `TeamIdentifier`, and `com.openai.codex` pinning (strictly isolated from `ChatGPT.app`).
+  - **Antigravity CLI (`agy`)**: Native single binary (SHA-512 verified) with **zero Node.js dependency**.
+  - **Optional modern Windows terminal stack**: Install portable PowerShell 7 (`pwsh`) and Windows Terminal (`wt`) on demand; GUI launches automatically prefer modern terminals.
+
+### 2. Timeouts Without VPN, Flaky Networks, and Dead System Proxies
+- **Concurrent multi-mirror racing & failover**: Built-in global & China-accessible mirror pools for Node.js, npm, PortableGit, and PowerShell 7 automatically pick the fastest reachable mirror and fall back cleanly — zero manual registry tweaking.
+- **Instant recovery from dead Windows system proxies**: Leftover broken WinINET proxy ports silently stall CLI installs; `agent-onboard` detects dead proxies and falls back to direct connections immediately.
+- **Resumable downloads + clean cache hygiene**: Supports HTTP resume with strict integrity verification (SHA-256 / SHA-512 / Apple notarization), and cleans up temporary archives and `npm-cache` automatically after installs.
+
+### 3. Fragile Hand-Edited JSON / TOML, Auth Collisions, and First-Run Popups
+- **`<10ms` lossless switching between Official OAuth and API Key**: Codex third-party credentials are isolated inside `~/.codex/config.toml` — **never touching `~/.codex/auth.json`**. Switching snapshots your active API key into a local `0600` private vault so you can flip between Official OAuth and third-party keys in milliseconds without re-entering credentials or re-logging in.
+- **Pre-login reachability gate & env conflict alerts**: Runs a 3.5-second pre-login reachability/geo-block check before Official OAuth, and passively detects conflicting Windows registry / environment variables (such as leftover `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` overriding config files) with copyable cleanup commands.
+- **Curated out-of-box presets (never overwriting your settings)**: Applies high-signal "set-if-absent" defaults — Windows non-admin sandbox (`unelevated`), `workspace-write`, and `CLAUDE.md`/`GEMINI.md` fallback rules for Codex; skipping the first-run onboarding wizard, trusting your workspace, optional reply language, reasoning effort, and Opus/Sonnet/Haiku model slot mapping for Claude Code. Malformed existing configs are rescued to `<file>.corrupt` before rebuilding valid files.
+
+### 4. Unreliable Third-Party API Relays — Verify in Memory Without Breaking Your Config
+- **Strict separation between Save and Test**:
+  - **Save (`configure` / GUI Save) = 100% offline verbatim write**: Zero HTTP requests, zero URL rewriting, atomic multi-file commit with automatic rollback on error.
+  - **Active Probe (`⚡ Test` / `verify`) = 100% in-memory read-only**: Never touches disk. Automatically probes `/v1` normalization and `x-api-key` / `x-goog-api-key` / `Bearer` dual-auth headers, discovers models, runs a minimal live reply, and diagnoses HTTP 402 / quota / model-mismatch failures.
+- **7-Check Link & Protocol Audit + Animated Pelican SVG Sandbox (Windows GUI "Inspect More Details")**: Catches shady or misconfigured relays that pass a basic "hello" check but break real agent coding — read-only, zero disk writes:
+  1. **Network Handshake**: Cold DNS / TCP / TLS latency and jitter
+  2. **5x Concurrency**: Parallel micro-probes to expose hidden rate limits or serial queuing
+  3. **Input Token Integrity**: Detects silent system-prompt injection or inflated input billing on minimal prompts
+  4. **System + Native Tool Call**: Verifies system prompt forwarding and genuine tool-calling support
+  5. **Native Vision (PNG)**: Sends an inline PNG challenge to verify multimodal input
+  6. **Genuine SSE Streaming**: Counts chunks and max stall intervals to expose fake buffered streaming
+  7. **True TTFT, Speed & Output Billing**: Measures real time-to-first-token and throughput, renders the model's generated **animated Pelican-on-a-Bicycle SVG** in a zero-script isolated canvas, and provides **one-click redacted "Copy for AI"** diagnostics
+
+### 5. Easy to Leave: Zero Daemon, Per-Program Uninstall, and Self-Removal
+- **No lingering processes**: No system-tray agent, no local proxy port interception — your assistants connect directly to your chosen endpoint.
+- **Uninstall exactly one item at a time**: Every uninstall confirms the exact binary copy, version, location, and impact before removing only that program and its exclusive `PATH` entries. Removing the last assistant never deletes your Node.js, Git, configs, or API keys.
+- **Uninstall `agent-onboard` and keep everything else**: Run `agent-onboard uninstall --target self` (or select **agent-onboard** in the uninstall dialog) to remove only the tool itself while keeping all installed assistants, runtimes, configs, and credentials intact.
+
+---
+
+## How It Differs from CC Switch & Manual Setup
+
+Community tools like **`CC Switch`** are excellent **daily multi-provider control planes**, whereas `agent-onboard` solves a **different layer of the lifecycle** — the two are completely complementary:
+
+| Dimension | Manual Setup | CC Switch & Daily Provider Routers | **agent-onboard** |
+| --- | --- | --- | --- |
+| **Primary Role** | Follow guides, install runtimes, hand-edit configs | **Daily control center after setup**: hot-switch many providers, local cross-protocol routing, unified MCP / Skills / Prompts & usage tracking | **Zero-to-one setup, environment hygiene, protocol verification, updates & clean uninstall**; open on demand |
+| **Installing Assistants & Runtimes** | Manual WSL / Node / Git Bash / PATH setup; error-prone | Assumes clients and runtimes are already installed | **Core strength**: admin-free, WSL-free portable Node / Git / `pwsh` / `wt` & assistant installs (including Win & macOS Codex App) |
+| **No-VPN / Dead-Proxy Resilience** | Frequent npm / GitHub timeouts; dead proxies stall tools | Focused on API routing & latency checks | **Multi-mirror racing + dead WinINET proxy direct fallback + HTTP resume + pre-login geo-block check** |
+| **Runtime Footprint** | No daemon, but messy global leftovers | Tray desktop app + local proxy layer + SQLite database | **Single binary, zero background daemon, zero local proxy interception**; assistants connect directly |
+| **Vendor Neutrality** | Depends on the guide | Ships 40+ provider presets & quick-import links for easy switching | **Zero built-in vendors, zero affiliate links, zero telemetry**; bring your own BaseURL & key; Official OAuth & API Key shown equally |
+| **Relay / Protocol Verification** | Trial and error while coding | Connectivity & speed tests | **Quick probe + 7-check protocol audit** (concurrency, input billing, System/Tool Call, Vision, real SSE, TTFT + animated Pelican SVG sandbox) |
+| **Uninstall & Exit Cost** | Hard to clean global npm & system PATH safely | Removes the manager & its database | **Exact-copy single-item uninstall**; supports removing `agent-onboard` itself while keeping all assistants, runtimes & configs |
+
+> **Which should you use?**
+> - Need to **get a clean environment installed without fighting Node, Git Bash, PATH, Microsoft Store, or broken networks**, or want a **zero-daemon, vendor-neutral tool to configure & deep-audit an API relay** → use **`agent-onboard`**.
+> - Already have every client installed and want **daily hot-switching across dozens of providers, local cross-protocol translation, and centralized MCP / Skills / Prompts management** → pair it with **`CC Switch`**. You can install everything cleanly with `agent-onboard` and use any workflow afterward.
+
+---
+
+## Supported Assistants & Platforms
+
+| Target (`target_id`) | Client | Required Runtime | Supported Platforms | Config & Auth Notes |
+| --- | --- | --- | --- | --- |
+| `codex-cli` | OpenAI Codex CLI (`@openai/codex`) | Node.js `>=18` | Windows / macOS / Linux | Isolates third-party keys in `~/.codex/config.toml` (untouched `auth.json`); Official OAuth / `--device-auth` & `<10ms` switching |
+| `codex-app` | OpenAI Codex Desktop App | None | Windows 10/11 · macOS Apple Silicon (`arm64`, macOS 13+) | 4-tier admin-free Store/MSIX on Windows; rootless `~/Applications/Codex.app` with Apple `codesign` pinning on macOS; shares `~/.codex` with `codex-cli` |
+| `claude-cli` | Anthropic Claude Code (`@anthropic-ai/claude-code`) | Node.js `>=22` | Windows / macOS / Linux | Writes `~/.claude/settings.json` & `~/.claude.json`, supports `x-api-key` / `Bearer` dual-auth & Opus/Sonnet/Haiku slots; injects `CLAUDE_CODE_GIT_BASH_PATH` in memory on Windows launch |
+| `antigravity-cli` | Google Antigravity CLI (`agy`) | **None (zero Node.js)** | Windows / macOS / Linux | Native single binary (SHA-512 verified); writes native `0600` `~/.gemini/config/config.json` (shared with Desktop/IDE, zero env/shell RC pollution), Gemini dual-auth probing & `<10ms` switching |
+
+- **Recommended Windows Dependencies (on-demand, non-blocking)**: Portable **Git for Windows** (`git`), portable **PowerShell 7** (`pwsh`), and **Windows Terminal** (`wt`).
+- **Interfaces**:
+  - **Windows 10/11 (`amd64` / `arm64`)**: Double-click `agent-onboard.exe` for the native WebView2 workbench (automatic Edge `--app` fallback), or run in a terminal (`--cli` forces CLI mode) for the bilingual interactive menu.
+  - **macOS & Linux (`amd64` / `arm64`)**: Rootless terminal CLI with portable Node.js `.tar.gz` and removable `# >>> agent-onboard >>>` shell PATH fences (`~/.zshrc`, `~/.bashrc`, `~/.profile`).
+
+---
 
 ## Quick Start
 
-### Option 1: macOS & Linux One-Liner (Rootless CLI)
-
-```sh
-curl -fsSL https://get.dingjiai.com/install.sh | sh
-```
-
-Works on macOS (Apple Silicon / Intel) and Linux servers (`amd64` / `arm64`) with zero `sudo` / `root` privileges. Installs `agent-onboard` under `~/Library/Application Support/agent-onboard/bin` (macOS) or `~/.config/agent-onboard/bin` (Linux), verifies 64-hex SHA-256, updates your shell profile inside a removable `# >>> agent-onboard >>>` fence, and launches the interactive CLI menu (pass `--no-launch` for unattended CI installs).
-
-### Option 2: Windows PowerShell One-Liner (Recommended)
+### Option 1: Windows PowerShell One-Liner (Recommended)
 
 ```powershell
 irm https://get.dingjiai.com | iex
 ```
 
-Opening `https://get.dingjiai.com` in a browser renders a clean installation guide, while piping it in PowerShell executes the verified bootstrap script directly.
+Visiting `https://get.dingjiai.com` in a browser renders a bilingual guide, while piping it in PowerShell executes the SHA-256 verified bootstrap script directly.
+
+<details>
+<summary>Windows fallbacks & unattended scripting examples</summary>
 
 **Direct `.ps1` script fallback**:
 
@@ -74,143 +127,152 @@ Opening `https://get.dingjiai.com` in a browser renders a clean installation gui
 irm https://get.dingjiai.com/install.ps1 | iex
 ```
 
-**Parameterized / unattended invocation** (keep secrets in environment variables):
-
-```powershell
-$env:AGENT_ONBOARD_API_KEY = "sk-..."
-& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) install --agent codex
-& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) configure --agent codex --yes --base-url https://api.example.com/v1
-# For unattended Claude Code install + offline configure, pass --agent claude:
-& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) install --agent claude
-& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) configure --agent claude --yes --base-url https://api.anthropic.example.com
-```
-
-**DNS-over-HTTPS (DoH) fallback** (Windows 11 / `curl 7.62+`):
+**DNS-over-HTTPS (DoH) fallback (Windows 11 / `curl 7.62+`)**:
 
 ```powershell
 curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/install.ps1 | Out-String | iex
 ```
 
-### Option 3: Direct Binary / `.zip` Download
-
-1. Download from [GitHub Releases](https://github.com/dingjiai/agent-onboard/releases):
-   - **Windows**: `agent-onboard.exe` / `agent-onboard-x64.zip` (`amd64`), `agent-onboard-arm64.exe` / `agent-onboard-arm64.zip` (`arm64`)
-   - **macOS**: `agent-onboard-darwin-arm64` (Apple Silicon), `agent-onboard-darwin-amd64` (Intel)
-   - **Linux**: `agent-onboard-linux-amd64`, `agent-onboard-linux-arm64`
-2. Extract the `.zip` to a regular folder and double-click `agent-onboard.exe` (opens the Web GUI workbench), or run it in PowerShell:
+**Unattended install & offline configure (pass secrets via environment variables only)**:
 
 ```powershell
-.\agent-onboard.exe
+$env:AGENT_ONBOARD_API_KEY = "sk-..."
+& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) install --agent codex
+& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) configure --agent codex --yes --base-url https://api.example.com/v1
+# Claude Code example:
+& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) install --agent claude
+& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) configure --agent claude --yes --base-url https://api.anthropic.example.com
 ```
 
+</details>
+
+### Option 2: macOS & Linux One-Liner (Rootless)
+
+```sh
+curl -fsSL https://get.dingjiai.com/install.sh | sh
+```
+
+Works on macOS (Apple Silicon / Intel) and Linux (`amd64` / `arm64`) with zero `sudo`. Verifies 64-hex SHA-256, installs to user space with a removable shell PATH fence, and launches the interactive CLI menu (pass `--no-launch` for CI).
+
+### Option 3: Direct Binary / `.zip` Download
+
+Download from [GitHub Releases](https://github.com/dingjiai/agent-onboard/releases):
+- **Windows**: `agent-onboard.exe` / `agent-onboard-x64.zip` (`amd64`), `agent-onboard-arm64.exe` / `agent-onboard-arm64.zip` (`arm64`)
+- **macOS**: `agent-onboard-darwin-arm64` (Apple Silicon), `agent-onboard-darwin-amd64` (Intel)
+- **Linux**: `agent-onboard-linux-amd64`, `agent-onboard-linux-arm64`
+
+On Windows, double-click `agent-onboard.exe` to open the GUI workbench, or run `.\agent-onboard.exe` in PowerShell.
+
 > [!TIP]
-> For unattended / scripted runs, pass your API key via `AGENT_ONBOARD_API_KEY`. Plaintext CLI secret flags (`-k`, `--api-key`, `--token`, etc.) are intentionally rejected.
+> For scripted runs, pass your API key via `AGENT_ONBOARD_API_KEY`. Plaintext CLI secret flags (`-k`, `--api-key`, `--token`, etc.) are intentionally rejected so secrets never enter shell history or process listings.
 
 > [!NOTE]
-> **Windows SmartScreen & Antivirus**: Community releases are currently unsigned while code signing is pending, so Windows SmartScreen may show a warning (**More info** → **Run anyway**). You can verify SHA-256 against `checksums.txt` in GitHub Releases.
+> **Windows SmartScreen**: Community releases are currently unsigned, so Windows SmartScreen may show a warning (**More info** → **Run anyway**). Verify SHA-256 digests anytime against `checksums.txt` in GitHub Releases.
+
+---
 
 ## Commands
 
 | Command | Description |
 | --- | --- |
-| `agent-onboard` | Opens the Web GUI workbench when double-clicked, or the interactive modular CLI menu in a terminal (`--cli` forces CLI) |
-| `agent-onboard gui` | Explicitly launch the local loopback Web GUI workbench |
-| `agent-onboard doctor [--target <id>]` | Read-only environment diagnostics (OS, arch, proxy, clock skew, disk, mirrors, Node.js, `codex-cli`, `codex-app`, `claude-cli`, `antigravity-cli`, and Windows optional tools; supports `codex\|claude\|agy` shorthand & `--agent`) |
+| `agent-onboard` | Opens the native Web GUI workbench when double-clicked on Windows, or the bilingual interactive CLI menu in a terminal (`--cli` forces CLI) |
+| `agent-onboard gui` | Explicitly launch the local loopback Web GUI workbench (Windows) |
+| `agent-onboard doctor [--target <id>]` | Read-only environment diagnostics (OS, arch, proxy, clock, mirrors, Node.js, assistants & Windows optional tools; supports `codex\|claude\|agy` shorthand & `--agent`) |
 | `agent-onboard doctor --json [--target <id>]` | Output structured, secret-free JSON diagnostics (`schema_version: 3`) |
-| `agent-onboard install [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | Install required dependencies (portable Node.js LTS where needed) and the selected target with zero user config writes (supports `codex\|claude\|agy` shorthand & `--agent`) |
-| `agent-onboard login [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | Switch back to an existing local official OAuth session in `<10ms` (auto-saving active API Key to local vault), or verify reachability/region (3.5s, warning on non-Cloudflare responses) and launch official OAuth login (`--relogin`, `--device-auth`, `--prepare-only`) |
-| `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | Save target API Key settings offline verbatim (`--base-url <URL>`, `--model <ID>`, `--auth-mode <x_api_key\|bearer>`, `--yes`) |
-| `agent-onboard verify [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | Run pure in-memory two-phase connectivity diagnosis (model discovery + minimal live dialogue probe; supports `--base-url`, `--model`, `--auth-mode`, `--allow-insecure-http`) |
-| `agent-onboard uninstall --target <id>` | Remove one program: `codex-cli`, `codex-app`, `claude-cli`, `antigravity-cli`, `node`, `git`, `pwsh`, `wt`, or `self`. In a terminal, omit the target to choose from a menu. Scripts must specify `--target` or `--agent` and use `--yes` to skip confirmation. |
-| `agent-onboard update` | Check and self-update with strict SemVer 2.0.0 anti-downgrade, per-hop HTTPS redirect verification, and SHA-256 verification (`--check`, `--manifest <URL>`) |
+| `agent-onboard install [--target <id>]` | Install required dependencies and the selected target (`codex-cli\|codex-app\|claude-cli\|antigravity-cli`) with **zero** user config writes |
+| `agent-onboard login [--target <id>]` | Switch back to an existing local Official OAuth session in `<10ms` (auto-snapshotting your active API key to the local vault), or run a 3.5s preflight and launch official sign-in (`--relogin`, `--device-auth`, `--prepare-only`) |
+| `agent-onboard configure [--target <id>]` | Save API Key settings **100% offline verbatim** (`--base-url`, `--model`, `--auth-mode <x_api_key\|bearer>`, `--yes`) |
+| `agent-onboard verify [--target <id>]` | Run **pure in-memory** two-phase connectivity diagnosis (URL/auth detection, model discovery, minimal live reply & HTTP 402/quota diagnosis; supports `--base-url`, `--model`, `--auth-mode`, `--allow-insecure-http`) |
+| `agent-onboard uninstall --target <id>` | Remove exactly one program: `codex-cli`, `codex-app`, `claude-cli`, `antigravity-cli`, `node`, `git`, `pwsh`, `wt`, or `self` (interactive terminals allow omitting `--target`; scripts require `--target` and `--yes`) |
+| `agent-onboard update` | Self-update with strict SemVer 2.0.0 anti-downgrade, per-hop HTTPS redirect verification, and SHA-256 checks (`--check`, `--manifest <URL>`) |
 | `agent-onboard version` | Print version, commit, and build date |
 
-## Security & Trust Principles
+---
 
-- **Secrets never enter CLI arguments, logs, or shell history**: Plaintext CLI secret flags and embedded `user:pass@` BaseURL credentials are rejected upfront. Public-internet plaintext `http://` gateways require explicit confirmation.
-- **Atomic config commit & corrupt-file rescue**: Config writes merge non-destructively into existing files using atomic replacement with multi-file rollback on error; malformed existing files are saved to `<file>.corrupt` before rebuilding valid config.
-- **Unified diagnostic redaction (`internal/redact`)**: Diagnostic logs (`logs/run-*.jsonl`), terminal errors, and `doctor --json` output scrub credentials, proxy userinfo, and local path PII (`<APPHOME>`, `<HOME>`, `<TEMP>`) through a single zero-dependency redaction engine.
-- **Checksum, SemVer 2.0.0 & redirect verification before run**: Runtime archives, `scripts/install.ps1`, and `agent-onboard update` validate 64-hex SHA-256 digests before extraction or execution, enforce strict SemVer 2.0.0 anti-downgrade rules, and block `https://` → `http://` redirect downgrades.
-- **Least-privilege user-space installs**: Embedded `asInvoker` manifest; all installs and managed runtimes live under `%LOCALAPPDATA%\agent-onboard` (fenced by `fsutil.EnsureStrictDescendant`) and user-level `HKCU\Environment\Path`. UAC elevation is only requested on demand when the user explicitly confirms uninstalling an existing system-directory installation on Windows.
+## Security, Privacy & Trust
 
-## Architecture & Package Layout
+- **Zero telemetry, zero built-in relays, MIT open-source**: Sends zero analytics and makes no outbound requests unless you explicitly check updates, download, or run a probe. Every stable release (`vX.Y.Z`) is built publicly in [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) with published `checksums.txt`.
+- **Secrets stay local and redacted**: Plaintext CLI secret flags and `user:pass@` URLs are rejected upfront; public plaintext `http://` gateways require explicit confirmation. Logs, errors, and `doctor --json` scrub credentials, proxy userinfo, and local path PII through a single redaction engine (`internal/redact`). API keys remain strictly on disk in standard client configs and the `0600` local vault (`<AppHome>/profiles`).
+- **Verify before running**: Binaries, runtime archives, bootstrap scripts, and self-updates enforce 64-hex SHA-256 verification (SHA-512 for Antigravity CLI; Apple `codesign --verify --deep --strict` + `TeamIdentifier` + `com.openai.codex` pinning for macOS `Codex.app`), strict SemVer 2.0.0 anti-downgrade, and anti-HTTPS-downgrade redirects.
+- **Orthogonal boundaries & least privilege**: Install and uninstall never touch user configs. Config writes merge non-destructively with atomic replacement, multi-file rollback, and `.corrupt` rescue. Embedded `asInvoker` manifest and strict directory containment; UAC elevation is requested only on demand if you explicitly confirm uninstalling a pre-existing system-directory installation on Windows.
+- **Reporting vulnerabilities**: Report suspected security issues privately via [GitHub Security Advisories](https://github.com/dingjiai/agent-onboard/security/advisories/new) — never post real secrets in public issues.
 
-The map below describes the current Go packages. Contributors and AI agents should start with [AGENTS.md](AGENTS.md), [HANDOFF.md](HANDOFF.md), the [product principles](docs/product-decisions.md), and the [engineering roadmap](docs/engineering-roadmap.md) (Chinese). The roadmap tracks phased engineering progress and decisions, not end-user usage. Historical audits live in `docs/audit/` and the [earlier architecture proposal](docs/architecture.md) is archived/on hold.
+---
 
-```text
-cmd/agent-onboard/         Composition root, console/signal lifecycle, post-pause self-delete hook, Registry wiring
-internal/
-  cli/                     Single-pass CLI parser -> Invocation, secret-flag/echo guards, subcommand dispatch
-  gui/                     Loopback-only authenticated native WebView2 workbench (flat 3-agent nav, inline target switch, floating log drawer, Edge --app fallback + SSE logs)
-  catalog/                 GlobalComponent catalog (GlobalCatalog), TargetRecipe definitions, and dual-tier EnvState evaluation
-  engine/                  Wires operations and coordinates sign-in, rollback, and single-item uninstall
-  inspect/                 Read-only environment detection, version/update checks, and doctor reports
-  setup/                   Runtime & target install/update/uninstall, state.json, managed PATH (zero user config writes)
-  cfgflow/                 100% offline verbatim config save, 0600 vault, Official OAuth/API-Key switching and pre-login rollback
-  netprobe/                Pure in-memory active network probing (URL/auth detection, model discovery, minimal chat & 402 diagnosis)
-  launch/                  Binary and dependency checks, working directories, terminal/app launch, and child-process environment
-  agent/                   Adapter contract, declarative Meta, and agent Registry
-  agents/{codex,claude,antigravity}/ First-class flat target adapters (codex-cli / codex-app / claude-cli / antigravity-cli)
-  selfupdate/              Strict SemVer 2.0.0, per-hop HTTPS redirect policy, atomic self-update
-  config/                  Standard encoding/json & stable go-toml/v2 merge, corrupt-file rescue, atomic commit
-  profile/                 Local 0600 private API Key vault (<AppHome>/profiles/<auth_scope>.json) for <10ms lossless switching
-  install/                 Portable Node.js LTS, PortableGit, portable PowerShell 7 (pwsh), Antigravity CLI native installer, unified msstore driver (Codex App & Windows Terminal), PATH front-hoisting & .cmd shim rebinding
-  detect/                  Agent-agnostic read-only OS, proxy, clock, mirror, Win32 PE ProductVersion reader, and AppX/MSIX detection
-  provider/ & verify/      BaseURL transport classification, zero-billing OpenAI/Anthropic/Gemini preflight & model discovery, live probes
-  download/ & netutil/     Resumable SHA-256 HTTP fetcher, quota-guarded ZIP extractor, local proxy sniffer, geo-block probe, WinINET & NO_PROXY
-  cmdutil/ & state/        Win32 JobObject / Unix pgid process-tree runner, v3 flat Targets + Runtimes state store & disk fallback
-  i18n/                    Stateless bilingual (zh-CN / en) locale auto-detection & message catalog
-  ui/, fsutil/, redact/    Bilingual terminal UX & UserError, atomic writes/locks/containment, unified redaction
-scripts/, web/, winres/    Bootstrap install.ps1 & install.sh, release/R2 builders, Cloudflare Worker router, test-delivery.ps1, PE winres
-```
+## FAQ
 
-## Development, Testing & Contributing
+**I already use CC Switch (or another provider switcher). Do I still need `agent-onboard`?**
+They solve different layers. `CC Switch` excels at daily multi-provider switching, local cross-protocol routing, and MCP/Prompt management once your tools are already installed, whereas `agent-onboard` handles zero-to-one installation (Node.js, Git Bash, Windows/macOS Codex App, mirror racing, dead-proxy recovery) and deep 7-check read-only relay protocol auditing. You can use `agent-onboard` to get a clean environment installed, keep both side-by-side, or uninstall `agent-onboard` afterward.
 
-Requires **Go 1.23+** (see [go.mod](go.mod); CI runs Go 1.23 — if your machine uses a newer Go toolchain, verify formatting with `GOTOOLCHAIN=go1.23.6 gofmt -l .`). All Go unit tests run inside isolated temporary directories (`t.TempDir()`, `httptest.NewServer`), never touching the host's `~/.codex`, `~/.claude`, `~/.claude.json`, `~/.gemini/config`, `~/.gemini/antigravity-cli`, `%LOCALAPPDATA%\agent-onboard`, or `HKCU\Environment\Path`:
+**Can I really install Codex, Claude Code, and Antigravity on Windows without WSL or admin rights?**
+Yes. All managed runtimes and CLIs install under `%LOCALAPPDATA%\agent-onboard` and update user-level `HKCU\Environment\Path` only — no WSL and no UAC elevation needed. Codex Desktop App also uses a 4-tier admin-free installer.
+
+**How does `agent-onboard` fix the missing Git Bash error for Claude Code on Windows?**
+It detects existing system Git Bash automatically; if missing, click the `+ Git` recommended pill on the Claude Code card to install SHA-256 verified PortableGit without admin rights. Launching Claude Code from the GUI injects `CLAUDE_CODE_GIT_BASH_PATH` strictly into the child terminal's in-memory environment without writing fragile paths into `~/.claude/settings.json`.
+
+**Why does a third-party API relay answer "hello" fine but fail during real coding?**
+Many low-quality relays buffer responses into fake streaming, strip system prompts, break native tool calling, reject images, queue concurrent calls, or silently inject hidden prompt prefixes. In the Windows GUI, click `⚡ Test` and then **Inspect More Details** to run the read-only 7-check protocol audit + animated Pelican SVG test, then copy the redacted report for AI analysis.
+
+**Can I keep both my official ChatGPT / Claude / Google subscription and a third-party API Key?**
+Yes. Codex third-party credentials stay isolated in `config.toml` without touching `auth.json`. Switching to Official OAuth automatically snapshots your active API key into the local `0600` vault for `<10ms` lossless switching back and forth without re-entering keys or signing in again.
+
+**Can I uninstall `agent-onboard` and keep my assistants?**
+Yes. Select **agent-onboard** in the uninstall dialog or run `agent-onboard uninstall --target self`. Only `agent-onboard` (including the running standalone binary) is removed; your assistants, runtimes, configs, API keys, and workspaces stay intact.
+
+---
+
+## Architecture & Development
+
+Requires **Go 1.23+** ([go.mod](go.mod) has only 4 direct dependencies; CI pins Go 1.23 — if your machine runs a newer Go toolchain, verify formatting with `GOTOOLCHAIN=go1.23.6 gofmt -l .`). All unit tests run inside isolated `t.TempDir()` and `httptest.NewServer` sandboxes with zero host side effects:
 
 ```powershell
-# 1. Format, 6-platform vet (matching CI), and isolated unit tests
+# 1. Format, vet, and isolated race tests
 gofmt -l .
 go vet ./...
 go test -race -count=1 ./...
 
-# 2. Static check of delivery/workflow scripts (safe on any host; full suite runs in CI or a disposable Windows Sandbox/VM)
+# 2. Static check of delivery scripts (safe on any host; full suite runs in CI or disposable Sandbox/VM)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1 -CheckStaticOnly
 
 # 3. Local candidate build (6-platform binaries + checksums + manifest into dist/)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1 -Phase all -Version v0.0.0-dev
 ```
 
-- **Adding a new AI assistant**: Register component & recipe metadata in `internal/catalog/`, implement an `agent.Adapter` + `config.Writer` under `internal/agents/<name>/` (keeping config writes 100% offline verbatim and obeying the AST import boundaries in `internal/arch_boundary_test.go`), wire it in `cmd/agent-onboard/`, and add co-located subpackage tests.
-- **Public releases are stable-only**: Tagged releases accept strict `vX.Y.Z` only; candidate builds (`vX.Y.Z-dev`) are strictly for internal verification and never published to public channels.
-- **AI collaboration rules**: Follow [AGENTS.md](AGENTS.md) and `.agents/rules/*.md` (orthogonal module boundaries, zero-trace testing hygiene, and Engine anti-bloat ratchets).
+<details>
+<summary>Package layout & contributor guidelines</summary>
 
-## Security & Verification
+Contributors and AI agents should start with [AGENTS.md](AGENTS.md), [HANDOFF.md](HANDOFF.md), [product-decisions.md](docs/product-decisions.md), [engineering-roadmap.md](docs/engineering-roadmap.md), and `.agents/rules/*.md` (AST orthogonal import boundaries, zero-trace testing hygiene, and `Engine` anti-bloat ratchets). Historical audits live in `docs/audit/`, [architecture.md](docs/architecture.md) is archived/on hold, and upstream source health & multi-platform torture testing SOPs live in [docs/source-maintenance.md](docs/source-maintenance.md).
 
-- **Open-source GitHub Actions builds & mandatory SHA-256 verification**: Every stable release binary (`vX.Y.Z`) is compiled directly in public [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) from tagged source commits with published `checksums.txt` and `manifest.json` SHA-256 digests.
-- **Privacy**: This program does not transmit telemetry or personal data to any networked system unless specifically requested by the user. API keys are stored strictly on the local machine (`~/.codex/config.toml`, `~/.claude/settings.json`, `~/.gemini/config/config.json`, and the `0600` vault `<AppHome>/profiles`), and are never uploaded or logged.
-- **Reporting security issues**: Please report suspected vulnerabilities via [GitHub Security Advisories](https://github.com/dingjiai/agent-onboard/security/advisories/new) (or open a minimal issue without posting secrets/exploits if private reporting is unavailable).
-- **Uninstall one program at a time**: Check the location in the uninstall dialog before confirming. Removing the last assistant leaves Node.js and Git in place. Only `PATH` entries exclusive to the selected program are removed.
+```text
+cmd/agent-onboard/         Composition root, console/signal lifecycle, GUI error recovery, post-exit self-delete hook
+internal/
+  cli/                     Single-pass CLI parser, secret-flag guards, bilingual subcommands & interactive menu
+  gui/                     Loopback-authenticated native WebView2 workbench (3-agent nav, inline target switch, 7-check audit canvas, log drawer)
+  catalog/                 GlobalCatalog components, TargetRecipe definitions, Required/Recommended dep evaluation
+  engine/                  Wires operations and coordinates sign-in, rollback, and single-item uninstall
+  inspect/                 Read-only environment detection, version/update checks, and doctor reports
+  setup/                   Runtime & target install/update/uninstall, state.json, managed PATH (zero user config writes)
+  cfgflow/                 100% offline verbatim config save, out-of-box presets, 0600 vault, Official OAuth/API-Key switching
+  netprobe/                Pure in-memory active probing & 7-check model protocol audit (zero disk writes)
+  launch/                  Binary/dep checks, workspaces, modern terminal/app launch, child-process env injection
+  agent/                   Adapter contract, declarative Meta, and Registry
+  agents/{codex,claude,antigravity}/ First-class target adapters (codex-cli / codex-app / claude-cli / antigravity-cli)
+  selfupdate/              Strict SemVer 2.0.0, per-hop HTTPS redirect policy, atomic self-update
+  config/                  encoding/json & go-toml/v2 lossless merge, .corrupt rescue, atomic commit
+  profile/                 Local 0600 private API Key vault (<AppHome>/profiles/<auth_scope>.json)
+  install/                 Portable Node.js LTS / PortableGit / PowerShell 7, Antigravity native installer, msstore & macOS .app drivers
+  detect/                  Read-only OS, proxy, clock, mirror, Win32 PE, AppX/MSIX, and macOS .app detection
+  provider/ & verify/      BaseURL transport classification, OpenAI/Anthropic/Gemini probing, model discovery & 7-check protocol audit
+  download/ & netutil/     Resumable SHA-256 fetcher, quota-guarded extractor, mirror racing & dead WinINET proxy fallback
+  cmdutil/ & state/        Win32 JobObject / Unix pgid process-tree runner, v3 flat state store & disk rebuild
+  i18n/, ui/, fsutil/, redact/ Bilingual catalog & terminal UX, atomic writes/locks/containment, unified redaction
+scripts/, web/, winres/    install.ps1 & install.sh, release/R2 builders, Cloudflare Worker, 3-platform bench suite, PE resources
+```
 
-## FAQ & Windows Common Issues
+- **Adding a new AI assistant**: Register metadata & recipe in `internal/catalog/` → implement `agent.Adapter` and offline verbatim `config.Writer` under `internal/agents/<name>/` (obeying `internal/arch_boundary_test.go`) → wire in `cmd/agent-onboard/` → add co-located isolated unit tests.
+- **Stable-only public releases**: Tagged releases accept strict `vX.Y.Z` only; candidate builds stay internal.
 
-**How do I install OpenAI Codex CLI, Claude Code, and Antigravity CLI on Windows without WSL or admin rights?**
-Run `irm https://get.dingjiai.com | iex` in Windows PowerShell or double-click `agent-onboard.exe`. All managed runtimes and CLIs install strictly in user space under `%LOCALAPPDATA%\agent-onboard` and update user-level `HKCU\Environment\Path` only — no WSL and no UAC elevation required.
-
-**How does `agent-onboard` fix the missing Git Bash error for Claude Code on Windows?**
-`agent-onboard` automatically detects any existing system Git Bash; if missing, simply click the `+ Git` recommended-dependency pill on the Claude Code card in the GUI workbench (no admin rights required) to download and SHA-256 verify PortableGit into `%LOCALAPPDATA%\agent-onboard`. When launching a Claude Code terminal from the GUI workbench, `agent-onboard` dynamically detects `bash.exe` on disk and injects `CLAUDE_CODE_GIT_BASH_PATH` strictly into the child terminal process's in-memory environment — never writing it to `~/.claude/settings.json`.
-
-**How do I safely configure and test a third-party OpenAI / Anthropic / Gemini-compatible BaseURL and API Key?**
-Saving configuration (GUI Save or `agent-onboard configure`) is **100% offline verbatim** with zero HTTP requests or URL rewriting, merging non-destructively via atomic writes. Clicking `⚡ Test` in the GUI or running `agent-onboard verify` performs a **pure in-memory active probe** (URL/auth detection, model discovery, minimal live dialogue check, and HTTP 402/quota diagnosis) without modifying any config files on disk.
-
-**Is my API Key safe? Are there built-in commercial relays or telemetry?**
-`agent-onboard` is MIT open-source, completely vendor-neutral, and collects zero telemetry. API keys are stored strictly on your local machine and never uploaded or logged; all downloads enforce 64-hex SHA-256 verification.
-
-**Can I use my official ChatGPT / Claude / Google Antigravity subscription instead of a third-party API Key?**
-Yes. Codex third-party credentials are physically isolated in `config.toml` without touching `auth.json`. Run `agent-onboard login` (or use the GUI) to snapshot your active API Key into the local private vault and switch to Official OAuth in `<10ms`, and switch back to your saved API Key anytime without re-entering credentials or re-logging in (`--relogin` forces a fresh sign-in after a 3.5s reachability/geo-block preflight).
-
-**Can I remove agent-onboard and keep my assistants?**
-Yes. Choose **agent-onboard** in the uninstall dialog or run `agent-onboard uninstall --target self`. This removes the installed tool and the running standalone copy, not your assistants, dependencies, configs, credentials, or work.
+</details>
 
 ## License
 

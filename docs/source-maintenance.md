@@ -20,13 +20,13 @@ All mirror pools and pinned release baselines live in one Single Source of Truth
 2. Every npm registry (`DefaultNpmRegistries` → `/-/ping` and `/@openai/codex/latest`).
 3. Every Node.js mirror (`DefaultNodeMirrors` → `index.json` and 64-byte Range `GET` on the pinned release archive using `User-Agent: agent-onboard/1.0`).
 4. Every PortableGit and PowerShell 7 mirror (`DefaultGitMirrors` / `DefaultPwshMirrors` → pinned release artifacts).
-5. Antigravity CLI release manifests (`windows_amd64`, `linux_amd64`, `darwin_arm64`) and Codex App direct MSIX.
+5. Antigravity CLI release manifests (`windows_amd64`, `linux_amd64`, `darwin_arm64`), Codex App direct Windows MSIX, and macOS Sparkle `appcast.xml` / `Codex.dmg` (in `check-sources.sh`).
 
 ### When a Source Fails
 - **DNS NXDOMAIN / permanent 404 / WAF 418**: Remove or replace the dead URL in `internal/catalog/catalog.go`, re-run `scripts/check-sources.ps1`, and run `go test ./internal/catalog ./internal/install ./internal/detect`.
 - **Upgrading pinned Node / Git / Pwsh versions**: Update the pinned version/tag + verified SHA-256 constants in `internal/catalog/catalog.go`, then re-run `scripts/check-sources.ps1` across all mirrors before committing.
 
-## 2. Full Pre-Release Torture Suite (Windows Sandbox + Linux — Before Major Releases)
+## 2. Full Pre-Release Torture Suite (Windows Sandbox + Linux + macOS — Before Major Releases)
 
 The reusable multi-furnace real-world test harness lives in [`scripts/bench/`](../scripts/bench/):
 
@@ -41,6 +41,12 @@ The reusable multi-furnace real-world test harness lives in [`scripts/bench/`](.
 - **Linux-only run** (supports WSL Ubuntu/Debian or Docker `ubuntu:24.04` automatically): Double-click `scripts/bench/3-仅Linux全量压测-wsl.cmd` or run:
   ```powershell
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bench/run-bench.ps1 -Profile full -Furnaces linux
+  ```
+- **macOS native run** (Bash 3.2 compatible, zero Homebrew/PowerShell required, strict host-isolation & zero-mutation audit): Double-click `scripts/bench/4-macOS压测-macos.command` or run:
+  ```sh
+  bash scripts/bench/run-bench-macos.sh --profile smoke
+  # Full matrix (add --live-codex-app on networks with OpenAI CDN access to verify live Apple codesign):
+  bash scripts/bench/run-bench-macos.sh --profile full
   ```
 
 Compiled test payloads (`scripts/bench/payload/`) and raw run telemetry (`scripts/bench/runs/`) are gitignored so the repository stays clean.
