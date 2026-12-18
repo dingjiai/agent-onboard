@@ -776,7 +776,7 @@ while [ "$round" -le "$MIRROR_ROUNDS" ]; do
     done
     start_proxy -block-hosts "$block_list"
     run_case "mac-r${round}-node-${nh}" "mirror-node" "node+codex-cli" "$nh" "single-mirror" "$round" 1 1 \
-      env HTTP_PROXY="http://$PROXY_ADDR" HTTPS_PROXY="http://$PROXY_ADDR" "$EXE" install --target codex-cli
+      env HTTP_PROXY="http://$PROXY_ADDR" HTTPS_PROXY="http://$PROXY_ADDR" "$HELPER" run-timeout -sec 240 -- "$EXE" install --target codex-cli
   done
 
   for npmh in $NPM_HOSTS; do
@@ -788,7 +788,7 @@ while [ "$round" -le "$MIRROR_ROUNDS" ]; do
     done
     start_proxy -block-hosts "$block_list"
     run_case "mac-r${round}-npm-${npmh}-codex" "mirror-npm" "codex-cli" "$npmh" "single-mirror" "$round" 1 1 \
-      env HTTP_PROXY="http://$PROXY_ADDR" HTTPS_PROXY="http://$PROXY_ADDR" "$EXE" install --target codex-cli
+      env HTTP_PROXY="http://$PROXY_ADDR" HTTPS_PROXY="http://$PROXY_ADDR" "$HELPER" run-timeout -sec 240 -- "$EXE" install --target codex-cli
   done
   round=$((round + 1))
 done
@@ -805,7 +805,7 @@ run_case "mac-deadproxy-update-check" "network-proxy" "self" "" "dead-proxy-refu
 reset_app_state 0
 start_proxy -latency-ms 500 -throttle-kbps 400 -drop-first-kb 512 -drop-count 1
 run_case "mac-flaky-drop-install-codex" "network-flaky" "codex-cli" "domestic-race" "latency500ms-drop1" 1 1 1 \
-  env HTTP_PROXY="http://$PROXY_ADDR" HTTPS_PROXY="http://$PROXY_ADDR" "$EXE" install --target codex-cli
+  env HTTP_PROXY="http://$PROXY_ADDR" HTTPS_PROXY="http://$PROXY_ADDR" "$HELPER" run-timeout -sec 240 -- "$EXE" install --target codex-cli
 [ -n "$PROXY_PID" ] && kill "$PROXY_PID" 2>/dev/null || true
 PROXY_PID=""
 

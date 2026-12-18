@@ -370,7 +370,7 @@ for round in $(seq 1 "$MIRROR_ROUNDS"); do
     done
     start_proxy 18910 -block-hosts "$block_list"
     run_case "wsl-r${round}-node-${nh}" "mirror-node" "node+codex-cli" "$nh" "single-mirror" "$round" 1 1 \
-      env HTTP_PROXY="http://127.0.0.1:18910" HTTPS_PROXY="http://127.0.0.1:18910" "$EXE" install --target codex-cli
+      env HTTP_PROXY="http://127.0.0.1:18910" HTTPS_PROXY="http://127.0.0.1:18910" timeout 240 "$EXE" install --target codex-cli
   done
 
   for npmh in "${NPM_HOSTS[@]}"; do
@@ -382,7 +382,7 @@ for round in $(seq 1 "$MIRROR_ROUNDS"); do
     done
     start_proxy 18911 -block-hosts "$block_list"
     run_case "wsl-r${round}-npm-${npmh}-codex" "mirror-npm" "codex-cli" "$npmh" "single-mirror" "$round" 1 1 \
-      env HTTP_PROXY="http://127.0.0.1:18911" HTTPS_PROXY="http://127.0.0.1:18911" "$EXE" install --target codex-cli
+      env HTTP_PROXY="http://127.0.0.1:18911" HTTPS_PROXY="http://127.0.0.1:18911" timeout 240 "$EXE" install --target codex-cli
   done
 done
 
@@ -395,7 +395,7 @@ run_case "wsl-deadproxy-update-check" "network-proxy" "self" "" "dead-proxy-refu
 reset_app_state 0
 start_proxy 18912 -latency-ms 500 -throttle-kbps 400 -drop-first-kb 512 -drop-count 1
 run_case "wsl-flaky-drop-install-codex" "network-flaky" "codex-cli" "domestic-race" "latency500ms-drop1" 1 1 1 \
-  env HTTP_PROXY="http://127.0.0.1:18912" HTTPS_PROXY="http://127.0.0.1:18912" "$EXE" install --target codex-cli
+  env HTTP_PROXY="http://127.0.0.1:18912" HTTPS_PROXY="http://127.0.0.1:18912" timeout 240 "$EXE" install --target codex-cli
 [ -n "$PROXY_PID" ] && kill "$PROXY_PID" 2>/dev/null || true
 PROXY_PID=""
 

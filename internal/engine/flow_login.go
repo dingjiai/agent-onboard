@@ -308,7 +308,7 @@ func (e *Engine) RunLoginCLIFromMenu(ctx context.Context, opts OfficialLoginOpti
 	res, err := e.RunOfficialLogin(ctx, opts)
 	if err == nil && opts.PrepareOnly && res != nil {
 		if res.CleanedConflict {
-			e.UI.OK(i18n.T("已备份并清理冲突的第三方 API Key/BaseURL 配置。", "Backed up and cleared conflicting third-party API Key/BaseURL settings."))
+			e.UI.OK(i18n.T("已清理冲突的第三方 API Key/BaseURL 配置。", "Cleared conflicting third-party API Key/BaseURL settings."))
 		} else {
 			e.UI.OK(i18n.T("未检测到冲突的第三方密钥配置，已就绪。", "No conflicting third-party key settings detected; ready."))
 		}

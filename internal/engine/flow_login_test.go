@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/launch"
 	"github.com/dingjiai/agent-onboard/internal/netprobe"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
@@ -623,5 +625,51 @@ func TestRunOfficialLoginBlocksWhenCodexAppRunningWithoutTouchingDisk(t *testing
 	})
 	if prepErr != nil || prepRes == nil || prepRes.AgentID != catalog.ComponentCodexApp {
 		t.Fatalf("PrepareOnly should not be blocked when Codex App is running: res=%+v err=%v", prepRes, prepErr)
+	}
+}
+
+func TestRunLoginCLIPrepareOnlyClearedConflictWording(t *testing.T) {
+	origLocale := i18n.Current()
+	t.Cleanup(func() { i18n.Set(origLocale) })
+
+	for _, tc := range []struct {
+		locale string
+		want   string
+		forbid string
+	}{
+		{locale: "zh-CN", want: "已清理冲突的第三方 API Key/BaseURL 配置。", forbid: "已备份"},
+		{locale: "en-US", want: "Cleared conflicting third-party API Key/BaseURL settings.", forbid: "Backed up"},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			i18n.Set(tc.locale)
+			eng := newLoginTestEngine(t)
+			var out, errOut bytes.Buffer
+			eng.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+
+			cw := codex.NewCodexWriter(eng.AgentHomes["codex"])
+			if _, err := cw.Write(config.WriteOptions{
+				BaseURL:  "https://relay.example.com/v1",
+				APIKey:   "sk-relay",
+				Model:    "gpt-5.4",
+				TargetOS: "windows",
+			}); err != nil {
+				t.Fatalf("seed codex config: %v", err)
+			}
+
+			if err := eng.RunLoginCLI(context.Background(), OfficialLoginOptions{
+				AgentID:          catalog.ComponentCodexCLI,
+				PrepareOnly:      true,
+				SkipNetworkProbe: true,
+			}); err != nil {
+				t.Fatalf("RunLoginCLI(PrepareOnly) failed: %v", err)
+			}
+			got := out.String()
+			if !strings.Contains(got, tc.want) {
+				t.Fatalf("expected output to contain %q, got %q", tc.want, got)
+			}
+			if strings.Contains(got, tc.forbid) {
+				t.Fatalf("output must not contain obsolete backup wording %q, got %q", tc.forbid, got)
+			}
+		})
 	}
 }
