@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
-	"path/filepath"
+	"path"
 	"runtime"
 	"strings"
 	"time"
@@ -83,11 +83,12 @@ func FirstVersionLine(stdout, stderr []byte) string {
 }
 
 func isCodexProbeBinary(name string) bool {
-	base := strings.TrimSpace(filepath.Base(strings.TrimSpace(name)))
-	if base == "" {
+	norm := strings.ReplaceAll(strings.TrimSpace(name), `\`, "/")
+	base := path.Base(norm)
+	if base == "" || base == "." || base == "/" {
 		return false
 	}
-	ext := filepath.Ext(base)
+	ext := path.Ext(base)
 	return strings.EqualFold(strings.TrimSuffix(base, ext), "codex")
 }
 
