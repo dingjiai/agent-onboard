@@ -1,7 +1,7 @@
 # macOS Codex App 一等公民化与 macOS 全量压测方案（A/B 组 + 外部审计修订版）
 
-> 日期：2026-12-18  
-> 状态：**Gate 0 实测已闭环并定稿，进入分批代码落地阶段**  
+> 日期：2026-12-19
+> 状态：**目标一与目标二已全部落地，并完成 Windows 11 沙盒（smoke + full）与真实 Apple Silicon Mac（M6 / macOS 27.2.1 无 VPN）双轮实机闭环**
 > 约束基线：[AGENTS.md](../AGENTS.md)、[architecture-decoupling.md](../.agents/rules/architecture-decoupling.md)、[anti-bloat.md](../.agents/rules/anti-bloat.md)、[testing-hygiene.md](../.agents/rules/testing-hygiene.md)、[product-decisions.md](product-decisions.md)
 
 ---
@@ -241,3 +241,20 @@ catalog (纯静态元数据: Platforms=["windows","darwin/arm64"], EffectiveDriv
 
 ### 回退策略
 - 本方案**不修改 `state.json` Schema 版本号**（仍为 v3）、**不修改用户配置文件格式**、**不新增第三方依赖**、**不改动 Windows GUI/MSStore 既有路径**；任何阶段如需回退，直接 `git revert` 对应提交即可无损还原。
+
+---
+
+## 7. 真机实测验收记录（2026-12-18 ～ 2026-12-19）
+
+### 7.1 真实 Apple Silicon Mac（M6 / 16 GB / macOS 27.2.1 `arm64` / 无 VPN）
+- **第一轮（`cccda0b`，`smoke --skip-build`）**：`59/69 PASS`、`0` 密钥泄露、`0` 宿主变更；暴露 1 项真实产品细节（安装自检 `codex --version` 由 OpenAI 二进制在 `~/.codex/tmp/arg0-macos` 下创建 `.lock` 与指向 `npm.staging` 的悬空软链）及 2 项压测脚本问题（`config_fingerprint` 空目录多拼换行符误报 6 例、`flaky` 400 KB/s 下 ~206 MB 组合包超出 240s）。
+- **修复后第二轮（`cd0297a`，`smoke --skip-build`）**：`66/69 PASS (95.65%)`、**`0` 配置越权、`0` 密钥泄露、`0` 宿主变更**；`codex-app` 15/15、`selfupdate` 5/5、`configure`/`verify`/`login` 13/13、`dirty-config`/`dirty-system` 7/7、`macos-pty` 1/1、4 个 Node 镜像 4/4（`npmmirror` 25.5s / 腾讯 25.7s / 清华 25.1s / `nodejs.org` 87.3s）、`soak` 2/2（`npm-cache = 0.00 MB`）全部通过；单独隔离复测确认 `install --target codex-cli` 后 `$HOME/.codex` 彻底不创建（`No such file or directory`）。剩余 3 例超时均为无 VPN 客观网络限速（`antigravity-cli` 14 KB/s、`registry.npmjs.org` 单源，及 `flaky` 400 KB/s 预算，已统一对齐至 `600 KB/s` + `600s`）。
+- **人工真机体验（隔离 `HOME`）**：无 VPN 线上执行 `scripts/install.sh --no-launch` 成功拉取并校验 `v0.2.24`（`darwin/arm64`）；交互主菜单完整渲染 4 个一等公民；实时查新、交互安装与单项卸载（卸载 `Codex CLI` 保留 `Node.js v26.15.1`）以及 `gui` 跨平台拦截提示全部通过；退机前已清理全部临时目录并复核 `HOST_CLEAN`。
+
+### 7.2 Windows 11 沙盒全量基线（`smoke` + `full`）
+- **`smoke`（`run-20261218-211413-smoke`）**：`109/112 PASS (97.32%)`、`2` 预期 `WARN`（沙盒无 Appx 服务的 `codex-app` + 模拟杀毒锁目录）、`1` `FAIL`（`f3a-flaky`）、`0` 密钥泄露、`0` 配置越权。
+- **`full`（`run-20261218-215834-full`）**：`173/176 PASS (98.30%)`、73/73 全镜像源 100% 通过、8/8 长稳循环（每轮 `disk_delta_mb = 0.006`、`npm_cache_mb = 0`、PATH 无漂移）、`0` 密钥泄露、`0` 配置越权；唯一 `FAIL` 为 `f3a-flaky` 因 `@openai/codex` 包体增至 ~170 MB 撞到 `npm.go` 原 5 分钟单源超时，已在 `cd0297a` 将单源超时放宽至 `10m` 并对齐弱网压测预算。
+
+### 7.3 仍保留未测项
+- 海外网络下 macOS `bash scripts/bench/run-bench-macos.sh --profile full --live-codex-app`（真实 712 MB OpenAI CDN 下载 + Apple 公证 `codesign` 验签）。
+- Intel Mac（`darwin/amd64`）实机隐藏与前置拦截复核（单测与交叉构建已覆盖）。

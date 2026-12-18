@@ -1,6 +1,6 @@
 # agent-onboard 工程交接
 
-**2026-12-16：主路线图第一至第九阶段（1A～9D）已全部工程收口并完成本地隔离与 Windows 11 沙盒复测。** 当前 `main` 分支在 `v0.2.18`（`5edb87d`）之后已累积第八阶段（8A/8B/8C 性能基线与 13 项沙盒缺陷根治）及第九阶段（9A 测试独立、9B 六平台 CI 矩阵、9C 正式版单渠道收敛、9D 文档对齐）提交，待推送远端触发三平台 CI 并视需打下一正式版 Tag；剩余尾项见下方清单。
+**2026-12-19：主路线图第一至第九阶段（1A～9D）、macOS `codex-app` 一等公民化及 Windows 沙盒 / 真实 Apple Silicon Mac（M6, macOS 27.2.1）无 VPN 全量压测已全部工程收口并准备发布 `v0.2.25`。** 剩余可选评估与真机人工尾项见下方清单。
 
 新会话可以直接从这句话开始：
 
@@ -41,6 +41,7 @@ git diff --stat HEAD
 | `5edb87d` | 第七阶段（7A～7C + Go 1.23 `gofmt` 修复，`v0.2.18` 正式发布、三平台 CI 全绿）：Windows 平台调用复用 `x/sys` 保留回退、`path_rc.go` 与 `install.sh` 防吞行状态机与原子写回、Linux 交互前台启动与信号/GUI 隔离、消除 `install` 对 `selfupdate` 版本转发并固化不可合并反例。 |
 | `363d2d4`、`5d6252a`、`3a40fa6` | 第八阶段（8A～8C）：宿主机 + Windows 11 沙盒多轮全功能基线，五波次根治 13 项实测缺陷（`GUI_WORKER` 弹窗挂死、`probeAllComponentsOnce` 并发探测提速 ~2x、`npm-cache` 344.9 MiB→0 MiB 清理、Claude Node `>=22` 门槛统一、死代理 `update --check` 6s→37ms、S6 权限封装、429 限流与 Antigravity 下载错误硬化）。 |
 | `15fba59`、`0ff3261`、`e6c2519` + 9D | 第九阶段（9A～9D）：清理 `server_test.go` 脆弱 JS 源码表达式断言并验证无宿主 `npm` 独立单测；CI 补齐 6 平台交叉 `vet`/`build` 并去除三 runner 重复轮次；发布流程与 R2/Worker 收敛为正式版单渠道并补齐 R2 防降级；全面对齐中英文文档、帮助文案与历史审计归档头标。 |
+| `2644bf1`、`d7fa683`、`cd0297a`（`v0.2.24`→`v0.2.25`） | macOS Apple Silicon `codex-app` 一等公民化 + 零污染 macOS 压测套件；完成 Windows 11 沙盒 `smoke`（109/112 PASS，0 泄漏/0 越权）与 `full`（173/176 PASS，73/73 镜像源全绿、8/8 长稳 `npm-cache=0`），以及真实 M6 macOS 27.2.1 无 VPN 两轮实测（59/69→修复后 66/69 PASS，0 越权/0 泄漏，`codex-app` 15/15 全绿、`install.sh`/交互菜单/单项卸载真机通过）；根治 `codex --version` 探测创建 `~/.codex/tmp/arg0-macos` 悬空软链并放宽 `npm.go` 单源超时至 10m。 |
 
 ## 剩余可选尾项与真机验收清单
 
@@ -53,8 +54,8 @@ git diff --stat HEAD
    - 各软件安装渠道长期对照（Node / Git / PowerShell / WT / Codex App 及三款助手的官方原生、便携、Store 路线评估）。
 2. **真机与远端发布尾项**：
    - **推送远端验证 CI**：推送 `main` 后确认 GitHub Actions 三平台 CI（含新增 6 平台交叉检查、JS/Shell 语法检查及 PS 5.1/7+ 完整交付测试）全绿；
-   - **Windows 真实 WebView2 人工点击全闭环**：在干净可回滚 Windows 沙盒/VM 里用鼠标完整跑通「一键安装 → 配置 API Key / 官方登录 → 检测 → 启动助手对话「你好」→ 单独卸载 → 副本漂移拦截与 UAC 取消弹窗」；
-   - **真实 Linux / macOS 终端手工实测**：验证第 7 阶段新增的 Linux 前台启动实时按键体验（`Ctrl-C` / `SIGTERM`），以及 macOS 真实 `Terminal.app` 自动化权限（`-1743`）与 `scripts/install.sh` 真机流程。
+   - **Windows 真实 WebView2 人工点击与非沙盒 Appx 闭环**：在干净可回滚 Windows VM 里用鼠标完整跑通「一键安装（含真实 `Add-AppxPackage` 安装 `codex-app`）→ 配置 API Key / 官方登录 → 检测 → 启动助手对话「你好」→ 单独卸载 → 副本漂移拦截与 UAC 取消弹窗」；
+   - **海外网络 / Linux 真机补测**：在可访问 OpenAI CDN 的 macOS 环境补跑 `bash scripts/bench/run-bench-macos.sh --profile full --live-codex-app`（验证真实 712 MB 下载与 Apple 公证 `codesign`），并在真实 Linux 终端验证第 7 阶段前台启动实时按键体验（`Ctrl-C` / `SIGTERM`）。
 
 **换机防坑提醒**：CI 按 [go.mod](go.mod) 使用 Go 1.23，若新电脑安装了更高版本 Go（如 Go 1.26/1.27），提交前建议同时用 `GOTOOLCHAIN=go1.23.6` 核对 `gofmt -l .`，避免高/低版本 `gofmt` 缩进差异导致 CI 失败。
 
