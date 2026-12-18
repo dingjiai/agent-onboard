@@ -92,7 +92,8 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 		displayName = adapter.Meta().DisplayName
 	}
 	isRuntime := hasSpec && spec.Role == catalog.RoleRuntime
-	isStoreApp := hasSpec && spec.Driver == catalog.DriverMSStore
+	effDriver := spec.EffectiveDriver(e.resolvedTargetOS())
+	isStoreApp := hasSpec && (effDriver == catalog.DriverMSStore || effDriver == catalog.DriverMacApp)
 
 	summary, err := e.InspectDeviceWithOptions(ctx, InspectOptions{ComponentsOnly: true})
 	if err != nil {

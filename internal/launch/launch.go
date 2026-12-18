@@ -591,10 +591,14 @@ func (r *Runner) launchDesktopAppDetailed(ctx context.Context, adapter agent.Ada
 		}
 	}
 	if lErr != nil {
+		fix := i18n.Tf("请尝试从开始菜单手动打开 %s。", "Try opening %s manually from the Start menu.", meta.DisplayName)
+		if strings.EqualFold(r.targetOS(), "darwin") {
+			fix = i18n.Tf("请尝试从「应用程序」（~/Applications）或聚焦搜索（Spotlight）手动打开 %s。", "Try opening %s manually from Applications (~/Applications) or Spotlight.", meta.DisplayName)
+		}
 		return LaunchResult{}, &ui.UserError{
 			Title: i18n.Tf("启动 %s 失败", "Failed to launch %s", meta.DisplayName),
 			Cause: lErr.Error(),
-			Fix:   []string{i18n.Tf("请尝试从开始菜单手动打开 %s。", "Try opening %s manually from the Start menu.", meta.DisplayName)},
+			Fix:   []string{fix},
 		}
 	}
 	return LaunchResult{Target: loc, FocusedExisting: focusedExisting}, nil
@@ -792,9 +796,16 @@ func (r *Runner) checkRequiredDeps(ctx context.Context, targetID string) error {
 		return nil
 	}
 	targetOS := r.targetOS()
+	targetArch := strings.TrimSpace(r.TargetArch)
+	if targetArch == "" && r.DetectOpts != nil && r.DetectOpts.OSOverride != nil {
+		targetArch = strings.TrimSpace(r.DetectOpts.OSOverride.GOARCH)
+	}
+	if targetArch == "" {
+		targetArch = runtime.GOARCH
+	}
 	for _, dep := range recipe.RequiredDeps {
 		spec, hasSpec := catalog.GetComponent(dep.ComponentID)
-		if !hasSpec || !spec.SupportsPlatform(targetOS) {
+		if !hasSpec || !spec.SupportsTarget(targetOS, targetArch) {
 			continue
 		}
 		pr := r.ProbeComponentFn(ctx, dep.ComponentID)

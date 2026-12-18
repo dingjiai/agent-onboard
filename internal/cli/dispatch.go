@@ -184,6 +184,14 @@ func printPostInstallHint(eng *engine.Engine, targetID string) {
 		return
 	}
 	if recipe.Kind == catalog.TargetKindApp {
+		if effectiveTargetOS(eng) == "darwin" {
+			eng.UI.Info(i18n.Tf(
+				"提示：安装完成后，可在「应用程序」（~/Applications）或聚焦搜索（Spotlight）中直接打开 %s。",
+				"Tip: Open %s from Applications (~/Applications) or Spotlight.",
+				recipe.DisplayName,
+			))
+			return
+		}
 		eng.UI.Info(i18n.Tf(
 			"提示：安装完成后，可从开始菜单直接打开 %s。",
 			"Tip: Open %s directly from the Start menu.",

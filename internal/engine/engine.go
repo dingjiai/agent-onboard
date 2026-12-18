@@ -513,6 +513,10 @@ func (e *Engine) launchRunner() *launch.Runner {
 	}
 }
 func (e *Engine) setupRunner() *setup.Runner {
+	var homeFn func() (string, error)
+	if e.WorkspacePaths != nil {
+		homeFn = e.WorkspacePaths.UserHomeDirFn
+	}
 	return &setup.Runner{
 		Version: e.Version, UI: e.UI, Registry: e.registry(), AppHome: e.AppHome, AgentHomes: e.AgentHomes, AgentHomeRoot: e.AgentHomeRoot,
 		HTTPClient: e.HTTPClient, NodeMirrorBase: e.NodeMirrorBase, GitMirrorBase: e.GitMirrorBase, GitSHA256Override: e.GitSHA256Override,
@@ -520,7 +524,7 @@ func (e *Engine) setupRunner() *setup.Runner {
 		UpdateBaseURL: e.UpdateBaseURL, UpdateBases: e.UpdateBases, UpdateManifestURL: e.UpdateManifestURL,
 		AllowLoopbackHTTP: e.AllowLoopbackHTTP, TargetOS: e.resolvedTargetOS(), TargetArch: e.resolvedTargetArch(),
 		PathStore: e.PathStore, MachinePathStore: e.MachinePathStore, CmdRunner: e.Runner, GitExtractFn: e.GitExtractFn,
-		DetectOpts: e.DetectOpts, ProxyOverride: e.ProxyOverride, LookupEnvFn: e.LookupEnvFn, NowFn: e.NowFn, ExePathFn: e.ExePathFn,
+		DetectOpts: e.DetectOpts, ProxyOverride: e.ProxyOverride, LookupEnvFn: e.LookupEnvFn, UserHomeDirFn: homeFn, NowFn: e.NowFn, ExePathFn: e.ExePathFn,
 		DeferredSelfDeleteFn: e.DeferredSelfDeleteFn, CodexAppInstallerFn: e.CodexAppInstallerFn, StoreAppInstallerFn: e.StoreAppInstallerFn,
 		WithLock: e.withInstanceLock, EmitProxyOnce: e.emitProxyNoticeOnce,
 		PreflightFn: func(ctx context.Context, id string, verbose bool) (*detect.Report, map[string]*agent.DetectResult, error) {

@@ -226,3 +226,18 @@ func TestFallbackFromDiskDiscoversAntigravityNativeManifest(t *testing.T) {
 		t.Fatalf("antigravity-cli PathEntries = %v, want [%s]", tg.PathEntries, agyDir)
 	}
 }
+
+func TestInstallKindForMacAppAndFallbackFromDiskDarwin(t *testing.T) {
+	if got := InstallKindForDriver("macos-app"); got != InstallKindMacApp {
+		t.Fatalf("InstallKindForDriver(macos-app) = %q, want %q", got, InstallKindMacApp)
+	}
+	dir := t.TempDir()
+	// Even if a stray agents/codex-app/npm folder exists on darwin, FallbackFromDiskForOS must NOT classify codex-app as npm.
+	if err := os.MkdirAll(filepath.Join(dir, "agents", "codex-app", "npm"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st := FallbackFromDiskForOS(dir, "darwin", "0.2.0", []string{"codex-app"})
+	if st.Targets["codex-app"] != nil {
+		t.Fatalf("expected codex-app to be skipped in darwin npm fallback scan, got %+v", st.Targets["codex-app"])
+	}
+}

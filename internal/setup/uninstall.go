@@ -103,15 +103,43 @@ func (r *Runner) uninstallStoreComponent(ctx context.Context, st *state.State, c
 	return nil
 }
 
+func (r *Runner) uninstallMacAppComponent(ctx context.Context, st *state.State, componentID, fallbackLoc string) error {
+	spec, ok := catalog.GetComponent(componentID)
+	if !ok {
+		return fmt.Errorf("unknown macOS app component: %s", componentID)
+	}
+	appPath := strings.TrimSpace(fallbackLoc)
+	if appPath == "" && st != nil && st.Targets[componentID] != nil {
+		appPath = strings.TrimSpace(st.Targets[componentID].InstallDir)
+	}
+	if appPath == "" && r.ProbeComponentFn != nil {
+		if pr := r.ProbeComponentFn(ctx, componentID); pr.Installed {
+			appPath = strings.TrimSpace(pr.Location)
+		}
+	}
+	if err := install.UninstallMacApp(ctx, spec, appPath, r.resolvedUserHome()); err != nil {
+		return err
+	}
+	if st != nil && st.Targets[componentID] != nil {
+		st.RemoveTarget(componentID)
+		if err := state.Save(r.AppHome, st); err != nil {
+			return fmt.Errorf(i18n.T("保存卸载后状态失败：%w", "failed to save state after uninstall: %w"), err)
+		}
+	}
+	return nil
+}
+
 func (r *Runner) uninstallExternalComponent(ctx context.Context, componentID, externalLocation string) error {
 	spec, ok := catalog.GetComponent(componentID)
 	if !ok {
 		return fmt.Errorf("unknown component: %s", componentID)
 	}
 	var err error
-	switch spec.Driver {
+	switch spec.EffectiveDriver(r.targetOS(nil)) {
 	case catalog.DriverMSStore:
 		return r.uninstallStoreComponent(ctx, nil, componentID, externalLocation, spec.Role == catalog.RoleRuntime)
+	case catalog.DriverMacApp:
+		return r.uninstallMacAppComponent(ctx, nil, componentID, externalLocation)
 	case catalog.DriverNpm:
 		err = install.UninstallExternalNpmPackage(ctx, r.AppHome, spec.NpmPackage, spec.BinaryName, externalLocation, r.targetOS(nil), r.CmdRunner)
 	case catalog.DriverAntigravity:
@@ -209,6 +237,9 @@ func (r *Runner) UninstallTargetBinary(ctx context.Context, st *state.State, tar
 		loc := ""
 		if expected != nil {
 			loc = expected.Location
+		}
+		if spec, ok := catalog.GetComponent(targetID); ok && spec.EffectiveDriver(r.targetOS(nil)) == catalog.DriverMacApp {
+			return r.uninstallMacAppComponent(ctx, st, targetID, loc)
 		}
 		return r.uninstallStoreComponent(ctx, st, targetID, loc, false)
 	}

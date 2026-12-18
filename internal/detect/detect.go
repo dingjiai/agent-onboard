@@ -169,14 +169,14 @@ func RunHost(ctx context.Context, opts Options) *Report {
 				Name:   i18n.T("原生架构提示", "Native Architecture"),
 				Status: StatusWarn,
 				Detail: i18n.Tf(
-					"当前正在 %s 宿主机上模拟运行 %s 版本，建议改用原生 windows/%s 版本以获得更好兼容性与性能。",
-					"Running %s binary under emulation on a %s host; use the native windows/%s build for better compatibility and performance.",
-					r.OS.HostArch, r.OS.GOARCH, r.OS.HostArch,
+					"当前正在 %[1]s 宿主机上模拟运行 %[2]s 版本，建议改用原生 %[3]s/%[1]s 版本以获得更好兼容性与性能。",
+					"Running %[2]s binary under emulation on a %[1]s host; use the native %[3]s/%[1]s build for better compatibility and performance.",
+					r.OS.HostArch, r.OS.GOARCH, r.OS.GOOS,
 				),
 				Fix: i18n.Tf(
-					"建议下载并运行原生 windows/%s 版本的 agent-onboard。",
-					"Download and run the native windows/%s build of agent-onboard.",
-					r.OS.HostArch,
+					"建议下载并运行原生 %s/%s 版本的 agent-onboard。",
+					"Download and run the native %s/%s build of agent-onboard.",
+					r.OS.GOOS, r.OS.HostArch,
 				),
 			})
 		}

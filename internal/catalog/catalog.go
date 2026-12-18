@@ -13,6 +13,7 @@ type DriverKind string
 const (
 	DriverNpm         DriverKind = "npm"
 	DriverMSStore     DriverKind = "msstore"
+	DriverMacApp      DriverKind = "macos-app"
 	DriverPortableZip DriverKind = "portable-zip"
 	DriverPortableGit DriverKind = "portable-git"
 	DriverAntigravity DriverKind = "antigravity"
@@ -88,6 +89,14 @@ const (
 
 	AppxNameCodexApp = "OpenAI.Codex"
 	AppxNameWT       = "Microsoft.WindowsTerminal"
+
+	MacAppNameCodexApp        = "Codex.app"
+	MacAppCompatNameChatGPT   = "ChatGPT.app"
+	MacBundleIDCodexApp       = "com.openai.codex"
+	MacTeamIDCodexApp         = "2DC432GLL2"
+	MacAppcastURLCodexApp     = "https://persistent.oaistatic.com/codex-app-prod/appcast.xml"
+	MacMinVersionCodexApp     = "13.0"
+	MacURLOverrideEnvCodexApp = "AGENT_ONBOARD_CODEX_APP_URL"
 )
 
 // Mirror pools for portable runtime downloads and npm registries (single source of truth).
@@ -129,6 +138,16 @@ func NpmRegistryProbeURL(base string) string {
 	return trimmed + "/-/ping"
 }
 
+// MacAppSpec holds macOS .app bundle metadata for components that support DriverMacApp.
+type MacAppSpec struct {
+	AppNames       []string // Allowlisted .app names; AppNames[0] is the canonical managed install name.
+	BundleID       string   // Exact required CFBundleIdentifier.
+	TeamID         string   // Pinned Apple Developer TeamIdentifier.
+	AppcastURL     string   // Default Sparkle appcast.xml feed URL.
+	MinVersion     string   // Fallback minimum macOS product version (e.g. "13.0").
+	URLOverrideEnv string   // Optional environment variable overriding AppcastURL.
+}
+
 // ComponentSpec defines a single component in GlobalCatalog (single source of truth
 // for probing, version comparison, mirror racing, installation, update, and uninstall).
 type ComponentSpec struct {
@@ -157,11 +176,27 @@ type ComponentSpec struct {
 	AppxPackageName     string
 	MainPackageKeywords []string
 	DirectFallbackBase  string
+
+	// macos-app driver metadata (nil for components without a macOS .app bundle)
+	MacApp *MacAppSpec
 }
 
 // SupportsPlatform reports whether this component is applicable on goos (empty means all).
 func (c ComponentSpec) SupportsPlatform(goos string) bool {
-	return supportsPlatform(c.Platforms, goos)
+	return supportsPlatformArch(c.Platforms, goos, "")
+}
+
+// SupportsTarget reports whether this component is applicable on the given OS/architecture pair.
+func (c ComponentSpec) SupportsTarget(goos, goarch string) bool {
+	return supportsPlatformArch(c.Platforms, goos, goarch)
+}
+
+// EffectiveDriver returns the OS-specific installation/probing driver for this component.
+func (c ComponentSpec) EffectiveDriver(goos string) DriverKind {
+	if strings.EqualFold(strings.TrimSpace(goos), "darwin") && c.MacApp != nil && strings.TrimSpace(c.MacApp.BundleID) != "" {
+		return DriverMacApp
+	}
+	return c.Driver
 }
 
 // DepRequirement declares a required runtime dependency and its minimum launch version floor.
@@ -211,19 +246,35 @@ func (t TargetRecipe) ShortDesc() string {
 
 // SupportsPlatform reports whether this target is applicable on goos (empty means all).
 func (t TargetRecipe) SupportsPlatform(goos string) bool {
-	return supportsPlatform(t.Platforms, goos)
+	return supportsPlatformArch(t.Platforms, goos, "")
 }
 
-func supportsPlatform(platforms []string, goos string) bool {
+// SupportsTarget reports whether this target is applicable on the given OS/architecture pair.
+func (t TargetRecipe) SupportsTarget(goos, goarch string) bool {
+	return supportsPlatformArch(t.Platforms, goos, goarch)
+}
+
+func supportsPlatformArch(platforms []string, goos, goarch string) bool {
 	if len(platforms) == 0 {
 		return true
 	}
-	norm := strings.ToLower(strings.TrimSpace(goos))
-	if norm == "" {
+	normOS := strings.ToLower(strings.TrimSpace(goos))
+	if normOS == "" {
 		return true
 	}
+	normArch := strings.ToLower(strings.TrimSpace(goarch))
 	for _, p := range platforms {
-		if strings.EqualFold(strings.TrimSpace(p), norm) {
+		entry := strings.ToLower(strings.TrimSpace(p))
+		if entry == "" {
+			continue
+		}
+		if pOS, pArch, hasSlash := strings.Cut(entry, "/"); hasSlash {
+			if pOS == normOS && (normArch == "" || pArch == normArch) {
+				return true
+			}
+			continue
+		}
+		if entry == normOS {
 			return true
 		}
 	}
@@ -350,12 +401,20 @@ var (
 			DisplayName:         "Codex App",
 			Role:                RoleApp,
 			Driver:              DriverMSStore,
-			Platforms:           []string{"windows"},
+			Platforms:           []string{"windows", "darwin/arm64"},
 			StoreProductID:      StoreProductIDCodexApp,
 			AppxPackageName:     AppxNameCodexApp,
 			MainPackageKeywords: []string{"openai", "codex", "chatgpt"},
 			DirectFallbackBase:  "https://persistent.oaistatic.com/codex-app-prod",
-			DynamicRemoteVer:    true,
+			MacApp: &MacAppSpec{
+				AppNames:       []string{MacAppNameCodexApp, MacAppCompatNameChatGPT},
+				BundleID:       MacBundleIDCodexApp,
+				TeamID:         MacTeamIDCodexApp,
+				AppcastURL:     MacAppcastURLCodexApp,
+				MinVersion:     MacMinVersionCodexApp,
+				URLOverrideEnv: MacURLOverrideEnvCodexApp,
+			},
+			DynamicRemoteVer: true,
 		},
 		ComponentNode: {
 			ID:               ComponentNode,
@@ -462,7 +521,7 @@ var (
 			ShortDescZH:      "OpenAI 官方图形界面桌面端，与 Codex CLI 共用 ~/.codex 配置",
 			ShortDescEN:      "Official OpenAI desktop GUI app sharing ~/.codex config with Codex CLI",
 			Kind:             TargetKindApp,
-			Platforms:        []string{"windows"},
+			Platforms:        []string{"windows", "darwin/arm64"},
 			MainComponentID:  ComponentCodexApp,
 			AuthScope:        AuthScopeCodex,
 			SharedAuthNote:   true,
@@ -601,6 +660,11 @@ func cloneComponent(c ComponentSpec) ComponentSpec {
 	c.Platforms = slices.Clone(c.Platforms)
 	c.Mirrors = slices.Clone(c.Mirrors)
 	c.MainPackageKeywords = slices.Clone(c.MainPackageKeywords)
+	if c.MacApp != nil {
+		cp := *c.MacApp
+		cp.AppNames = slices.Clone(c.MacApp.AppNames)
+		c.MacApp = &cp
+	}
 	if c.PinnedSHA256 != nil {
 		m := make(map[string]string, len(c.PinnedSHA256))
 		for k, v := range c.PinnedSHA256 {

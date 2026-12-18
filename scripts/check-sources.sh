@@ -46,20 +46,37 @@ TOTAL=0
 FAIL=0
 WARN=0
 
+now_ms() {
+  local raw
+  raw="$(date +%s%3N 2>/dev/null || true)"
+  case "$raw" in
+    ''|*[!0-9]*)
+      if command -v perl >/dev/null 2>&1; then
+        perl -MTime::HiRes=time -e 'printf "%.0f\n", time*1000'
+      else
+        echo $(( $(date +%s) * 1000 ))
+      fi
+      ;;
+    *)
+      echo "$raw"
+      ;;
+  esac
+}
+
 probe_url() {
   local group="$1" name="$2" url="$3" mode="$4" optional="${5:-0}"
   TOTAL=$((TOTAL + 1))
-  local extra=()
-  if [ "$mode" = "range" ]; then
-    extra=(-r 0-63)
-  fi
   local t0 t1 ms code rc=0
-  t0="$(date +%s%3N 2>/dev/null || echo $(( $(date +%s) * 1000 )))"
+  t0="$(now_ms)"
   set +e
-  code="$(curl -sS -L -A "$UA" "${extra[@]}" --connect-timeout "$TIMEOUT_SEC" --max-time $((TIMEOUT_SEC + 6)) -o /dev/null -w '%{http_code}' "$url" 2>/dev/null)"
+  if [ "$mode" = "range" ]; then
+    code="$(curl -sS -L -A "$UA" -r 0-63 --connect-timeout "$TIMEOUT_SEC" --max-time $((TIMEOUT_SEC + 6)) -o /dev/null -w '%{http_code}' "$url" 2>/dev/null)"
+  else
+    code="$(curl -sS -L -A "$UA" --connect-timeout "$TIMEOUT_SEC" --max-time $((TIMEOUT_SEC + 6)) -o /dev/null -w '%{http_code}' "$url" 2>/dev/null)"
+  fi
   rc=$?
   set -e
-  t1="$(date +%s%3N 2>/dev/null || echo $(( $(date +%s) * 1000 )))"
+  t1="$(now_ms)"
   ms=$((t1 - t0))
   [ -z "$code" ] && code="000"
 
@@ -115,6 +132,8 @@ for plat in windows_amd64 linux_amd64 darwin_arm64; do
   probe_url "antigravity" "$plat" "${AGY_BASE%/}/${plat}.json" "get" 0
 done
 probe_url "codex-app" "openai-msix" "https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix" "range" 1
+probe_url "codex-app" "openai-mac-appcast" "https://persistent.oaistatic.com/codex-app-prod/appcast.xml" "get" 1
+probe_url "codex-app" "openai-mac-dmg" "https://persistent.oaistatic.com/codex-app-prod/Codex.dmg" "range" 1
 
 echo
 echo "Summary: total=$TOTAL pass=$((TOTAL - FAIL - WARN)) fail=$FAIL warn=$WARN"

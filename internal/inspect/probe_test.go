@@ -143,26 +143,26 @@ func TestFetchRemoteNodeLTSAndOfflineFallback(t *testing.T) {
 	r := &Runner{NodeMirrorBase: srv.URL + "/node", HTTPClient: srv.Client()}
 
 	// Managed outdated Node reports update available against dynamic LTS.
-	ver, avail := r.fetchRemoteComponentUpdate(context.Background(), nodeSpec, ComponentProbeResult{Installed: true, Managed: true, Version: "24.14.0"}, srv.Client(), nil, "windows")
+	ver, avail := r.fetchRemoteComponentUpdate(context.Background(), nodeSpec, ComponentProbeResult{Installed: true, Managed: true, Version: "24.14.0"}, srv.Client(), nil, "windows", "amd64")
 	if ver != "28.2.0" || !avail {
 		t.Fatalf("managed dynamic Node LTS = (%q, %v), want (28.2.0, true)", ver, avail)
 	}
 
 	// External outdated Node reports UpdateAvailable=true uniformly (no Managed fork).
-	extVer, extAvail := r.fetchRemoteComponentUpdate(context.Background(), nodeSpec, ComponentProbeResult{Installed: true, Managed: false, Version: "22.14.0"}, srv.Client(), nil, "windows")
+	extVer, extAvail := r.fetchRemoteComponentUpdate(context.Background(), nodeSpec, ComponentProbeResult{Installed: true, Managed: false, Version: "22.14.0"}, srv.Client(), nil, "windows", "amd64")
 	if extVer != "28.2.0" || !extAvail {
 		t.Fatalf("external outdated Node LTS = (%q, %v), want (28.2.0, true)", extVer, extAvail)
 	}
 
 	// External already-latest Node reports UpdateAvailable=false.
-	extCurVer, extCurAvail := r.fetchRemoteComponentUpdate(context.Background(), nodeSpec, ComponentProbeResult{Installed: true, Managed: false, Version: "28.2.0"}, srv.Client(), nil, "windows")
+	extCurVer, extCurAvail := r.fetchRemoteComponentUpdate(context.Background(), nodeSpec, ComponentProbeResult{Installed: true, Managed: false, Version: "28.2.0"}, srv.Client(), nil, "windows", "amd64")
 	if extCurVer != "28.2.0" || extCurAvail {
 		t.Fatalf("external latest Node LTS = (%q, %v), want (28.2.0, false)", extCurVer, extCurAvail)
 	}
 
 	// Offline/failed Node mirror returns empty LatestVersion and UpdateAvailable=false (no fake pinned fallback).
 	rOffline := &Runner{NodeMirrorBase: srv.URL + "/missing", HTTPClient: srv.Client()}
-	fbVer, fbAvail := rOffline.fetchRemoteComponentUpdate(context.Background(), nodeSpec, ComponentProbeResult{Installed: true, Managed: true, Version: "22.0.0"}, srv.Client(), nil, "windows")
+	fbVer, fbAvail := rOffline.fetchRemoteComponentUpdate(context.Background(), nodeSpec, ComponentProbeResult{Installed: true, Managed: true, Version: "22.0.0"}, srv.Client(), nil, "windows", "amd64")
 	if fbVer != "" || fbAvail {
 		t.Fatalf("offline Node fallback = (%q, %v), want (\"\", false)", fbVer, fbAvail)
 	}
@@ -567,5 +567,90 @@ func TestProbeAllComponentsOnceRunsConcurrently(t *testing.T) {
 	}
 	if elapsed >= 220*time.Millisecond {
 		t.Fatalf("expected concurrent probing far faster than serial sum, took %v", elapsed)
+	}
+}
+
+func TestProbeMacCodexAppDarwinArm64VsAmd64(t *testing.T) {
+	root := t.TempDir()
+	appHome := filepath.Join(root, "app")
+	userHome := filepath.Join(root, "home")
+	sysApps := filepath.Join(root, "sys-apps")
+	t.Setenv(detect.EnvMacOSAppsDir, sysApps)
+
+	// Install a fake Codex.app (com.openai.codex) under ~/Applications/Codex.app.
+	appPath := filepath.Join(userHome, "Applications", catalog.MacAppNameCodexApp)
+	if err := os.MkdirAll(filepath.Join(appPath, "Contents", "MacOS"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appPath, "Contents", "MacOS", "ChatGPT"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appPath, "Contents", "Info.plist"), []byte(`<?xml version="1.0"?><plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.openai.codex</string>
+<key>CFBundleExecutable</key><string>ChatGPT</string>
+<key>CFBundleShortVersionString</key><string>26.1215.22330</string>
+<key>CFBundleVersion</key><string>43690</string>
+</dict></plist>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	arm64OS := detect.OSInfo{GOOS: "darwin", GOARCH: "arm64", HostArch: "arm64", Major: 15, Supported: true}
+	rArm := &Runner{
+		AppHome:        appHome,
+		DetectOpts:     &detect.Options{OSOverride: &arm64OS},
+		WorkspacePaths: &WorkspacePathHooks{UserHomeDirFn: func() (string, error) { return userHome, nil }},
+	}
+	pr := rArm.ProbeComponent(context.Background(), catalog.ComponentCodexApp)
+	if !pr.Installed || pr.Managed || pr.Version != "26.1215.22330" || pr.BundleVersion != "43690" || pr.PackageFullName != catalog.MacBundleIDCodexApp {
+		t.Fatalf("expected unmanaged darwin/arm64 codex-app probe, got %+v", pr)
+	}
+
+	// Mark as managed in state.json -> Managed must become true.
+	st := state.New("0.2.0-test")
+	tg := st.EnsureTarget(catalog.ComponentCodexApp)
+	tg.InstallKind = state.InstallKindMacApp
+	tg.ManagedInstall = true
+	tg.InstallDir = appPath
+	tg.PackageName = catalog.MacBundleIDCodexApp
+	if err := state.Save(appHome, st); err != nil {
+		t.Fatal(err)
+	}
+	pr = rArm.ProbeComponent(context.Background(), catalog.ComponentCodexApp)
+	if !pr.Installed || !pr.Managed {
+		t.Fatalf("expected managed darwin/arm64 codex-app probe, got %+v", pr)
+	}
+
+	// Intel Mac (darwin/amd64) must NOT report codex-app as supported/installed.
+	amd64OS := detect.OSInfo{GOOS: "darwin", GOARCH: "amd64", HostArch: "amd64", Major: 15, Supported: true}
+	rIntel := &Runner{
+		AppHome:        appHome,
+		DetectOpts:     &detect.Options{OSOverride: &amd64OS},
+		WorkspacePaths: &WorkspacePathHooks{UserHomeDirFn: func() (string, error) { return userHome, nil }},
+	}
+	prIntel := rIntel.ProbeComponent(context.Background(), catalog.ComponentCodexApp)
+	if prIntel.Installed {
+		t.Fatalf("expected darwin/amd64 codex-app probe to be skipped, got %+v", prIntel)
+	}
+}
+
+func TestApplyComponentUpdatesPreservesMacAppBuildOnlyUpdate(t *testing.T) {
+	summary := &DeviceSummary{
+		Components: map[string]ComponentStatus{
+			catalog.ComponentCodexApp: {
+				ID:        catalog.ComponentCodexApp,
+				Driver:    string(catalog.DriverMacApp),
+				Installed: true,
+				Version:   "26.1215.22330",
+			},
+		},
+	}
+	ApplyComponentUpdates(summary, map[string]ComponentUpdateInfo{
+		catalog.ComponentCodexApp: {
+			LatestVersion:   "26.1215.22330",
+			UpdateAvailable: true,
+		},
+	})
+	if !summary.Components[catalog.ComponentCodexApp].UpdateAvailable {
+		t.Fatal("expected build-only macOS app update (same short version) to remain UpdateAvailable=true")
 	}
 }

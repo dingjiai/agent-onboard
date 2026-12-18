@@ -184,8 +184,8 @@ func (r *Runner) collectDoctor(ctx context.Context, opts DoctorOptions, prefligh
 	var probes map[string]ComponentProbeResult
 	if preflight && targetAdapter != nil {
 		probes = map[string]ComponentProbeResult{}
-		if spec, ok := catalog.GetComponent(targetAdapter.Meta().ID); ok && spec.SupportsPlatform(rep.OS.GOOS) {
-			probes[spec.ID] = r.probeComponentWithState(ctx, spec, rep.OS.GOOS, stReadOnly, rep, memoizedLook)
+		if spec, ok := catalog.GetComponent(targetAdapter.Meta().ID); ok && spec.SupportsTarget(rep.OS.GOOS, rep.OS.GOARCH) {
+			probes[spec.ID] = r.probeComponentWithState(ctx, spec, rep.OS.GOOS, rep.OS.GOARCH, stReadOnly, rep, memoizedLook)
 		}
 	} else {
 		probes = r.probeAllComponentsOnce(ctx, rep.OS.GOOS, stReadOnly, rep, memoizedLook)
@@ -251,7 +251,7 @@ func (r *Runner) collectDoctor(ctx context.Context, opts DoctorOptions, prefligh
 				if pr, ok := probes[adapter.Meta().ID]; ok {
 					if adapter.Meta().Kind == catalog.TargetKindApp {
 						det.Installed, det.Managed, det.Version, det.Location, det.NeedsInstall = pr.Installed, pr.Managed, pr.Version, pr.Location, !pr.Installed
-						if strings.EqualFold(rep.OS.GOOS, "windows") {
+						if spec, ok := catalog.GetComponent(adapter.Meta().ID); ok && spec.SupportsTarget(rep.OS.GOOS, rep.OS.GOARCH) {
 							checkID := "target_app:" + adapter.Meta().ID
 							if pr.Installed {
 								det.CheckItems = append(det.CheckItems, detect.CheckItem{

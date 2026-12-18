@@ -1,6 +1,8 @@
 package codex
 
 import (
+	"strings"
+
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
@@ -277,6 +279,19 @@ func AppDefaultRules() []config.DefaultRule {
 
 // CodexAppManualGuide returns localized installation instructions for Codex App on Windows.
 func CodexAppManualGuide() []string {
+	return CodexAppManualGuideForOS("windows")
+}
+
+// CodexAppManualGuideForOS returns OS-specific manual installation instructions for Codex App.
+func CodexAppManualGuideForOS(goos string) []string {
+	if strings.EqualFold(strings.TrimSpace(goos), "darwin") {
+		return []string{
+			i18n.T("如需手动安装 macOS 版 Codex App（仅支持 Apple Silicon，macOS 13.0 及以上）：", "To install Codex App manually on macOS (Apple Silicon only, macOS 13.0+):"),
+			i18n.T("  • 方式一（官方直链）：下载 https://persistent.oaistatic.com/codex-app-prod/Codex.dmg，双击挂载后拖入「应用程序」（~/Applications 或 /Applications）。", "  • Option 1 (Direct DMG): Download https://persistent.oaistatic.com/codex-app-prod/Codex.dmg, mount it, and drag the app into Applications (~/Applications or /Applications)."),
+			i18n.T("  • 方式二：访问 https://chatgpt.com/download 获取最新官方桌面安装包。", "  • Option 2: Visit https://chatgpt.com/download to download the latest official desktop installer."),
+			i18n.T("  • 安装并启动后，它将自动共用 ~/.codex 配置，无需重复填写 Key。", "  • Once installed, it automatically shares your ~/.codex configuration—no need to re-enter your API key."),
+		}
+	}
 	return []string{
 		i18n.T("如果你更习惯图形界面，可随时手动安装 Windows 版 Codex / ChatGPT 桌面端：", "If you prefer a desktop GUI, you can manually install the Windows Codex / ChatGPT app anytime:"),
 		i18n.T("  • 方式一（推荐，免商店直链）：下载官方离线安装包 https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix，双击安装或在管理员 PowerShell 中运行 Add-AppxPackage -Path .\\ChatGPT-x64.msix -ForceApplicationShutdown。", "  • Option 1 (Recommended, direct MSIX): Download https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix, then double-click or run `Add-AppxPackage -Path .\\ChatGPT-x64.msix -ForceApplicationShutdown` in an elevated PowerShell."),

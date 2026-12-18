@@ -259,3 +259,32 @@ func TestVersionParserIrreducibleSemanticsCounterexamples(t *testing.T) {
 		t.Fatalf("expected 2.56.1.2 > 2.56.1.1, got cmp=%d", gitV.Compare(gitOld))
 	}
 }
+
+func TestCodexAppPlatformArchAndEffectiveDriver(t *testing.T) {
+	spec, ok := GetComponent(ComponentCodexApp)
+	if !ok {
+		t.Fatal("missing ComponentCodexApp")
+	}
+	recipe, ok := GetTargetRecipe(ComponentCodexApp)
+	if !ok {
+		t.Fatal("missing codex-app recipe")
+	}
+	if !spec.SupportsTarget("windows", "amd64") || !spec.SupportsTarget("windows", "arm64") {
+		t.Fatal("codex-app must support windows amd64/arm64")
+	}
+	if !spec.SupportsTarget("darwin", "arm64") || !recipe.SupportsTarget("darwin", "arm64") {
+		t.Fatal("codex-app must support darwin/arm64")
+	}
+	if spec.SupportsTarget("darwin", "amd64") || recipe.SupportsTarget("darwin", "amd64") {
+		t.Fatal("codex-app must exclude Intel Mac (darwin/amd64)")
+	}
+	if spec.SupportsTarget("linux", "amd64") || recipe.SupportsTarget("linux", "arm64") {
+		t.Fatal("codex-app must exclude linux")
+	}
+	if got := spec.EffectiveDriver("windows"); got != DriverMSStore {
+		t.Fatalf("EffectiveDriver(windows) = %q, want %q", got, DriverMSStore)
+	}
+	if got := spec.EffectiveDriver("darwin"); got != DriverMacApp {
+		t.Fatalf("EffectiveDriver(darwin) = %q, want %q", got, DriverMacApp)
+	}
+}

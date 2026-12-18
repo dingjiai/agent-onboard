@@ -157,9 +157,12 @@ func (r *Runner) installComponentLocked(
 	ensurePreflight func(targetID string) (*detect.Report, *agent.DetectResult, error),
 ) (ComponentInstallResult, *detect.Report, *agent.DetectResult, error) {
 	if spec, ok := catalog.GetComponent(id); ok {
-		switch spec.Driver {
+		switch spec.EffectiveDriver(r.targetOS(nil)) {
 		case catalog.DriverMSStore:
 			res, err := r.installStoreAppComponent(ctx, id)
+			return res, nil, nil, err
+		case catalog.DriverMacApp:
+			res, err := r.installMacAppComponent(ctx, id)
 			return res, nil, nil, err
 		case catalog.DriverPortableGit:
 			res, err := r.installManagedGitLocked(ctx)

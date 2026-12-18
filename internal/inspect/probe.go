@@ -30,15 +30,16 @@ type ComponentProbeResult struct {
 // preserving 100% parity with ProbeComponentFn, LookToolFn, and DetectAppxFn test mocks.
 func (r *Runner) InstalledTargetGroupsFast(ctx context.Context) []string {
 	targetOS := r.resolvedTargetOS(nil)
+	targetArch := r.resolvedTargetArch()
 	seen := map[string]struct{}{}
 	var groups []string
 	for _, a := range r.registry().List() {
 		meta := a.Meta()
 		recipe, hasRecipe := catalog.GetTargetRecipe(meta.ID)
-		if hasRecipe && !recipe.SupportsPlatform(targetOS) {
+		if hasRecipe && !recipe.SupportsTarget(targetOS, targetArch) {
 			continue
 		}
-		if !r.isTargetInstalledFast(ctx, meta.ID, targetOS) {
+		if !r.isTargetInstalledFast(ctx, meta.ID, targetOS, targetArch) {
 			continue
 		}
 		label := ""
@@ -61,7 +62,7 @@ func (r *Runner) InstalledTargetGroupsFast(ctx context.Context) []string {
 	return groups
 }
 
-func (r *Runner) isTargetInstalledFast(ctx context.Context, componentID, targetOS string) bool {
+func (r *Runner) isTargetInstalledFast(ctx context.Context, componentID, targetOS, targetArch string) bool {
 	id := catalog.ResolveAlias(componentID)
 	if r.ProbeComponentFn != nil {
 		if res, handled := r.ProbeComponentFn(ctx, id); handled {
@@ -69,11 +70,11 @@ func (r *Runner) isTargetInstalledFast(ctx context.Context, componentID, targetO
 		}
 	}
 	spec, ok := catalog.GetComponent(id)
-	if !ok || !spec.SupportsPlatform(targetOS) {
+	if !ok || !spec.SupportsTarget(targetOS, targetArch) {
 		return false
 	}
 
-	switch spec.Driver {
+	switch spec.EffectiveDriver(targetOS) {
 	case catalog.DriverNpm:
 		managedDir := install.ManagedInstallDir(r.AppHome, spec.ManagedSubdir)
 		var extraDirs []string
@@ -116,6 +117,12 @@ func (r *Runner) isTargetInstalledFast(ctx context.Context, componentID, targetO
 			return true
 		}
 		return hasStoreFallbackFast(spec.ID)
+
+	case catalog.DriverMacApp:
+		if !strings.EqualFold(targetOS, "darwin") {
+			return false
+		}
+		return detect.HasMacAppFast(r.resolvedUserHome(), detect.MacAppMatchOptionsFromSpec(spec))
 	}
 	return false
 }
@@ -135,10 +142,11 @@ func (r *Runner) ProbeComponent(ctx context.Context, componentID string) Compone
 		return ComponentProbeResult{ID: id}
 	}
 	targetOS := r.resolvedTargetOS(nil)
-	if !spec.SupportsPlatform(targetOS) {
+	targetArch := r.resolvedTargetArch()
+	if !spec.SupportsTarget(targetOS, targetArch) {
 		return ComponentProbeResult{ID: id}
 	}
-	return r.probeComponentWithState(ctx, spec, targetOS, r.loadStateReadOnlyBestEffort(), nil, nil)
+	return r.probeComponentWithState(ctx, spec, targetOS, targetArch, r.loadStateReadOnlyBestEffort(), nil, nil)
 }
 
 func (r *Runner) probeAllComponentsOnce(
@@ -148,10 +156,14 @@ func (r *Runner) probeAllComponentsOnce(
 	rep *detect.Report,
 	lookOverride func(context.Context, string, []string, string) (string, string, bool),
 ) map[string]ComponentProbeResult {
+	targetArch := r.resolvedTargetArch()
+	if rep != nil && strings.TrimSpace(rep.OS.GOARCH) != "" {
+		targetArch = strings.TrimSpace(rep.OS.GOARCH)
+	}
 	all := catalog.AllComponents()
 	specs := make([]catalog.ComponentSpec, 0, len(all))
 	for _, spec := range all {
-		if spec.SupportsPlatform(targetOS) {
+		if spec.SupportsTarget(targetOS, targetArch) {
 			specs = append(specs, spec)
 		}
 	}
@@ -161,7 +173,7 @@ func (r *Runner) probeAllComponentsOnce(
 		wg.Add(1)
 		go func(idx int, sp catalog.ComponentSpec) {
 			defer wg.Done()
-			results[idx] = r.probeComponentWithState(ctx, sp, targetOS, st, rep, lookOverride)
+			results[idx] = r.probeComponentWithState(ctx, sp, targetOS, targetArch, st, rep, lookOverride)
 		}(i, spec)
 	}
 	wg.Wait()
@@ -197,11 +209,12 @@ func (r *Runner) probeComponentWithState(
 	ctx context.Context,
 	spec catalog.ComponentSpec,
 	targetOS string,
+	targetArch string,
 	st *state.State,
 	rep *detect.Report,
 	lookOverride func(context.Context, string, []string, string) (string, string, bool),
 ) ComponentProbeResult {
-	res := r.probeComponentRaw(ctx, spec, targetOS, st, rep, lookOverride)
+	res := r.probeComponentRaw(ctx, spec, targetOS, targetArch, st, rep, lookOverride)
 	res.Version = catalog.NormalizeVersion(res.Version)
 	return res
 }
@@ -210,6 +223,7 @@ func (r *Runner) probeComponentRaw(
 	ctx context.Context,
 	spec catalog.ComponentSpec,
 	targetOS string,
+	targetArch string,
 	st *state.State,
 	rep *detect.Report,
 	lookOverride func(context.Context, string, []string, string) (string, string, bool),
@@ -221,7 +235,7 @@ func (r *Runner) probeComponentRaw(
 		}
 	}
 	res := ComponentProbeResult{ID: spec.ID}
-	if !spec.SupportsPlatform(targetOS) {
+	if !spec.SupportsTarget(targetOS, targetArch) {
 		return res
 	}
 
@@ -232,7 +246,7 @@ func (r *Runner) probeComponentRaw(
 		lookFn = r.DetectOpts.LookToolFn
 	}
 
-	switch spec.Driver {
+	switch spec.EffectiveDriver(targetOS) {
 	case catalog.DriverNpm:
 		managedDir := install.ManagedInstallDir(r.AppHome, spec.ManagedSubdir)
 		var extraDirs []string
@@ -273,8 +287,39 @@ func (r *Runner) probeComponentRaw(
 		return r.probeGitComponent(ctx, targetOS, st)
 	case catalog.DriverMSStore:
 		return r.probeStoreComponent(ctx, spec, targetOS, st)
+	case catalog.DriverMacApp:
+		return r.probeMacAppComponent(spec, targetOS, st)
 	}
 	return res
+}
+
+func (r *Runner) probeMacAppComponent(spec catalog.ComponentSpec, targetOS string, st *state.State) ComponentProbeResult {
+	res := ComponentProbeResult{ID: spec.ID}
+	if !strings.EqualFold(targetOS, "darwin") {
+		return res
+	}
+	info, ok := detect.ProbeMacApp(r.resolvedUserHome(), detect.MacAppMatchOptionsFromSpec(spec))
+	if !ok {
+		return res
+	}
+	res.Installed = true
+	res.Location = info.Path
+	res.Version = catalog.NormalizeVersion(info.Version)
+	res.BundleVersion = strings.TrimSpace(info.BuildVersion)
+	res.PackageFullName = strings.TrimSpace(info.BundleID)
+	res.Managed = isMacAppComponentManaged(spec.ID, info.Path, st)
+	return res
+}
+
+func isMacAppComponentManaged(componentID, bundlePath string, st *state.State) bool {
+	if st == nil || !st.HasManagedTarget(componentID) {
+		return false
+	}
+	tg := st.Targets[componentID]
+	if tg == nil || tg.InstallKind != state.InstallKindMacApp || strings.TrimSpace(tg.InstallDir) == "" {
+		return false
+	}
+	return fsutil.SamePath(tg.InstallDir, bundlePath)
 }
 
 func (r *Runner) probePwshComponent(ctx context.Context, targetOS string, st *state.State) ComponentProbeResult {

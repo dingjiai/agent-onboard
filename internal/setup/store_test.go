@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/catalog"
+	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -386,6 +387,135 @@ func TestInstallStoreAppStateSaveFailureReportsPartialSuccessAndRetrySkips(t *te
 			if managedUpgrade && probes != 2 {
 				t.Fatalf("managed Store upgrade should reuse afterPr.Location without 3rd probe, got %d probes", probes)
 			}
+		}
+	})
+}
+
+func TestInstallMacAppGuardsIntelAndExternalCopy(t *testing.T) {
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+
+	t.Run("Intel Mac rejected before network", func(t *testing.T) {
+		var out bytes.Buffer
+		r := &Runner{
+			Version:       "0.6.0-test",
+			UI:            ui.NewPrinter(strings.NewReader(""), &out, &out),
+			AppHome:       t.TempDir(),
+			TargetOS:      "darwin",
+			TargetArch:    "amd64",
+			ProxyOverride: &direct,
+		}
+		res, err := r.installMacAppComponent(context.Background(), catalog.ComponentCodexApp)
+		if err == nil || res.Success {
+			t.Fatalf("expected Intel Mac rejection, got res=%+v err=%v", res, err)
+		}
+		if !strings.Contains(err.Error(), "Apple Silicon") {
+			t.Fatalf("expected Apple Silicon guidance, got: %v", err)
+		}
+	})
+
+	t.Run("Rosetta 2 on arm64 Mac advises native darwin/arm64 binary", func(t *testing.T) {
+		var out bytes.Buffer
+		rosettaOS := detect.OSInfo{
+			GOOS: "darwin", GOARCH: "amd64", HostArch: "arm64", Emulated: true,
+			Display: "macOS 15.2 (amd64)", Major: 15, Supported: true,
+		}
+		r := &Runner{
+			Version:       "0.6.0-test",
+			UI:            ui.NewPrinter(strings.NewReader(""), &out, &out),
+			AppHome:       t.TempDir(),
+			TargetOS:      "darwin",
+			TargetArch:    "amd64",
+			DetectOpts:    &detect.Options{OSOverride: &rosettaOS},
+			ProxyOverride: &direct,
+		}
+		res, err := r.installMacAppComponent(context.Background(), catalog.ComponentCodexApp)
+		if err == nil || res.Success {
+			t.Fatalf("expected Rosetta 2 rejection, got res=%+v err=%v", res, err)
+		}
+		if !strings.Contains(err.Error(), "Rosetta 2") {
+			t.Fatalf("expected Rosetta 2 guidance, got: %v", err)
+		}
+	})
+
+	t.Run("External /Applications copy refuses silent overwrite or duplicate install", func(t *testing.T) {
+		var out bytes.Buffer
+		r := &Runner{
+			Version:       "0.6.0-test",
+			UI:            ui.NewPrinter(strings.NewReader(""), &out, &out),
+			AppHome:       t.TempDir(),
+			TargetOS:      "darwin",
+			TargetArch:    "arm64",
+			ProxyOverride: &direct,
+			ProbeComponentFn: func(context.Context, string) ComponentProbe {
+				return ComponentProbe{
+					Installed:       true,
+					Managed:         false,
+					Version:         "26.1215.22330",
+					Location:        "/Applications/ChatGPT.app",
+					PackageFullName: catalog.MacBundleIDCodexApp,
+				}
+			},
+		}
+		res, err := r.installMacAppComponent(context.Background(), catalog.ComponentCodexApp)
+		if err == nil || res.Success {
+			t.Fatalf("expected external macOS app overwrite guard, got res=%+v err=%v", res, err)
+		}
+		var ue *ui.UserError
+		if !errors.As(err, &ue) {
+			t.Fatalf("expected *ui.UserError, got %T: %v", err, err)
+		}
+	})
+
+	t.Run("Managed upgrade fetches appcast once and returns early when up to date", func(t *testing.T) {
+		var out bytes.Buffer
+		appcastFetches := 0
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/appcast.xml" {
+				appcastFetches++
+				w.Header().Set("Content-Type", "application/xml")
+				_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel><item>
+    <sparkle:version>43690</sparkle:version>
+    <sparkle:shortVersionString>26.1215.22330</sparkle:shortVersionString>
+    <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+    <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+    <enclosure url="` + srv.URL + `/pkg.zip" length="128" type="application/octet-stream" />
+  </item></channel>
+</rss>`))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+		t.Setenv(catalog.MacURLOverrideEnvCodexApp, srv.URL+"/appcast.xml")
+
+		r := &Runner{
+			Version:       "0.6.0-test",
+			UI:            ui.NewPrinter(strings.NewReader(""), &out, &out),
+			AppHome:       t.TempDir(),
+			TargetOS:      "darwin",
+			TargetArch:    "arm64",
+			HTTPClient:    srv.Client(),
+			ProxyOverride: &direct,
+			ProbeComponentFn: func(context.Context, string) ComponentProbe {
+				return ComponentProbe{
+					Installed:       true,
+					Managed:         true,
+					Version:         "26.1215.22330",
+					BundleVersion:   "43690",
+					Location:        "/tmp/Applications/Codex.app",
+					PackageFullName: catalog.MacBundleIDCodexApp,
+				}
+			},
+		}
+		res, err := r.installMacAppComponent(context.Background(), catalog.ComponentCodexApp)
+		if err != nil || !res.Success || !res.Skipped {
+			t.Fatalf("expected skipped up-to-date result, got res=%+v err=%v", res, err)
+		}
+		if appcastFetches != 1 {
+			t.Fatalf("expected exactly 1 appcast fetch, got %d", appcastFetches)
 		}
 	})
 }

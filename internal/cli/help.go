@@ -143,7 +143,7 @@ func printConfigureHelp(w io.Writer) {
 离线原样写入指定 AI 助手的接入参数（零网络请求、不改写 URL）。
 
 选项：
-  --target / --agent <名称>   指定目标助手：codex（默认）、claude 或 antigravity（简写 agy）
+  --target / --agent <名称>   指定目标助手：codex（默认）、codex-app、claude 或 antigravity（简写 agy）
   --base-url <URL>            指定 API 接口地址（原样写入）
   --model <ID>                指定默认模型（可留空）
   --auth-mode <模式>          Claude / Antigravity 鉴权头模式：x_api_key 或 bearer
@@ -152,7 +152,7 @@ func printConfigureHelp(w io.Writer) {
 Write connection settings offline verbatim for the specified AI assistant (zero network requests, no URL rewriting).
 
 Options:
-  --target / --agent <name>   Target assistant: codex (default), claude, or antigravity (shorthand: agy)
+  --target / --agent <name>   Target assistant: codex (default), codex-app, claude, or antigravity (shorthand: agy)
   --base-url <URL>            Specify the API base URL (written verbatim)
   --model <ID>                Specify the default model (optional)
   --auth-mode <mode>          Claude / Antigravity auth header mode: x_api_key or bearer
@@ -166,7 +166,7 @@ func printVerifyHelp(w io.Writer) {
 不传 --base-url 时自动读取当前助手已保存配置；传入 --base-url 时按临时配置做纯内存检测。
 
 选项：
-  --target / --agent <名称>   指定目标助手：codex（默认）、claude 或 antigravity（简写 agy）
+  --target / --agent <名称>   指定目标助手：codex（默认）、codex-app、claude 或 antigravity（简写 agy）
   --base-url <URL>            指定临时待测接口地址（纯内存检测，不写入本地文件）
   --model <ID>                指定待测模型（留空自动挑选）
   --auth-mode <模式>          Claude / Antigravity 鉴权头偏好：x_api_key 或 bearer
@@ -178,7 +178,7 @@ Run an in-memory two-stage connectivity check (gateway/auth/model list + minimal
 Without --base-url, reads the current assistant's saved config; with --base-url, tests the temporary config in memory.
 
 Options:
-  --target / --agent <name>   Target assistant: codex (default), claude, or antigravity (shorthand: agy)
+  --target / --agent <name>   Target assistant: codex (default), codex-app, claude, or antigravity (shorthand: agy)
   --base-url <URL>            Specify a temporary API URL to test (in-memory only; does not write local files)
   --model <ID>                Specify the model to test (auto-selected if omitted)
   --auth-mode <mode>          Claude / Antigravity auth header hint: x_api_key or bearer

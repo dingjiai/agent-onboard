@@ -66,6 +66,7 @@ type Runner struct {
 	DetectOpts           *detect.Options
 	ProxyOverride        *netutil.ProxyConfig
 	LookupEnvFn          func(name string) string
+	UserHomeDirFn        func() (string, error)
 	NowFn                func() time.Time
 	ExePathFn            func() (string, error)
 	DeferredSelfDeleteFn func(exePath, binDir, appHome string) error
@@ -121,6 +122,17 @@ func (r *Runner) resolveCurrentExe() string {
 	}
 	if p, err := fn(); err == nil {
 		return strings.TrimSpace(p)
+	}
+	return ""
+}
+
+func (r *Runner) resolvedUserHome() string {
+	fn := r.UserHomeDirFn
+	if fn == nil {
+		fn = os.UserHomeDir
+	}
+	if h, err := fn(); err == nil {
+		return strings.TrimSpace(h)
 	}
 	return ""
 }
@@ -307,6 +319,10 @@ func (r *Runner) RunInstallWithOptions(ctx context.Context, adapter agent.Adapte
 	var rep *detect.Report
 	err := r.withLock(func() error {
 		if adapter.Meta().Kind == catalog.TargetKindApp {
+			if spec, ok := catalog.GetComponent(adapter.Meta().ID); ok && spec.EffectiveDriver(r.targetOS(nil)) == catalog.DriverMacApp {
+				_, err := r.installMacAppComponent(ctx, adapter.Meta().ID)
+				return err
+			}
 			_, err := r.installStoreAppComponent(ctx, adapter.Meta().ID)
 			return err
 		}

@@ -40,7 +40,7 @@ func (a *AppAdapter) Meta() agent.Meta {
 		AuthScope:          AuthScope,
 		DisplayName:        "Codex App",
 		ShortDesc:          i18n.T("OpenAI 官方图形界面桌面端，与 Codex CLI 共用 ~/.codex 配置", "Official OpenAI desktop GUI app sharing ~/.codex config with Codex CLI"),
-		InstallSourceLabel: i18n.T("Microsoft Store / MSIX", "Microsoft Store / MSIX"),
+		InstallSourceLabel: i18n.T("OpenAI 官方桌面安装包", "Official OpenAI desktop package"),
 		Protocol:           provider.ProtocolOpenAIResponses,
 		SensitiveFileNames: []string{authFileName, configFileName},
 		SecretEnvVars:      []string{codexEnvKey, codexAPIKeyEnv},

@@ -113,6 +113,7 @@ func TestWorkspaceSubcommandRemovedAndPostInstallConfigureHints(t *testing.T) {
 
 	checkInstallHint("windows codex-cli", win11, nil, catalog.ComponentCodexCLI, nil, []string{"PATH", "codex"}, []string{"source"})
 	checkInstallHint("windows codex-app", win11, nil, catalog.ComponentCodexApp, nil, []string{"开始菜单", "Codex App"}, []string{"PATH", "source"})
+	checkInstallHint("darwin codex-app", macOS, nil, catalog.ComponentCodexApp, nil, []string{"Spotlight", "Codex App"}, []string{"开始菜单", "PATH", "source"})
 	checkInstallHint("darwin claude-cli", macOS, nil, catalog.ComponentClaudeCLI, nil, []string{"source ~/.zshrc", "claude"}, []string{"CLAUDE_CODE_GIT_BASH_PATH"})
 	checkInstallHint("linux bash agy", linuxOS, map[string]string{"SHELL": "/bin/bash"}, catalog.ComponentAntigravityCLI, nil, []string{"source ~/.bashrc", "agy"}, nil)
 	checkInstallHint("linux zsh agy", linuxOS, map[string]string{"SHELL": "/usr/bin/zsh"}, catalog.ComponentAntigravityCLI, nil, []string{"source ~/.zshrc", "agy"}, nil)
@@ -1322,6 +1323,9 @@ func TestAntigravitySharedAuthNoteAndHelpCopy(t *testing.T) {
 	for name, out := range map[string]string{"configure": cfgHelp.String(), "verify": verifyHelp.String()} {
 		if !strings.Contains(out, "Claude / Antigravity") {
 			t.Fatalf("%s help must document --auth-mode for both Claude and Antigravity:\n%s", name, out)
+		}
+		if !strings.Contains(out, "codex-app") {
+			t.Fatalf("%s help must document codex-app:\n%s", name, out)
 		}
 	}
 }

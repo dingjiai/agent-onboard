@@ -5,11 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/catalog"
+	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/install/msstore"
@@ -283,6 +288,249 @@ func (r *Runner) UninstallManagedStoreApp(ctx context.Context, componentID, pkgN
 			return fmt.Errorf(i18n.T("卸载 %s（%s）失败：%w (%s)", "failed to uninstall %s (%s): %w (%s)"), displayName, pkg, err, trimmed)
 		}
 		return fmt.Errorf(i18n.T("卸载 %s（%s）失败：%w", "failed to uninstall %s (%s): %w"), displayName, pkg, err)
+	}
+	return nil
+}
+
+func (r *Runner) resolvedOSVersion() string {
+	if r.DetectOpts != nil && r.DetectOpts.OSOverride != nil {
+		o := r.DetectOpts.OSOverride
+		if o.Major > 0 {
+			prefix := strconv.Itoa(o.Major) + "."
+			for _, field := range strings.Fields(o.Display) {
+				tok := strings.Trim(field, "(),;")
+				if strings.HasPrefix(tok, prefix) {
+					return tok
+				}
+			}
+			return strconv.Itoa(o.Major)
+		}
+		return ""
+	}
+	if strings.EqualFold(r.targetOS(nil), "darwin") {
+		return detect.MacOSProductVersion()
+	}
+	return ""
+}
+
+func (r *Runner) isEmulatedArm64Mac(targetOS string) bool {
+	if !strings.EqualFold(targetOS, "darwin") {
+		return false
+	}
+	var osInfo detect.OSInfo
+	if r.DetectOpts != nil && r.DetectOpts.OSOverride != nil {
+		osInfo = *r.DetectOpts.OSOverride
+	} else if runtime.GOOS == "darwin" {
+		osInfo = detect.DetectOS()
+	}
+	return osInfo.Emulated && strings.EqualFold(strings.TrimSpace(osInfo.HostArch), "arm64")
+}
+
+func (r *Runner) installMacAppComponent(ctx context.Context, componentID string) (ComponentInstallResult, error) {
+	spec, ok := catalog.GetComponent(componentID)
+	if !ok || spec.MacApp == nil {
+		err := fmt.Errorf("unknown macOS app component: %s", componentID)
+		return ComponentInstallResult{ID: componentID, DisplayName: componentID, Success: false, Detail: err.Error()}, err
+	}
+	displayName := spec.DisplayName
+	targetOS := r.targetOS(nil)
+	targetArch := r.targetArch()
+	userHome := r.resolvedUserHome()
+
+	var customFn func(context.Context) (string, string, error)
+	if r.StoreAppInstallerFn != nil {
+		customFn = func(ctx context.Context) (string, string, error) {
+			return r.StoreAppInstallerFn(ctx, componentID)
+		}
+	} else if componentID == catalog.ComponentCodexApp && r.CodexAppInstallerFn != nil {
+		customFn = r.CodexAppInstallerFn
+	}
+
+	if customFn == nil && !spec.SupportsTarget(targetOS, targetArch) {
+		var err *ui.UserError
+		if r.isEmulatedArm64Mac(targetOS) {
+			err = &ui.UserError{
+				Title: i18n.Tf("当前正在 Rosetta 2 下运行，请改用原生 arm64 版 agent-onboard 安装 %s", "Running under Rosetta 2; use native arm64 agent-onboard to install %s", displayName),
+				Cause: i18n.Tf("当前进程架构为 %s/%s，但宿主机为 Apple Silicon（arm64）。请切换至原生 darwin/arm64 版本的 agent-onboard 后再安装 %s。", "Current binary architecture is %s/%s on an Apple Silicon (arm64) Mac. Switch to the native darwin/arm64 build of agent-onboard to install %s.", targetOS, targetArch, displayName),
+				Fix:   []string{i18n.T("请重新运行安装脚本安装原生 arm64 版本，或下载 darwin/arm64 版 agent-onboard。", "Re-run the installer script or download the native darwin/arm64 build of agent-onboard.")},
+			}
+		} else {
+			err = &ui.UserError{
+				Title: i18n.Tf("macOS 版 %s 仅支持 Apple Silicon（arm64）", "%s on macOS requires Apple Silicon (arm64)", displayName),
+				Cause: i18n.Tf("当前设备平台为 %s/%s，%s macOS 桌面端仅提供 Apple Silicon（arm64）安装包。", "Current platform is %s/%s; %s for macOS is only distributed for Apple Silicon (arm64).", targetOS, targetArch, displayName),
+				Fix:   []string{i18n.T("如需在 Intel Mac 上使用，请改用对应终端 CLI 版本。", "On Intel Macs, install the corresponding CLI target instead.")},
+			}
+		}
+		return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Detail: err.Error()}, err
+	}
+
+	var beforePr ComponentProbe
+	if r.ProbeComponentFn != nil {
+		beforePr = r.ProbeComponentFn(ctx, componentID)
+	} else if info, found := detect.ProbeMacApp(userHome, detect.MacAppMatchOptionsFromSpec(spec)); found {
+		beforePr = ComponentProbe{
+			Installed:       true,
+			Version:         catalog.NormalizeVersion(info.Version),
+			Location:        info.Path,
+			PackageFullName: info.BundleID,
+			BundleVersion:   info.BuildVersion,
+		}
+		if st, sErr := state.LoadReadOnly(r.AppHome, r.Version); sErr == nil && st != nil && st.HasManagedTarget(componentID) {
+			if tg := st.Targets[componentID]; tg != nil && tg.InstallKind == state.InstallKindMacApp && tg.InstallDir != "" {
+				beforePr.Managed = fsutil.SamePath(strings.TrimSpace(tg.InstallDir), strings.TrimSpace(info.Path))
+			}
+		}
+	}
+
+	if beforePr.Installed && !beforePr.Managed {
+		err := &ui.UserError{
+			Title: i18n.Tf("已检测到外部安装的 %s，未自动覆盖或另装第二份", "External %s detected; skipping automatic overwrite or duplicate install", displayName),
+			Cause: i18n.Tf("检测到电脑上已存在非本工具托管的 %s（%s）。为避免多副本冲突或权限风险，请通过原安装方式或在应用内检查更新。", "An externally installed %s already exists at %s. To avoid duplicate bundles or permission issues, update it via its original method or in-app updater.", displayName, strings.TrimSpace(beforePr.Location)),
+			Fix:   []string{i18n.Tf("如需改由本工具托管安装，请先卸载现有 %s 后再重新安装。", "To switch to a managed install, uninstall the existing %s first, then run install again.", displayName)},
+		}
+		return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Detail: err.Error()}, err
+	}
+
+	if customFn != nil {
+		channel, detail, err := customFn(ctx)
+		if err != nil {
+			return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Channel: channel, Detail: err.Error()}, err
+		}
+		installDir := strings.TrimSpace(beforePr.Location)
+		if installDir == "" && userHome != "" && len(spec.MacApp.AppNames) > 0 {
+			installDir = filepath.Join(userHome, "Applications", spec.MacApp.AppNames[0])
+		}
+		if saveErr := r.recordManagedMacApp(spec, install.MacAppInstallResult{
+			BundleID:   spec.MacApp.BundleID,
+			InstallDir: installDir,
+			Channel:    channel,
+		}); saveErr != nil {
+			return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Channel: channel, Detail: saveErr.Error()}, saveErr
+		}
+		return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: true, Channel: channel, Detail: detail}, nil
+	}
+
+	proxyCfg := r.resolveProxy(ctx)
+	r.emitProxy(proxyCfg)
+	dlClient := r.httpClientFor(0, proxyCfg)
+
+	var prefetched *install.MacAppRelease
+	if beforePr.Installed && beforePr.Managed {
+		rel, rErr := install.FetchLatestMacApp(ctx, dlClient, spec, "", targetArch)
+		if rErr != nil {
+			var fix []string
+			if componentID == catalog.ComponentCodexApp {
+				fix = codex.CodexAppManualGuideForOS("darwin")
+			}
+			wrapped := &ui.UserError{
+				Title: i18n.Tf("检查 %s 更新失败", "Failed to check %s updates", displayName),
+				Cause: rErr.Error(),
+				Fix:   fix,
+				Err:   rErr,
+			}
+			return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Detail: wrapped.Error()}, wrapped
+		}
+		if !install.EvaluateMacAppUpdate(beforePr.Version, beforePr.BundleVersion, rel.Version, rel.BuildVersion) {
+			ver := catalog.NormalizeVersion(beforePr.Version)
+			detail := i18n.T("已是最新版本", "Already up to date")
+			if ver != "" {
+				detail = i18n.Tf("已是最新版本（%s）", "Already up to date (%s)", ver)
+			}
+			if r.UI != nil {
+				r.UI.OK(displayName + ": " + detail)
+			}
+			return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: true, Skipped: true, Detail: detail}, nil
+		}
+		prefetched = &rel
+	}
+
+	existingManagedDir := ""
+	if beforePr.Installed && beforePr.Managed {
+		existingManagedDir = strings.TrimSpace(beforePr.Location)
+	}
+	res, err := install.InstallMacApp(ctx, install.MacAppInstallOptions{
+		Spec:               spec,
+		AppHome:            r.AppHome,
+		UserHome:           userHome,
+		TargetArch:         targetArch,
+		OSVersion:          r.resolvedOSVersion(),
+		ExistingManagedDir: existingManagedDir,
+		PrefetchedRelease:  prefetched,
+		HTTPClient:         dlClient,
+		Progress:           r.progressLogger(i18n.Tf("%s 下载进度", "%s download progress", displayName)),
+	})
+	if err != nil {
+		var ue *ui.UserError
+		if errors.As(err, &ue) {
+			return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Detail: ue.Error()}, ue
+		}
+		var fix []string
+		if componentID == catalog.ComponentCodexApp {
+			fix = codex.CodexAppManualGuideForOS("darwin")
+		}
+		wrapped := &ui.UserError{
+			Title: i18n.Tf("自动安装 %s 失败", "Automatic %s installation failed", displayName),
+			Cause: err.Error(),
+			Fix:   fix,
+			Err:   err,
+		}
+		return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Detail: wrapped.Error()}, wrapped
+	}
+
+	if saveErr := r.recordManagedMacApp(spec, res); saveErr != nil {
+		if r.UI != nil {
+			r.UI.Warn(saveErr.Error())
+		}
+		return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Channel: res.Channel, Detail: saveErr.Error()}, saveErr
+	}
+	detail := i18n.Tf("已安装 %s（%s）", "Installed %s (%s)", res.Version, res.InstallDir)
+	if r.UI != nil {
+		r.UI.OK(displayName + ": " + detail)
+	}
+	return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: true, Channel: res.Channel, Detail: detail}, nil
+}
+
+func (r *Runner) recordManagedMacApp(spec catalog.ComponentSpec, res install.MacAppInstallResult) error {
+	if strings.TrimSpace(r.AppHome) == "" {
+		return nil
+	}
+	st, err := r.loadOrRecoverState()
+	if err != nil {
+		return install.StateSaveAfterInstallErr(spec.DisplayName, err)
+	}
+	now := time.Now().UTC()
+	if r.NowFn != nil {
+		now = r.NowFn().UTC()
+	}
+	tg := st.EnsureTarget(spec.ID)
+	if recipe, ok := catalog.GetTargetRecipe(spec.ID); ok && strings.TrimSpace(recipe.AuthScope) != "" {
+		tg.AuthScope = recipe.AuthScope
+	}
+	tg.InstallKind = state.InstallKindMacApp
+	tg.ManagedInstall = true
+	if strings.TrimSpace(res.BundleID) != "" {
+		tg.PackageName = strings.TrimSpace(res.BundleID)
+	} else if spec.MacApp != nil {
+		tg.PackageName = spec.MacApp.BundleID
+	}
+	if strings.TrimSpace(res.InstallDir) != "" {
+		tg.InstallDir = strings.TrimSpace(res.InstallDir)
+	}
+	if strings.TrimSpace(res.Channel) != "" {
+		tg.Channel = strings.TrimSpace(res.Channel)
+	}
+	if tg.InstalledAt.IsZero() {
+		tg.InstalledAt = now
+	}
+	if a, ok := r.registry().Get(spec.ID); ok && a != nil && tg.ConfigHome == "" {
+		deps := r.installDeps(a, nil, nil, "darwin")
+		if cfgHome, hErr := a.ConfigHome(deps); hErr == nil && cfgHome != "" {
+			tg.ConfigHome = cfgHome
+		}
+	}
+	st.MarkTargetStep(spec.ID, "install")
+	if err := state.Save(r.AppHome, st); err != nil {
+		return install.StateSaveAfterInstallErr(spec.DisplayName, err)
 	}
 	return nil
 }

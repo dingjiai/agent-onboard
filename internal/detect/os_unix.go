@@ -11,13 +11,15 @@ import (
 // DetectOS inspects the current Unix OS. v1 release targets Windows, while
 // Linux/macOS remain compilable and runnable for testing.
 func DetectOS() OSInfo {
-	return OSInfo{
+	info := OSInfo{
 		GOOS:      runtime.GOOS,
 		GOARCH:    runtime.GOARCH,
 		HostArch:  runtime.GOARCH,
 		Display:   fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH),
 		Supported: true,
 	}
+	detectDarwinOSInfo(&info)
+	return info
 }
 
 // FreeDiskBytes returns free bytes available to the current user at path.

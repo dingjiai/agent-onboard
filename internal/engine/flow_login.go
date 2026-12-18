@@ -111,7 +111,7 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 	meta, targetOS := adapter.Meta(), e.resolvedTargetOS()
 	launcher := e.launchRunner()
 	det := launcher.DetectAgentForWorkspace(ctx, adapter)
-	useDesktop := meta.Kind == catalog.TargetKindApp && strings.EqualFold(targetOS, "windows") && !opts.DeviceAuth
+	useDesktop := meta.Kind == catalog.TargetKindApp && (strings.EqualFold(targetOS, "windows") || strings.EqualFold(targetOS, "darwin")) && !opts.DeviceAuth
 
 	args := []string{"login"}
 	if meta.ID == catalog.ComponentClaudeCLI {
@@ -129,10 +129,14 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 		}
 	}
 	if !opts.PrepareOnly && useDesktop && e.IsDesktopAppRunning(ctx, meta.ID) {
+		quitFix := i18n.Tf("请先完全退出 %s（含系统托盘图标），然后再点击「官方账号登录」。", "Quit %s completely (including its system tray icon), then click 'Official Login' again.", meta.DisplayName)
+		if strings.EqualFold(targetOS, "darwin") {
+			quitFix = i18n.Tf("请先切换到 %s 并按 ⌘Q 完全退出（确认程序坞无运行小圆点），然后再重试官方账号登录。", "Quit %s completely with ⌘Q (no running dot in Dock), then retry official login.", meta.DisplayName)
+		}
 		return nil, &ui.UserError{
 			Title: i18n.Tf("检测到 %s 正在运行，请先退出后再登录官方账号", "%s is currently running; quit it before signing in with an official account", meta.DisplayName),
 			Cause: i18n.Tf("%s 正在使用旧会话运行，直接切换登录不会自动刷新已打开的窗口。", "%s is running with an existing session and will not reload into the sign-in screen automatically.", meta.DisplayName),
-			Fix:   []string{i18n.Tf("请先完全退出 %s（含系统托盘图标），然后再点击「官方账号登录」。", "Quit %s completely (including its system tray icon), then click 'Official Login' again.", meta.DisplayName)},
+			Fix:   []string{quitFix},
 		}
 	}
 

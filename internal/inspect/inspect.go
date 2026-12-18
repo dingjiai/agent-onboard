@@ -315,14 +315,18 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 	}
 
 	targetOS := rep.OS.GOOS
+	targetArch := rep.OS.GOARCH
+	if strings.TrimSpace(targetArch) == "" {
+		targetArch = r.resolvedTargetArch()
+	}
 
 	for _, spec := range catalog.AllComponents() {
-		if !spec.SupportsPlatform(targetOS) {
+		if !spec.SupportsTarget(targetOS, targetArch) {
 			continue
 		}
 		pr := probes[spec.ID]
 		cs := ComponentStatus{
-			ID: spec.ID, Name: spec.DisplayName, Role: string(spec.Role), Driver: string(spec.Driver),
+			ID: spec.ID, Name: spec.DisplayName, Role: string(spec.Role), Driver: string(spec.EffectiveDriver(targetOS)),
 			Installed: pr.Installed, Managed: pr.Managed, DynamicRemote: spec.DynamicRemoteVer, Version: catalog.NormalizeVersion(pr.Version),
 			Location: strings.TrimSpace(pr.Location), PackageFullName: strings.TrimSpace(pr.PackageFullName), BundleVersion: strings.TrimSpace(pr.BundleVersion),
 		}
@@ -351,7 +355,7 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 	for _, a := range r.registry().List() {
 		meta := a.Meta()
 		recipe, hasRecipe := catalog.GetTargetRecipe(meta.ID)
-		if hasRecipe && !recipe.SupportsPlatform(targetOS) {
+		if hasRecipe && !recipe.SupportsTarget(targetOS, targetArch) {
 			continue
 		}
 
@@ -382,7 +386,7 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 		if hasRecipe {
 			for _, reqDep := range recipe.RequiredDeps {
 				spec, ok := catalog.GetComponent(reqDep.ComponentID)
-				if !ok || !spec.SupportsPlatform(targetOS) {
+				if !ok || !spec.SupportsTarget(targetOS, targetArch) {
 					continue
 				}
 				c := summary.Components[reqDep.ComponentID]
@@ -394,7 +398,7 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 			}
 			for _, recDep := range recipe.RecommendedDeps {
 				spec, ok := catalog.GetComponent(recDep.ComponentID)
-				if !ok || !spec.SupportsPlatform(targetOS) {
+				if !ok || !spec.SupportsTarget(targetOS, targetArch) {
 					continue
 				}
 				c := summary.Components[recDep.ComponentID]
@@ -598,7 +602,7 @@ func ApplyComponentUpdates(summary *DeviceSummary, updates map[string]ComponentU
 		c.UpdateFailed = upd.UpdateFailed
 		avail := c.Installed && upd.UpdateAvailable
 		cmp, cmpOK := compareComponentToLatest(c, c.LatestVersion)
-		if avail && cmpOK && cmp >= 0 {
+		if avail && cmpOK && (cmp > 0 || (cmp == 0 && c.Driver != string(catalog.DriverMacApp))) {
 			avail = false
 		}
 		c.UpdateAvailable = avail
@@ -627,10 +631,14 @@ func ApplyComponentUpdates(summary *DeviceSummary, updates map[string]ComponentU
 func (r *Runner) fetchComponentUpdatesConcurrent(ctx context.Context, components map[string]ComponentStatus, detailID string, rep *detect.Report) map[string]ComponentUpdateInfo {
 	out := map[string]ComponentUpdateInfo{}
 	targetOS := r.resolvedTargetOS(rep)
+	targetArch := r.resolvedTargetArch()
+	if rep != nil && strings.TrimSpace(rep.OS.GOARCH) != "" {
+		targetArch = strings.TrimSpace(rep.OS.GOARCH)
+	}
 	var tasks []catalog.ComponentSpec
 	for _, spec := range catalog.AllComponents() {
 		component, ok := components[spec.ID]
-		if !ok || !spec.DynamicRemoteVer || !spec.SupportsPlatform(targetOS) {
+		if !ok || !spec.DynamicRemoteVer || !spec.SupportsTarget(targetOS, targetArch) {
 			continue
 		}
 		if detailID != "" && spec.ID != detailID || detailID == "" && !component.Installed {
@@ -665,7 +673,7 @@ func (r *Runner) fetchComponentUpdatesConcurrent(ctx context.Context, components
 			if spec.Driver == catalog.DriverNpm {
 				registries = npmRegistries()
 			}
-			remote, available := r.fetchRemoteComponentUpdate(ctx, spec, probe, client, registries, targetOS)
+			remote, available := r.fetchRemoteComponentUpdate(ctx, spec, probe, client, registries, targetOS, targetArch)
 			mu.Lock()
 			out[spec.ID] = ComponentUpdateInfo{LatestVersion: remote, UpdateAvailable: available, UpdateFailed: remote == ""}
 			mu.Unlock()
@@ -682,8 +690,9 @@ func (r *Runner) fetchRemoteComponentUpdate(
 	client *http.Client,
 	registries []string,
 	targetOS string,
+	targetArch string,
 ) (string, bool) {
-	switch spec.Driver {
+	switch spec.EffectiveDriver(targetOS) {
 	case catalog.DriverNpm:
 		if strings.TrimSpace(spec.NpmPackage) == "" {
 			return "", false
@@ -697,7 +706,7 @@ func (r *Runner) fetchRemoteComponentUpdate(
 	case catalog.DriverAntigravity:
 		agyCtx, cancel := context.WithTimeout(ctx, inspectUpdateCheckTimeout)
 		defer cancel()
-		m, err := install.FetchAntigravityManifest(agyCtx, client, "", targetOS, r.resolvedTargetArch(), install.DetectLinuxMusl())
+		m, err := install.FetchAntigravityManifest(agyCtx, client, "", targetOS, targetArch, install.DetectLinuxMusl())
 		if err != nil || m == nil || m.Version == "" {
 			return "", false
 		}
@@ -705,11 +714,19 @@ func (r *Runner) fetchRemoteComponentUpdate(
 	case catalog.DriverMSStore:
 		ver, avail := r.fetchStoreComponentUpdate(ctx, spec, pr, client, targetOS)
 		return ver, pr.Installed && avail
+	case catalog.DriverMacApp:
+		macCtx, cancel := context.WithTimeout(ctx, inspectUpdateCheckTimeout)
+		defer cancel()
+		rel, err := install.FetchLatestMacApp(macCtx, client, spec, "", targetArch)
+		if err != nil || strings.TrimSpace(rel.Version) == "" {
+			return "", false
+		}
+		return rel.Version, pr.Installed && install.EvaluateMacAppUpdate(pr.Version, pr.BundleVersion, rel.Version, rel.BuildVersion)
 	case catalog.DriverPortableZip:
 		if spec.ID == catalog.ComponentNode {
 			nodeCtx, cancel := context.WithTimeout(ctx, inspectUpdateCheckTimeout)
 			defer cancel()
-			if ver, err := install.FetchLatestNodeLTSVersion(nodeCtx, client, r.NodeMirrorBase, spec.Mirrors, targetOS, r.resolvedTargetArch()); err == nil && ver != "" {
+			if ver, err := install.FetchLatestNodeLTSVersion(nodeCtx, client, r.NodeMirrorBase, spec.Mirrors, targetOS, targetArch); err == nil && ver != "" {
 				return ver, pr.Installed && catalog.IsUpdateAvailable(pr.Version, ver)
 			}
 			return "", false
@@ -1059,7 +1076,9 @@ func buildInstalledEnv(components map[string]ComponentStatus, targets []TargetSt
 			continue
 		}
 		loc, driver := strings.TrimSpace(tg.Location), ""
-		if spec, ok := catalog.GetComponent(tg.TargetID); ok {
+		if c, ok := components[tg.TargetID]; ok && strings.TrimSpace(c.Driver) != "" {
+			driver = strings.TrimSpace(c.Driver)
+		} else if spec, ok := catalog.GetComponent(tg.TargetID); ok {
 			driver = string(spec.Driver)
 		}
 		clients = append(clients, InstalledEnvItem{
@@ -1107,6 +1126,18 @@ func (r *Runner) resolvedTargetArch() string {
 		return strings.TrimSpace(r.DetectOpts.OSOverride.GOARCH)
 	}
 	return runtime.GOARCH
+}
+
+func (r *Runner) resolvedUserHome() string {
+	if r.WorkspacePaths != nil && r.WorkspacePaths.UserHomeDirFn != nil {
+		if h, err := r.WorkspacePaths.UserHomeDirFn(); err == nil && strings.TrimSpace(h) != "" {
+			return strings.TrimSpace(h)
+		}
+	}
+	if h, err := os.UserHomeDir(); err == nil {
+		return strings.TrimSpace(h)
+	}
+	return ""
 }
 
 func (r *Runner) resolveProxy(ctx context.Context) netutil.ProxyConfig {

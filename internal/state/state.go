@@ -28,6 +28,7 @@ const (
 
 	InstallKindNpm            = "npm"
 	InstallKindMSStore        = "msstore"
+	InstallKindMacApp         = "macos-app"
 	InstallKindPortableZip    = "portable-zip"
 	InstallKindPortableGit    = "portable-git"
 	InstallKindNativeManifest = "native-manifest"
@@ -193,6 +194,8 @@ func InstallKindForDriver(driver catalog.DriverKind) string {
 		return InstallKindNativeManifest
 	case catalog.DriverMSStore:
 		return InstallKindMSStore
+	case catalog.DriverMacApp:
+		return InstallKindMacApp
 	case catalog.DriverPortableZip:
 		return InstallKindPortableZip
 	case catalog.DriverPortableGit:
@@ -271,13 +274,14 @@ func FallbackFromDiskForOS(appHome, targetOS, toolVersion string, targetIDs []st
 		installKind := InstallKindNpm
 		isNpm := true
 		if spec, ok := catalog.GetComponent(id); ok {
+			effDriver := spec.EffectiveDriver(normOS)
 			if strings.TrimSpace(spec.ManagedSubdir) != "" {
 				managedSubdir = filepath.FromSlash(strings.TrimSpace(spec.ManagedSubdir))
-			} else if spec.Driver == catalog.DriverMSStore {
+			} else if effDriver == catalog.DriverMSStore || effDriver == catalog.DriverMacApp {
 				continue
 			}
-			installKind = InstallKindForDriver(spec.Driver)
-			isNpm = spec.Driver == catalog.DriverNpm
+			installKind = InstallKindForDriver(effDriver)
+			isNpm = effDriver == catalog.DriverNpm
 		}
 		targetDir := filepath.Join(appHome, managedSubdir)
 		if !dirExists(targetDir) {

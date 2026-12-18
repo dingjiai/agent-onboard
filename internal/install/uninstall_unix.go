@@ -17,9 +17,12 @@ func defaultDeferredSelfDelete(exePath, _, _ string) error { return os.Remove(ex
 
 func isProtectedWindowsDir(string) bool { return false }
 
-func externalUninstallNeedsAdminOS(_, _, location string) bool {
+func externalUninstallNeedsAdminOS(_, driver, location string) bool {
 	if os.Geteuid() == 0 {
 		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(driver), "macos-app") {
+		return CheckMacAppBundleWritable(location) != nil
 	}
 	dir := filepath.Clean(strings.TrimSpace(filepath.Dir(location)))
 	if dir == "" || dir == "." {
