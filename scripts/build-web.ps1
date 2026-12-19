@@ -207,7 +207,7 @@ if (-not [string]::IsNullOrWhiteSpace($shellOutAbs)) {
     [System.IO.File]::WriteAllText($shellOutAbs, $shBody + "`n", $utf8NoBom)
     $shOutBytes = [System.IO.File]::ReadAllBytes($shellOutAbs)
     Assert-AsciiNoBomBytes -Bytes $shOutBytes -Label $shellOutAbs
-    $shCmd = Get-Command -Name 'sh' -CommandType Application -ErrorAction SilentlyContinue
+    $shCmd = Get-Command -Name 'sh' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($null -ne $shCmd) {
         & $shCmd.Source -n $shellOutAbs
         if ($LASTEXITCODE -ne 0) {
