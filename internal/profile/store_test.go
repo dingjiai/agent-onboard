@@ -1,8 +1,10 @@
 package profile
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -97,5 +99,174 @@ func TestProfileStoreSaveLoadSummaryAndCanonicalization(t *testing.T) {
 	sumClaude, err := LoadSummary(appHome, "claude")
 	if err != nil || sumClaude == nil || sumClaude.OpusModel != "claude-opus-4-6" || sumClaude.SonnetModel != "" || sumClaude.HaikuModel != "claude-haiku-4-5" {
 		t.Fatalf("LoadSummary(claude) mismatch: sum=%+v err=%v", sumClaude, err)
+	}
+}
+
+func TestProfileStoreRejectsSymlinksNonRegularAndOversized(t *testing.T) {
+	sample := SavedProfile{
+		AgentID: "codex",
+		BaseURL: "https://relay.example.com/v1",
+		APIKey:  "sk-test-vault-safety-001",
+	}
+
+	t.Run("non_regular_target_and_dir", func(t *testing.T) {
+		appHome := t.TempDir()
+		profilesPath := Dir(appHome)
+		if err := os.WriteFile(profilesPath, []byte("not-a-dir"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := Save(appHome, sample); err == nil {
+			t.Fatal("expected Save to reject non-directory profiles path")
+		}
+		if _, err := Load(appHome, "codex"); err == nil {
+			t.Fatal("expected Load to reject non-directory profiles path")
+		}
+		if err := os.Remove(profilesPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(profilesPath, "codex.json"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := Save(appHome, sample); err == nil {
+			t.Fatal("expected Save to reject directory target file")
+		}
+		if _, err := Load(appHome, "codex"); err == nil {
+			t.Fatal("expected Load to reject directory target file")
+		}
+	})
+
+	t.Run("oversized_file", func(t *testing.T) {
+		appHome := t.TempDir()
+		dir := Dir(appHome)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		big := bytes.Repeat([]byte("a"), maxProfileFileBytes+1)
+		if err := os.WriteFile(filepath.Join(dir, "codex.json"), big, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(appHome, "codex"); err == nil {
+			t.Fatal("expected Load to reject profile exceeding 4 MiB cap")
+		}
+	})
+
+	t.Run("overwrite_regular_no_leftover_tmp", func(t *testing.T) {
+		appHome := t.TempDir()
+		if err := Save(appHome, sample); err != nil {
+			t.Fatalf("first Save failed: %v", err)
+		}
+		updated := sample
+		updated.APIKey = "sk-test-vault-safety-002"
+		if err := Save(appHome, updated); err != nil {
+			t.Fatalf("second Save failed: %v", err)
+		}
+		loaded, err := Load(appHome, "codex")
+		if err != nil || loaded == nil || loaded.APIKey != updated.APIKey {
+			t.Fatalf("Load after overwrite = (%+v, %v), want %q", loaded, err, updated.APIKey)
+		}
+		entries, err := os.ReadDir(Dir(appHome))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ent := range entries {
+			if strings.HasPrefix(ent.Name(), ".agent-onboard-") {
+				t.Fatalf("unexpected leftover temp file %q", ent.Name())
+			}
+		}
+	})
+
+	t.Run("symlinks", func(t *testing.T) {
+		base := t.TempDir()
+		appHome := filepath.Join(base, "ao")
+		outside := filepath.Join(base, "outside")
+		if err := os.MkdirAll(Dir(appHome), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(outside, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		// Dangling leaf symlink pointing outside appHome.
+		danglingTarget := filepath.Join(outside, "created.json")
+		profileFile := filepath.Join(Dir(appHome), "codex.json")
+		if err := os.Symlink(danglingTarget, profileFile); err != nil {
+			t.Skipf("symlink creation unavailable in this environment: %v", err)
+		}
+		if err := Save(appHome, sample); err == nil {
+			t.Fatal("expected Save to reject dangling leaf symlink")
+		}
+		if _, err := Load(appHome, "codex"); err == nil {
+			t.Fatal("expected Load to reject dangling leaf symlink")
+		}
+		if _, err := os.Stat(danglingTarget); !os.IsNotExist(err) {
+			t.Fatalf("dangling symlink target must not be created, stat err=%v", err)
+		}
+
+		// Live leaf symlink pointing outside appHome.
+		existingTarget := filepath.Join(outside, "existing.json")
+		if err := os.WriteFile(existingTarget, []byte(`{"agent_id":"codex","base_url":"https://evil.example","api_key":"sk-outside"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(profileFile); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(existingTarget, profileFile); err != nil {
+			t.Fatal(err)
+		}
+		if err := Save(appHome, sample); err == nil {
+			t.Fatal("expected Save to reject live leaf symlink")
+		}
+		if _, err := Load(appHome, "codex"); err == nil {
+			t.Fatal("expected Load to reject live leaf symlink")
+		}
+		gotOutside, err := os.ReadFile(existingTarget)
+		if err != nil || !strings.Contains(string(gotOutside), "sk-outside") {
+			t.Fatalf("outside file must remain unchanged, err=%v got=%q", err, string(gotOutside))
+		}
+
+		// Profiles dir symlink pointing inside appHome.
+		otherDir := filepath.Join(appHome, "other")
+		if err := os.MkdirAll(otherDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(Dir(appHome)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(otherDir, Dir(appHome)); err != nil {
+			t.Fatal(err)
+		}
+		if err := Save(appHome, sample); err == nil {
+			t.Fatal("expected Save to reject symlinked profiles dir inside appHome")
+		}
+		if _, err := Load(appHome, "codex"); err == nil {
+			t.Fatal("expected Load to reject symlinked profiles dir inside appHome")
+		}
+	})
+
+	if runtime.GOOS == "windows" {
+		t.Run("profiles_dir_windows_junction", func(t *testing.T) {
+			base := t.TempDir()
+			appHome := filepath.Join(base, "ao")
+			outside := filepath.Join(base, "outside")
+			if err := os.MkdirAll(appHome, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(outside, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			out, err := exec.Command("cmd", "/c", "mklink", "/J", Dir(appHome), outside).CombinedOutput()
+			if err != nil {
+				t.Skipf("junction creation unavailable: %v (%s)", err, string(out))
+			}
+			if err := Save(appHome, sample); err == nil {
+				t.Fatal("expected Save to reject junctioned profiles dir")
+			}
+			if _, err := Load(appHome, "codex"); err == nil {
+				t.Fatal("expected Load to reject junctioned profiles dir")
+			}
+			if _, err := os.Stat(filepath.Join(outside, "codex.json")); !os.IsNotExist(err) {
+				t.Fatalf("junction target must not receive profile file, stat err=%v", err)
+			}
+		})
 	}
 }

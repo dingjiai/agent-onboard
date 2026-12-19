@@ -154,8 +154,9 @@ func TestWorkspaceSubcommandRemovedAndPostInstallConfigureHints(t *testing.T) {
 		_ = os.WriteFile(bash, []byte("fake"), 0o644)
 	}, []string{"claude"}, []string{"CLAUDE_CODE_GIT_BASH_PATH"})
 
-	aposAppHome := filepath.Join(t.TempDir(), "O'Brien", "agent-onboard")
+	aposAppHome := filepath.Join(t.TempDir(), "O\u2019'Brien", "agent-onboard")
 	aposBash := install.GitBashPath(aposAppHome)
+	wantBashEsc := strings.ReplaceAll(strings.ReplaceAll(aposBash, "\u2019", "\u2019\u2019"), "'", "''")
 	checkInstallHint("windows claude escapes single quotes in PowerShell git bash hint", win11, map[string]string{}, catalog.ComponentClaudeCLI, func(e *engine.Engine) {
 		e.AppHome = aposAppHome
 		if err := os.MkdirAll(filepath.Dir(aposBash), 0o755); err != nil {
@@ -164,7 +165,7 @@ func TestWorkspaceSubcommandRemovedAndPostInstallConfigureHints(t *testing.T) {
 		if err := os.WriteFile(aposBash, []byte("fake"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-	}, []string{"$env:CLAUDE_CODE_GIT_BASH_PATH = '" + strings.ReplaceAll(aposBash, "'", "''") + "'"}, nil)
+	}, []string{"$env:CLAUDE_CODE_GIT_BASH_PATH = '" + wantBashEsc + "'"}, nil)
 
 	// 4. Antigravity CLI third-party API Key post-configure hint confirms native config.json
 	//    on both Windows and Unix, and stays silent when unconfigured.

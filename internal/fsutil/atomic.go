@@ -67,6 +67,30 @@ func AtomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	return writeTempAndReplace(dir, target, data, mode)
+}
+
+// AtomicWriteFileNoFollow writes data to a temporary sibling file, syncs it, and atomically
+// replaces path without following a leaf symlink. It rejects existing non-regular targets
+// (including symlinks and directories). If mode is 0, it defaults to 0o600.
+func AtomicWriteFileNoFollow(path string, data []byte, mode os.FileMode) error {
+	if mode == 0 {
+		mode = 0o600
+	}
+	target := fixLongPlatformPath(path)
+	if info, err := os.Lstat(target); err == nil && !info.Mode().IsRegular() {
+		return fmt.Errorf(i18n.T("目标路径 %s 不是普通文件", "target path %s is not a regular file"), path)
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return writeTempAndReplace(dir, target, data, mode)
+}
+
+func writeTempAndReplace(dir, target string, data []byte, mode os.FileMode) error {
 	tmp, err := os.CreateTemp(dir, ".agent-onboard-*")
 	if err != nil {
 		return err

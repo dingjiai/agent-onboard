@@ -312,10 +312,9 @@ func resolveStoreAUMIDViaStartApps(ctx context.Context, pkgFullName string) (str
 	}
 	qCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	safePFN := strings.ReplaceAll(pfn, "'", "''")
 	psScript := fmt.Sprintf(
-		"Get-StartApps | Where-Object { $_.AppID -like '%s!*' } | Select-Object -First 1 -ExpandProperty AppID",
-		safePFN,
+		"Get-StartApps | Where-Object { $_.AppID -like %s } | Select-Object -First 1 -ExpandProperty AppID",
+		cmdutil.QuotePowerShellLiteral(pfn+"!*"),
 	)
 	psExe := cmdutil.ResolveSystemExe(nil, `WindowsPowerShell\v1.0\powershell.exe`)
 	baseEnv := sanitizePSBaseEnv(os.Environ())

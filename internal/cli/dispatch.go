@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/catalog"
+	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
@@ -253,11 +254,11 @@ func printClaudePortableGitBashHintIfNeeded(eng *engine.Engine) {
 	if _, hasSystemGitBash := install.DetectGitBashWithEnv("", eng.LookupEnvFn, nil); hasSystemGitBash {
 		return
 	}
-	psEscaped := strings.ReplaceAll(managedBash, "'", "''")
+	psQuoted := cmdutil.QuotePowerShellLiteral(managedBash)
 	eng.UI.Info(i18n.Tf(
-		"提示：当前仅检测到托管便携版 Git Bash；如直接运行 claude 提示找不到 bash，请先在当前终端执行 $env:CLAUDE_CODE_GIT_BASH_PATH = '%s'，或通过 agent-onboard gui 启动（自动注入）。",
-		"Tip: Only managed Portable Git Bash was detected; if running `claude` directly cannot find bash, run `$env:CLAUDE_CODE_GIT_BASH_PATH = '%s'` in your terminal or launch via `agent-onboard gui`.",
-		psEscaped,
+		"提示：当前仅检测到托管便携版 Git Bash；如直接运行 claude 提示找不到 bash，请先在当前终端执行 $env:CLAUDE_CODE_GIT_BASH_PATH = %s，或通过 agent-onboard gui 启动（自动注入）。",
+		"Tip: Only managed Portable Git Bash was detected; if running `claude` directly cannot find bash, run `$env:CLAUDE_CODE_GIT_BASH_PATH = %s` in your terminal or launch via `agent-onboard gui`.",
+		psQuoted,
 	))
 }
 

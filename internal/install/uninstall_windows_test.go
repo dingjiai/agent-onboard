@@ -583,3 +583,23 @@ func TestExternalUninstallNeedsAdminZeroDiskWriteAndNativeClaudeRemoval(t *testi
 		t.Fatalf("expected unix sibling preserved, err=%v", err)
 	}
 }
+
+func TestRemovePathsElevatedPinsPSModulePathAndEscapesSmartQuotes(t *testing.T) {
+	orig := runElevatedWaitFn
+	t.Cleanup(func() { runElevatedWaitFn = orig })
+	var gotScript string
+	runElevatedWaitFn = func(_ context.Context, _ string, args []string) (uint32, error) {
+		gotScript = args[len(args)-1]
+		return 0, nil
+	}
+	weird := `C:\O’'Brien\$(Write-Output PWNED)\dir`
+	if err := removePathsElevated(context.Background(), []string{weird}); err != nil {
+		t.Fatalf("removePathsElevated: %v", err)
+	}
+	if !strings.HasPrefix(gotScript, `$env:PSModulePath = [IO.Path]::Combine([Environment]::GetFolderPath('Windows'),'System32\WindowsPowerShell\v1.0\Modules'); `) {
+		t.Fatalf("removePathsElevated missing PSModulePath pin:\n%s", gotScript)
+	}
+	if !strings.Contains(gotScript, `'C:\O’’''Brien\$(Write-Output PWNED)\dir'`) {
+		t.Fatalf("removePathsElevated must double Unicode smart quotes:\n%s", gotScript)
+	}
+}

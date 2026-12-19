@@ -49,7 +49,7 @@ func isAdminRequiredStoreAppxErr(out string, err error) bool {
 func runElevatedRemoveStoreAppx(ctx context.Context, psExe, innerCmd string) (string, error) {
 	tmpFile, err := os.CreateTemp("", "agent-onboard-remove-appx-*.log")
 	if err != nil {
-		code, runErr := install.RunElevatedWait(ctx, psExe, []string{"-NoProfile", "-NonInteractive", "-Command", innerCmd})
+		code, runErr := install.RunElevatedWait(ctx, psExe, []string{"-NoProfile", "-NonInteractive", "-Command", cmdutil.PSModulePathPin + innerCmd})
 		if runErr != nil {
 			return "", runErr
 		}
@@ -62,8 +62,8 @@ func runElevatedRemoveStoreAppx(ctx context.Context, psExe, innerCmd string) (st
 	_ = tmpFile.Close()
 	defer os.Remove(errLogPath)
 
-	quotedLog := "'" + strings.ReplaceAll(errLogPath, "'", "''") + "'"
-	wrappedCmd := "try { " + innerCmd + " } catch { ($_ | Out-String) | Out-File -FilePath " + quotedLog + " -Encoding utf8 -Force; exit 1 }"
+	quotedLog := cmdutil.QuotePowerShellLiteral(errLogPath)
+	wrappedCmd := cmdutil.PSModulePathPin + "try { " + innerCmd + " } catch { ($_ | Out-String) | Out-File -FilePath " + quotedLog + " -Encoding utf8 -Force; exit 1 }"
 	code, runErr := install.RunElevatedWait(ctx, psExe, []string{"-NoProfile", "-NonInteractive", "-Command", wrappedCmd})
 	if errors.Is(runErr, install.ErrElevationCanceled) {
 		return "", install.ErrElevationCanceled

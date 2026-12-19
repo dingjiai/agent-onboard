@@ -12,6 +12,25 @@ import (
 
 const defaultCommandWaitDelay = 3 * time.Second
 
+// PSModulePathPin resets PSModulePath to the Windows system modules directory
+// before invoking cmdlets in elevated PowerShell scripts.
+const PSModulePathPin = `$env:PSModulePath = [IO.Path]::Combine([Environment]::GetFolderPath('Windows'),'System32\WindowsPowerShell\v1.0\Modules'); `
+
+var psSingleQuoteReplacer = strings.NewReplacer(
+	"'", "''",
+	"\u2018", "\u2018\u2018",
+	"\u2019", "\u2019\u2019",
+	"\u201a", "\u201a\u201a",
+	"\u201b", "\u201b\u201b",
+)
+
+// QuotePowerShellLiteral wraps s in ASCII single quotes, doubling all five
+// PowerShell single-quote delimiters (' and U+2018..U+201B) in place to
+// prevent breakout while preserving exact literal characters.
+func QuotePowerShellLiteral(s string) string {
+	return "'" + psSingleQuoteReplacer.Replace(s) + "'"
+}
+
 func MergeEnv(base, extra []string) []string {
 	out := make([]string, 0, len(base)+len(extra))
 	idxByKey := make(map[string]int, len(base)+len(extra))

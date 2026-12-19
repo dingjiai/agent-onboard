@@ -146,3 +146,21 @@ func TestIsCodexProbeBinaryAndRunVersionProbeIsolatesCodexHome(t *testing.T) {
 		t.Fatalf("expected explicit CODEX_HOME %q preserved, got %q", explicitDir, gotExplicit)
 	}
 }
+
+func TestQuotePowerShellLiteral(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", "''"},
+		{`C:\Users\alice\bin`, `'C:\Users\alice\bin'`},
+		{`C:\O'Brien\codex.cmd`, `'C:\O''Brien\codex.cmd'`},
+		{"\u2018\u2019\u201a\u201b", "'\u2018\u2018\u2019\u2019\u201a\u201a\u201b\u201b'"},
+		{"a\u2019'$(Write-Output PWNED)'\u2019b", "'a\u2019\u2019''$(Write-Output PWNED)''\u2019\u2019b'"},
+	}
+	for _, tc := range cases {
+		if got := QuotePowerShellLiteral(tc.in); got != tc.want {
+			t.Fatalf("QuotePowerShellLiteral(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

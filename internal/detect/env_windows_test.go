@@ -66,7 +66,7 @@ func TestBuildAppxPSFilter(t *testing.T) {
 	t.Run("multiple_name_contains_and_excludes", func(t *testing.T) {
 		got := buildAppxPSFilter(AppxMatchOptions{
 			NameContains:      []string{"codex", "chatgpt", "  "},
-			ExcludeSubstrings: []string{"runtime", "o'brien"},
+			ExcludeSubstrings: []string{"runtime", "o'brien", "o\u2019'brien"},
 		})
 		if strings.Contains(got, "Get-AppxPackage -Name") {
 			t.Fatalf("multi-needle filter must not narrow with single -Name: %s", got)
@@ -75,6 +75,7 @@ func TestBuildAppxPSFilter(t *testing.T) {
 			"($_.Name -like '*codex*' -or $_.Name -like '*chatgpt*')",
 			"$_.Name -notlike '*runtime*'",
 			"$_.Name -notlike '*o''brien*'",
+			"$_.Name -notlike '*o\u2019\u2019''brien*'",
 		} {
 			if !strings.Contains(got, want) {
 				t.Fatalf("multi NameContains filter missing %q: %s", want, got)

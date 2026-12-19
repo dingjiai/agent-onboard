@@ -4,6 +4,7 @@ package cmdutil
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
@@ -168,6 +169,36 @@ func TestPrepareCommandRejectsDisallowedBatchArgs(t *testing.T) {
 					t.Fatalf("expected PrepareCommand(%s, %q) to reject disallowed arg, got cmd=%+v", ext, tc.arg, cmd)
 				}
 			})
+		}
+	}
+}
+
+func TestQuotePowerShellLiteralRoundTripWindows(t *testing.T) {
+	psExe := ResolveSystemExe(nil, `WindowsPowerShell\v1.0\powershell.exe`)
+	cases := []string{
+		`C:\O'Brien\app`,
+		"C:\\O\u2018\u2019\u201a\u201bBrien\\app",
+		"a\u2019'b",
+		"a'\u2019b",
+		"\u2019'; Write-Output PWNED; '",
+		"'\u2018\u2019\u201a\u201b; $(Write-Output PWNED); \u201b\u201a\u2019\u2018'",
+	}
+	for _, tc := range cases {
+		script := "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(" + QuotePowerShellLiteral(tc) + "))"
+		cmd, err := PrepareCommand(context.Background(), psExe, []string{"-NoProfile", "-NonInteractive", "-Command", script}, nil)
+		if err != nil {
+			t.Fatalf("PrepareCommand(%q): %v", tc, err)
+		}
+		out, err := Output(cmd)
+		if err != nil {
+			t.Fatalf("PowerShell failed for %q: %v", tc, err)
+		}
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(out)))
+		if err != nil {
+			t.Fatalf("invalid base64 for %q: %q (%v)", tc, string(out), err)
+		}
+		if got := string(raw); got != tc {
+			t.Fatalf("PowerShell round-trip mismatch: got %q, want %q", got, tc)
 		}
 	}
 }

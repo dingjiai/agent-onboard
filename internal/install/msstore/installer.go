@@ -1003,7 +1003,7 @@ func (c *StoreAppInstaller) runElevatedAppx(ctx context.Context, psExe, innerCmd
 	_ = tmpFile.Close()
 	defer os.Remove(errLogPath)
 
-	wrappedCmd := "try { " + innerCmd + " } catch { ($_ | Out-String) | Out-File -FilePath " + quotePSLiteral(errLogPath) + " -Encoding utf8 -Force; exit 1 }"
+	wrappedCmd := cmdutil.PSModulePathPin + "try { " + innerCmd + " } catch { ($_ | Out-String) | Out-File -FilePath " + cmdutil.QuotePowerShellLiteral(errLogPath) + " -Encoding utf8 -Force; exit 1 }"
 	code, out, runErr := c.runElevatedPowerShell(ctx, psExe, []string{"-NoProfile", "-NonInteractive", "-Command", wrappedCmd})
 	if errors.Is(runErr, install.ErrElevationCanceled) {
 		return &localDeployError{err: install.ErrElevationCanceled}
@@ -1029,16 +1029,12 @@ func readTrimmedErrorLog(path string) string {
 	return strings.TrimSpace(string(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})))
 }
 
-func quotePSLiteral(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
-}
-
 func buildAddAppxCommand(mainPath string, depPaths []string, stopCodexService bool) string {
-	addCmd := "Add-AppxPackage -Path " + quotePSLiteral(mainPath) + " -ForceApplicationShutdown"
+	addCmd := "Add-AppxPackage -Path " + cmdutil.QuotePowerShellLiteral(mainPath) + " -ForceApplicationShutdown"
 	if len(depPaths) > 0 {
 		quoted := make([]string, 0, len(depPaths))
 		for _, d := range depPaths {
-			quoted = append(quoted, quotePSLiteral(d))
+			quoted = append(quoted, cmdutil.QuotePowerShellLiteral(d))
 		}
 		addCmd += " -DependencyPath @(" + strings.Join(quoted, ",") + ")"
 	}

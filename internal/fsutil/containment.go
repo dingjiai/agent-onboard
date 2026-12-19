@@ -16,9 +16,10 @@ import (
 var ErrContainmentViolation = i18n.NewError("路径超出安全目录边界", "path outside safe directory boundary")
 
 // EnsureStrictDescendant verifies that targetPath is a strict descendant of rootDir
-// using clean filepath.Rel boundaries (compatible with OneDrive, Dev Drive, and symlinks).
+// using resolved filesystem boundaries when prefixes exist (compatible with OneDrive,
+// Dev Drive, and symlinked roots while rejecting symlink/junction escapes and dangling links).
 func EnsureStrictDescendant(rootDir, targetPath string) (exists bool, err error) {
-	cleanTarget, err := validateStrictDescendantPath(rootDir, targetPath)
+	cleanTarget, err := resolveStrictDescendant(rootDir, targetPath, true)
 	if err != nil {
 		return false, err
 	}
@@ -32,9 +33,11 @@ func EnsureStrictDescendant(rootDir, targetPath string) (exists bool, err error)
 	return true, nil
 }
 
-// RemoveStrictDescendant validates targetPath with EnsureStrictDescendant and removes it if present.
+// RemoveStrictDescendant verifies that targetPath's resolved parent keeps targetPath
+// strictly inside rootDir (allowing removal of a leaf symlink/junction itself without
+// following it or traversing escaped intermediate directories) and removes it if present.
 func RemoveStrictDescendant(rootDir, targetPath string) error {
-	cleanTarget, err := validateStrictDescendantPath(rootDir, targetPath)
+	cleanTarget, err := resolveStrictDescendant(rootDir, targetPath, false)
 	if err != nil {
 		return err
 	}
@@ -83,25 +86,33 @@ func IsSameOrDescendant(rootDir, targetPath string) bool {
 	if SamePath(rootDir, targetPath) {
 		return true
 	}
-	_, err := validateStrictDescendantPath(rootDir, targetPath)
+	_, err := resolveStrictDescendant(rootDir, targetPath, true)
 	return err == nil
 }
 
-func validateStrictDescendantPath(rootDir, targetPath string) (string, error) {
+func resolveStrictDescendant(rootDir, targetPath string, followLeaf bool) (string, error) {
 	if err := validateInputPath(rootDir, i18n.T("根目录", "root directory")); err != nil {
 		return "", err
 	}
 	if err := validateInputPath(targetPath, i18n.T("目标路径", "target path")); err != nil {
 		return "", err
 	}
-	rootNorm := NormalizePath(rootDir)
-	targetNorm := NormalizePath(targetPath)
-
-	if isStrictRel(rootNorm, targetNorm) {
-		return targetNorm, nil
+	rootEval, err := evalStrictExistingPrefix(NormalizePath(rootDir))
+	if err != nil {
+		return "", err
 	}
-	rootEval := evalExistingPrefix(rootNorm)
-	targetEval := evalExistingPrefix(targetNorm)
+	targetNorm := NormalizePath(targetPath)
+	var targetEval string
+	if followLeaf {
+		targetEval, err = evalStrictExistingPrefix(targetNorm)
+	} else {
+		var parentEval string
+		parentEval, err = evalStrictExistingPrefix(filepath.Dir(targetNorm))
+		targetEval = filepath.Join(parentEval, filepath.Base(targetNorm))
+	}
+	if err != nil {
+		return "", err
+	}
 	if isStrictRel(rootEval, targetEval) {
 		return targetEval, nil
 	}
@@ -222,6 +233,36 @@ func evalExistingPrefix(cleanPath string) string {
 		parent := filepath.Dir(cur)
 		if parent == cur {
 			return cleanPath
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+// evalStrictExistingPrefix peels trailing components only when os.Lstat reports os.ErrNotExist;
+// dangling symlinks, symlink loops, and unreadable intermediates fail closed with ErrContainmentViolation.
+func evalStrictExistingPrefix(cleanPath string) (string, error) {
+	cur := cleanPath
+	var tail []string
+	for {
+		_, lstatErr := os.Lstat(fixLongPlatformPath(cur))
+		if lstatErr == nil {
+			resolved, err := resolveStrictExistingPath(fixLongPlatformPath(cur))
+			if err != nil {
+				return "", fmt.Errorf("%w: %w", ErrContainmentViolation, err)
+			}
+			out := resolved
+			for i := len(tail) - 1; i >= 0; i-- {
+				out = filepath.Join(out, tail[i])
+			}
+			return NormalizePath(out), nil
+		}
+		if !errors.Is(lstatErr, os.ErrNotExist) {
+			return "", fmt.Errorf("%w: %w", ErrContainmentViolation, lstatErr)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return cleanPath, nil
 		}
 		tail = append(tail, filepath.Base(cur))
 		cur = parent

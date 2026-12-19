@@ -5,6 +5,7 @@ package fsutil
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
@@ -15,6 +16,10 @@ func isTransientFileLockErr(_ error) bool {
 
 func fixLongPlatformPath(path string) string {
 	return path
+}
+
+func resolveStrictExistingPath(path string) (string, error) {
+	return filepath.EvalSymlinks(path)
 }
 
 func clearReadOnlyPath(_ string) {}

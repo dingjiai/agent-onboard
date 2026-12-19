@@ -191,6 +191,10 @@ func TestWindowsCommandEscaping(t *testing.T) {
 	if psCmd != `& 'C:\O''Brien\codex.cmd' 'login' '--device-auth'` {
 		t.Fatalf("unexpected PowerShell command: %s", psCmd)
 	}
+	smartCmd := formatPowerShellLaunchCommand("C:\\O\u2019'Brien\\codex.cmd", []string{"\u2018$(Write-Output PWNED)\u2019"})
+	if smartCmd != "& 'C:\\O\u2019\u2019''Brien\\codex.cmd' '\u2018\u2018$(Write-Output PWNED)\u2019\u2019'" {
+		t.Fatalf("unexpected smart-quote PowerShell command: %s", smartCmd)
+	}
 	cmdLine, err := formatCmdLaunchCommandLine(`C:\Windows\System32\cmd.exe`, `C:\A&B(1)^%TEMP%\codex.cmd`, []string{"login", "--device-auth"})
 	wantCmd := `"C:\Windows\System32\cmd.exe" /d /s /k ""C:\A&B(1)^"^%"TEMP"^%"\codex.cmd" "login" "--device-auth""`
 	if err != nil || cmdLine != wantCmd {

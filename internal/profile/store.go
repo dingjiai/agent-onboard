@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,7 +17,10 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
 
-const profilesDirName = "profiles"
+const (
+	profilesDirName     = "profiles"
+	maxProfileFileBytes = 4 << 20
+)
 
 // SavedProfile stores a user's third-party API key profile privately under
 // <AppHome>/profiles/<canonical_agent_id>.json (0700 dir / 0600 file).
@@ -83,7 +87,8 @@ func Dir(appHome string) string {
 
 // Path returns the vault file path <AppHome>/profiles/<canonical_id>.json.
 func Path(appHome, agentID string) (string, error) {
-	dir := Dir(appHome)
+	home := strings.TrimSpace(appHome)
+	dir := Dir(home)
 	if dir == "" {
 		return "", errors.New(i18n.T("应用数据目录未指定", "app home directory is not specified"))
 	}
@@ -92,10 +97,41 @@ func Path(appHome, agentID string) (string, error) {
 		return "", err
 	}
 	target := filepath.Join(dir, id+".json")
+	if _, err := fsutil.EnsureStrictDescendant(filepath.Clean(home), target); err != nil {
+		return "", err
+	}
 	if _, err := fsutil.EnsureStrictDescendant(dir, target); err != nil {
 		return "", err
 	}
 	return target, nil
+}
+
+func checkProfileDir(dir string) (bool, error) {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if info.Mode()&os.ModeType != os.ModeDir {
+		return true, fmt.Errorf(i18n.T("密钥保险箱目录异常（拒绝符号链接或非目录）：%s", "unsafe profiles vault directory (symlink or non-directory rejected): %s"), dir)
+	}
+	return true, nil
+}
+
+func checkProfileFile(target string) (os.FileInfo, error) {
+	info, err := os.Lstat(target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf(i18n.T("密钥保险箱文件异常（拒绝符号链接或非常规文件）：%s", "unsafe profile file (symlink or non-regular file rejected): %s"), target)
+	}
+	return info, nil
 }
 
 // Save atomically persists a SavedProfile under <AppHome>/profiles/<id>.json with 0700/0600 permissions.
@@ -126,8 +162,17 @@ func Save(appHome string, p SavedProfile) error {
 	}
 
 	dir := filepath.Dir(target)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf(i18n.T("创建密钥保险箱目录失败：%w", "failed to create profiles vault directory: %w"), err)
+	dirExists, err := checkProfileDir(dir)
+	if err != nil {
+		return err
+	}
+	if !dirExists {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf(i18n.T("创建密钥保险箱目录失败：%w", "failed to create profiles vault directory: %w"), err)
+		}
+		if _, err := checkProfileDir(dir); err != nil {
+			return err
+		}
 	}
 	_ = os.Chmod(dir, 0o700)
 
@@ -138,7 +183,7 @@ func Save(appHome string, p SavedProfile) error {
 	if err := enc.Encode(p); err != nil {
 		return fmt.Errorf(i18n.T("序列化密钥保险箱失败：%w", "failed to encode profile: %w"), err)
 	}
-	if err := fsutil.AtomicWriteFile(target, buf.Bytes(), 0o600); err != nil {
+	if err := fsutil.AtomicWriteFileNoFollow(target, buf.Bytes(), 0o600); err != nil {
 		return fmt.Errorf(i18n.T("写入密钥保险箱失败：%w", "failed to write profile: %w"), err)
 	}
 	return nil
@@ -150,12 +195,37 @@ func Load(appHome, agentID string) (*SavedProfile, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw, err := os.ReadFile(target)
+	dirExists, err := checkProfileDir(filepath.Dir(target))
+	if err != nil {
+		return nil, err
+	}
+	if !dirExists {
+		return nil, nil
+	}
+	info, err := checkProfileFile(target)
+	if err != nil {
+		return nil, err
+	}
+	if info == nil {
+		return nil, nil
+	}
+	if info.Size() > maxProfileFileBytes {
+		return nil, fmt.Errorf(i18n.T("密钥保险箱文件超过大小上限（%d 字节）：%s", "profile file exceeds size limit (%d bytes): %s"), maxProfileFileBytes, target)
+	}
+	f, err := os.Open(target)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxProfileFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > maxProfileFileBytes {
+		return nil, fmt.Errorf(i18n.T("密钥保险箱文件超过大小上限（%d 字节）：%s", "profile file exceeds size limit (%d bytes): %s"), maxProfileFileBytes, target)
 	}
 	var p SavedProfile
 	if err := json.Unmarshal(bytes.TrimSpace(config.StripUTF8BOM(raw)), &p); err != nil {

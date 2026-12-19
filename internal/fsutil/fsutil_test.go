@@ -3,6 +3,7 @@ package fsutil
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -479,5 +480,217 @@ func TestAtomicWriteFileRelativeSymlinkUnderSymlinkedParentDir(t *testing.T) {
 	wrongTarget := filepath.Join(base, "shared", "settings.json")
 	if _, err := os.Stat(wrongTarget); !os.IsNotExist(err) {
 		t.Fatalf("unexpected write to literal parent path %s (err=%v)", wrongTarget, err)
+	}
+}
+
+func TestContainmentRejectsIntermediateDirSymlinkAndJunctionEscape(t *testing.T) {
+	checkEscapedLink := func(t *testing.T, root, outside, linkDir string) {
+		t.Helper()
+		victim := filepath.Join(outside, "sub", "victim.txt")
+		keep := filepath.Join(outside, "keep.txt")
+		if err := os.MkdirAll(filepath.Dir(victim), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(victim, []byte("keep-victim"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(keep, []byte("keep-root"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, escaped := range []string{
+			filepath.Join(linkDir, "sub", "victim.txt"),
+			filepath.Join(linkDir, "missing-child"),
+		} {
+			if _, err := EnsureStrictDescendant(root, escaped); !errors.Is(err, ErrContainmentViolation) {
+				t.Fatalf("EnsureStrictDescendant(%q) = %v, want ErrContainmentViolation", escaped, err)
+			}
+			if IsSameOrDescendant(root, escaped) {
+				t.Fatalf("IsSameOrDescendant(%q) = true, want false", escaped)
+			}
+		}
+
+		escapedSub := filepath.Join(linkDir, "sub")
+		if err := RemoveStrictDescendant(root, escapedSub); !errors.Is(err, ErrContainmentViolation) {
+			t.Fatalf("RemoveStrictDescendant(%q) = %v, want ErrContainmentViolation", escapedSub, err)
+		}
+		if _, err := os.Stat(victim); err != nil {
+			t.Fatalf("external victim must remain untouched, stat err=%v", err)
+		}
+
+		// Removing the link itself inside a real parent dir inside root must succeed without touching outside.
+		if err := RemoveStrictDescendant(root, linkDir); err != nil {
+			t.Fatalf("RemoveStrictDescendant(leaf link %q) failed: %v", linkDir, err)
+		}
+		if _, err := os.Lstat(linkDir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected leaf link removed, lstat err=%v", err)
+		}
+		if _, err := os.Stat(keep); err != nil {
+			t.Fatalf("external keep.txt must remain untouched after removing leaf link, stat err=%v", err)
+		}
+		if _, err := os.Stat(victim); err != nil {
+			t.Fatalf("external victim must remain untouched after removing leaf link, stat err=%v", err)
+		}
+	}
+
+	t.Run("symlink", func(t *testing.T) {
+		base := t.TempDir()
+		root := filepath.Join(base, "ao")
+		outside := filepath.Join(base, "outside")
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(outside, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		linkDir := filepath.Join(root, "runtimes")
+		if err := os.Symlink(outside, linkDir); err != nil {
+			t.Skipf("symlink creation unavailable in this environment: %v", err)
+		}
+		checkEscapedLink(t, root, outside, linkDir)
+
+		// Removing a leaf symlink pointing inside root must unlink only the symlink, not its target.
+		realFile := filepath.Join(root, "real", "data.txt")
+		if err := os.MkdirAll(filepath.Dir(realFile), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(realFile, []byte("stay"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		binDir := filepath.Join(root, "bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		inRootLink := filepath.Join(binDir, "link")
+		if err := os.Symlink(realFile, inRootLink); err != nil {
+			t.Skipf("file symlink creation unavailable in this environment: %v", err)
+		}
+		if err := RemoveStrictDescendant(root, inRootLink); err != nil {
+			t.Fatalf("RemoveStrictDescendant(in-root symlink) failed: %v", err)
+		}
+		if _, err := os.Lstat(inRootLink); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected in-root symlink removed, lstat err=%v", err)
+		}
+		if _, err := os.Stat(realFile); err != nil {
+			t.Fatalf("in-root target must remain untouched, stat err=%v", err)
+		}
+	})
+
+	if runtime.GOOS == "windows" {
+		t.Run("windows_junction", func(t *testing.T) {
+			base := t.TempDir()
+			root := filepath.Join(base, "ao")
+			outside := filepath.Join(base, "outside")
+			if err := os.MkdirAll(root, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(outside, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			juncDir := filepath.Join(root, "runtimes")
+			out, err := exec.Command("cmd", "/c", "mklink", "/J", juncDir, outside).CombinedOutput()
+			if err != nil {
+				t.Skipf("junction creation unavailable: %v (%s)", err, string(out))
+			}
+			checkEscapedLink(t, root, outside, juncDir)
+		})
+	}
+}
+
+func TestContainmentRejectsDanglingSymlinksAndLoops(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "ao")
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-existent normal nested path stays valid.
+	missingNormal := filepath.Join(root, "missing-a", "missing-b")
+	if exists, err := EnsureStrictDescendant(root, missingNormal); err != nil || exists {
+		t.Fatalf("EnsureStrictDescendant(missing normal) = (%v, %v), want (false, nil)", exists, err)
+	}
+	if !IsSameOrDescendant(root, missingNormal) {
+		t.Fatalf("IsSameOrDescendant(missing normal) = false, want true")
+	}
+
+	// AtomicWriteFileNoFollow handles regular create/overwrite and rejects directories.
+	reg := filepath.Join(root, "no-follow.json")
+	if err := AtomicWriteFileNoFollow(reg, []byte(`{"v":1}`), 0o600); err != nil {
+		t.Fatalf("AtomicWriteFileNoFollow first write: %v", err)
+	}
+	if err := AtomicWriteFileNoFollow(reg, []byte(`{"v":2}`), 0o600); err != nil {
+		t.Fatalf("AtomicWriteFileNoFollow overwrite: %v", err)
+	}
+	if got, err := os.ReadFile(reg); err != nil || string(got) != `{"v":2}` {
+		t.Fatalf("AtomicWriteFileNoFollow got (%q, %v), want {\"v\":2}", string(got), err)
+	}
+	dirTarget := filepath.Join(root, "dir-target")
+	if err := os.MkdirAll(dirTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := AtomicWriteFileNoFollow(dirTarget, []byte("bad"), 0o600); err == nil {
+		t.Fatal("expected AtomicWriteFileNoFollow to reject directory target")
+	}
+
+	// Dangling leaf symlink pointing outside root.
+	danglingTarget := filepath.Join(outside, "missing.json")
+	danglingLeaf := filepath.Join(root, "dangling.json")
+	if err := os.Symlink(danglingTarget, danglingLeaf); err != nil {
+		t.Skipf("symlink creation unavailable in this environment: %v", err)
+	}
+	if _, err := EnsureStrictDescendant(root, danglingLeaf); !errors.Is(err, ErrContainmentViolation) {
+		t.Fatalf("EnsureStrictDescendant(dangling leaf) = %v, want ErrContainmentViolation", err)
+	}
+	if IsSameOrDescendant(root, danglingLeaf) {
+		t.Fatal("IsSameOrDescendant(dangling leaf) = true, want false")
+	}
+	if err := AtomicWriteFileNoFollow(danglingLeaf, []byte("bad"), 0o600); err == nil {
+		t.Fatal("expected AtomicWriteFileNoFollow to reject dangling leaf symlink")
+	}
+	if _, err := os.Stat(danglingTarget); !os.IsNotExist(err) {
+		t.Fatalf("dangling leaf target must not be created, stat err=%v", err)
+	}
+	// RemoveStrictDescendant must still unlink a dangling leaf symlink inside a valid parent.
+	if err := RemoveStrictDescendant(root, danglingLeaf); err != nil {
+		t.Fatalf("RemoveStrictDescendant(dangling leaf) failed: %v", err)
+	}
+	if _, err := os.Lstat(danglingLeaf); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected dangling leaf removed, lstat err=%v", err)
+	}
+
+	// Dangling intermediate symlink pointing outside root.
+	danglingDir := filepath.Join(root, "dangling-sub")
+	if err := os.Symlink(filepath.Join(outside, "missing-dir"), danglingDir); err != nil {
+		t.Fatal(err)
+	}
+	danglingChild := filepath.Join(danglingDir, "child")
+	if _, err := EnsureStrictDescendant(root, danglingChild); !errors.Is(err, ErrContainmentViolation) {
+		t.Fatalf("EnsureStrictDescendant(dangling intermediate) = %v, want ErrContainmentViolation", err)
+	}
+	if IsSameOrDescendant(root, danglingChild) {
+		t.Fatal("IsSameOrDescendant(dangling intermediate) = true, want false")
+	}
+	if err := RemoveStrictDescendant(root, danglingChild); !errors.Is(err, ErrContainmentViolation) {
+		t.Fatalf("RemoveStrictDescendant(dangling intermediate) = %v, want ErrContainmentViolation", err)
+	}
+
+	// Symlink loop.
+	loopA := filepath.Join(root, "loop-a")
+	loopB := filepath.Join(root, "loop-b")
+	if err := os.Symlink(loopB, loopA); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(loopA, loopB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsureStrictDescendant(root, loopA); !errors.Is(err, ErrContainmentViolation) {
+		t.Fatalf("EnsureStrictDescendant(symlink loop) = %v, want ErrContainmentViolation", err)
+	}
+	if IsSameOrDescendant(root, loopA) {
+		t.Fatal("IsSameOrDescendant(symlink loop) = true, want false")
 	}
 }

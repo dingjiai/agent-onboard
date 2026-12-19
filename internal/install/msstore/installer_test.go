@@ -1223,3 +1223,38 @@ func TestCodexAppOpenAITransportErrorShortCircuitsToMicrosoftCDNAndReusesClient(
 		}
 	})
 }
+
+func TestElevatedAppxPinsPSModulePathAndEscapesSmartQuotes(t *testing.T) {
+	mainPath := `C:\O’'Brien\$(Write-Output PWNED)\pkg.msix`
+	depPath := `C:\‘‚‛\dep.appx`
+	cmdStr := buildAddAppxCommand(mainPath, []string{depPath}, false)
+	for _, want := range []string{
+		`'C:\O’’''Brien\$(Write-Output PWNED)\pkg.msix'`,
+		`'C:\‘‘‚‚‛‛\dep.appx'`,
+	} {
+		if !strings.Contains(cmdStr, want) {
+			t.Fatalf("buildAddAppxCommand missing %q:\n%s", want, cmdStr)
+		}
+	}
+
+	cacheDir := filepath.Join(t.TempDir(), "O\u2019'Brien")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var gotScript string
+	inst := NewCodexAppInstaller(StoreAppInstaller{
+		ElevatedRunner: func(_ context.Context, _ string, args []string) (uint32, error) {
+			gotScript = args[len(args)-1]
+			return 0, nil
+		},
+	})
+	if err := inst.runElevatedAppx(context.Background(), "powershell.exe", cmdStr, cacheDir); err != nil {
+		t.Fatalf("runElevatedAppx: %v", err)
+	}
+	if !strings.HasPrefix(gotScript, `$env:PSModulePath = [IO.Path]::Combine([Environment]::GetFolderPath('Windows'),'System32\WindowsPowerShell\v1.0\Modules'); `) {
+		t.Fatalf("runElevatedAppx missing PSModulePath pin:\n%s", gotScript)
+	}
+	if !strings.Contains(gotScript, `O’’''Brien`) {
+		t.Fatalf("runElevatedAppx must double Unicode smart quotes in errLogPath:\n%s", gotScript)
+	}
+}

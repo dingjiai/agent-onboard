@@ -85,6 +85,42 @@ func fixLongPlatformPath(path string) string {
 	return fixLongWinPath(path)
 }
 
+// resolveStrictExistingPath resolves symlinks, NTFS directory junctions, and
+// 8.3 short names via GetFinalPathNameByHandle (Go's filepath.EvalSymlinks
+// leaves ModeIrregular Windows junctions unresolved in some cases).
+func resolveStrictExistingPath(path string) (string, error) {
+	ptr, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return "", err
+	}
+	h, err := windows.CreateFile(
+		ptr,
+		0,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS,
+		0,
+	)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	buf := make([]uint16, windows.MAX_PATH)
+	n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0)
+	if err != nil {
+		return "", err
+	}
+	if n >= uint32(len(buf)) {
+		buf = make([]uint16, n+1)
+		n, err = windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0)
+		if err != nil {
+			return "", err
+		}
+	}
+	return windows.UTF16ToString(buf[:n]), nil
+}
+
 func clearReadOnlyAttr(pathPtr *uint16) {
 	attrs, err := windows.GetFileAttributes(pathPtr)
 	if err != nil || attrs == windows.INVALID_FILE_ATTRIBUTES {

@@ -91,11 +91,10 @@ func DetectAppxPackage(ctx context.Context, opts AppxMatchOptions) (AppxPackageI
 }
 
 func buildAppxPSFilter(opts AppxMatchOptions) string {
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 	var exclClauses []string
 	for _, raw := range opts.ExcludeSubstrings {
 		if e := strings.TrimSpace(raw); e != "" {
-			exclClauses = append(exclClauses, "$_.Name -notlike "+quote("*"+e+"*"))
+			exclClauses = append(exclClauses, "$_.Name -notlike "+cmdutil.QuotePowerShellLiteral("*"+e+"*"))
 		}
 	}
 	buildWhere := func(baseClauses []string) string {
@@ -103,8 +102,8 @@ func buildAppxPSFilter(opts AppxMatchOptions) string {
 		return "Where-Object { " + strings.Join(all, " -and ") + " }"
 	}
 	if exact := strings.TrimSpace(opts.ExactName); exact != "" {
-		where := buildWhere([]string{"-not $_.IsFramework", "$_.Name -eq " + quote(exact)})
-		return "Get-AppxPackage -Name " + quote(exact) + " | " + where + " | Select-Object -First 1 -ExpandProperty PackageFullName"
+		where := buildWhere([]string{"-not $_.IsFramework", "$_.Name -eq " + cmdutil.QuotePowerShellLiteral(exact)})
+		return "Get-AppxPackage -Name " + cmdutil.QuotePowerShellLiteral(exact) + " | " + where + " | Select-Object -First 1 -ExpandProperty PackageFullName"
 	}
 	var needles []string
 	for _, raw := range opts.NameContains {
@@ -117,11 +116,11 @@ func buildAppxPSFilter(opts AppxMatchOptions) string {
 	}
 	likeClauses := make([]string, 0, len(needles))
 	for _, n := range needles {
-		likeClauses = append(likeClauses, "$_.Name -like "+quote("*"+n+"*"))
+		likeClauses = append(likeClauses, "$_.Name -like "+cmdutil.QuotePowerShellLiteral("*"+n+"*"))
 	}
 	src := "Get-AppxPackage"
 	if len(needles) == 1 {
-		src += " -Name " + quote("*"+needles[0]+"*")
+		src += " -Name " + cmdutil.QuotePowerShellLiteral("*"+needles[0]+"*")
 	}
 	where := buildWhere([]string{"-not $_.IsFramework", "(" + strings.Join(likeClauses, " -or ") + ")"})
 	return src + " | " + where + " | Select-Object -First 1 -ExpandProperty PackageFullName"

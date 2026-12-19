@@ -106,14 +106,10 @@ func readPlatformUserPath() (string, bool, error) {
 	return val, valType == registry.EXPAND_SZ, nil
 }
 
-func psSingleQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
-}
-
 func formatPowerShellLaunchCommand(targetBin string, args []string) string {
-	parts := []string{"&", psSingleQuote(targetBin)}
+	parts := []string{"&", cmdutil.QuotePowerShellLiteral(targetBin)}
 	for _, a := range args {
-		parts = append(parts, psSingleQuote(a))
+		parts = append(parts, cmdutil.QuotePowerShellLiteral(a))
 	}
 	return strings.Join(parts, " ")
 }
@@ -171,7 +167,7 @@ func extractEnvValue(env []string, key string) string {
 func buildPowerShellBootstrapScript(req WorkspaceLaunchRequest, targetBin string) string {
 	var lines []string
 	if mergedPath := strings.TrimSpace(extractEnvValue(req.MergedEnv, "PATH")); mergedPath != "" && len(mergedPath) <= maxInlinePowerShellPathLen {
-		lines = append(lines, fmt.Sprintf("$env:PATH = %s", psSingleQuote(mergedPath)))
+		lines = append(lines, fmt.Sprintf("$env:PATH = %s", cmdutil.QuotePowerShellLiteral(mergedPath)))
 	} else {
 		var cleanPaths []string
 		for _, p := range req.ExtraPaths {
@@ -182,7 +178,7 @@ func buildPowerShellBootstrapScript(req WorkspaceLaunchRequest, targetBin string
 		if len(mergedPath) > maxInlinePowerShellPathLen || len(cleanPaths) > 0 {
 			var sources []string
 			if len(cleanPaths) > 0 {
-				sources = append(sources, psSingleQuote(strings.Join(cleanPaths, ";")))
+				sources = append(sources, cmdutil.QuotePowerShellLiteral(strings.Join(cleanPaths, ";")))
 			}
 			sources = append(sources,
 				"[Environment]::GetEnvironmentVariable('Path','Machine')",
@@ -206,7 +202,7 @@ func buildPowerShellBootstrapScript(req WorkspaceLaunchRequest, targetBin string
 			continue
 		}
 		seenUnset[low] = struct{}{}
-		lines = append(lines, fmt.Sprintf("Remove-Item -Path ('Env:' + %s) -ErrorAction SilentlyContinue", psSingleQuote(tk)))
+		lines = append(lines, fmt.Sprintf("Remove-Item -Path ('Env:' + %s) -ErrorAction SilentlyContinue", cmdutil.QuotePowerShellLiteral(tk)))
 	}
 	lines = append(lines, formatPowerShellLaunchCommand(targetBin, req.Args))
 	return strings.Join(lines, "\n")

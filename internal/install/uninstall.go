@@ -366,7 +366,7 @@ func UninstallSelfOnly(appHome string, st *state.State, opts UninstallOptions) e
 	}
 	if isSelfBinaryFile(currentExe) {
 		cleanExe := filepath.Clean(currentExe)
-		sweepStaleDir(filepath.Dir(cleanExe), strings.ToLower(filepath.Base(cleanExe)))
+		sweepStaleDir(filepath.Dir(cleanExe), strings.ToLower(filepath.Base(cleanExe)), false)
 		if err := removeSelfFileOrDefer(cleanExe, "", "", opts.DeferredSelfDelete); err != nil {
 			return err
 		}
@@ -379,11 +379,13 @@ func UninstallSelfOnly(appHome string, st *state.State, opts UninstallOptions) e
 
 // CleanupStaleOldBinaries performs best-effort cleanup of leftover .old/.new/.part/.tmp/.stage artifacts.
 func CleanupStaleOldBinaries(appHome, currentExe string) {
+	cleanHome := strings.TrimSpace(appHome)
 	if cleanExe := strings.TrimSpace(currentExe); cleanExe != "" {
 		p := filepath.Clean(cleanExe)
-		sweepStaleDir(filepath.Dir(p), strings.ToLower(filepath.Base(p)))
+		exeDir := filepath.Dir(p)
+		sweepStaleDir(exeDir, strings.ToLower(filepath.Base(p)), isManagedBinDir(cleanHome, exeDir))
 	}
-	if cleanHome := strings.TrimSpace(appHome); cleanHome != "" {
+	if cleanHome != "" {
 		for _, rtID := range []string{"node", "git", "pwsh"} {
 			if rtDir := RuntimeDir(cleanHome, rtID); rtDir != "" {
 				_ = fsutil.RemoveStrictDescendant(cleanHome, rtDir+".old")
@@ -394,27 +396,67 @@ func CleanupStaleOldBinaries(appHome, currentExe string) {
 	}
 }
 
-func sweepStaleManagedBinDir(appHome, binDir string) {
-	if exists, err := fsutil.EnsureStrictDescendant(appHome, binDir); err == nil && exists {
-		sweepStaleDir(binDir, "agent-onboard.exe")
-		sweepStaleDir(binDir, "agent-onboard")
+func isManagedBinDir(appHome, binDir string) bool {
+	cleanHome, cleanBin := strings.TrimSpace(appHome), strings.TrimSpace(binDir)
+	if cleanHome == "" || cleanBin == "" || !filepath.IsAbs(cleanHome) || !filepath.IsAbs(cleanBin) {
+		return false
 	}
+	if strings.Contains("/"+strings.ReplaceAll(cleanBin, `\`, "/")+"/", "/../") {
+		return false
+	}
+	cleanHome, cleanBin = filepath.Clean(cleanHome), filepath.Clean(cleanBin)
+	if fi, err := os.Lstat(cleanBin); err != nil || fi.Mode()&os.ModeType != os.ModeDir {
+		return false
+	}
+	realHome, err := filepath.EvalSymlinks(cleanHome)
+	if err != nil {
+		return false
+	}
+	realBin, err := filepath.EvalSymlinks(cleanBin)
+	if err != nil {
+		return false
+	}
+	return fsutil.SamePath(realBin, filepath.Join(realHome, "bin"))
 }
 
-func sweepStaleDir(dir, baseLower string) {
+func sweepStaleManagedBinDir(appHome, binDir string) {
+	if !isManagedBinDir(appHome, binDir) {
+		return
+	}
+	sweepStaleDir(binDir, "agent-onboard.exe", true)
+	sweepStaleDir(binDir, "agent-onboard", true)
+}
+
+func sweepStaleDir(dir, baseLower string, managedBin bool) {
+	if strings.TrimSpace(dir) == "" || strings.TrimSpace(baseLower) == "" || baseLower == "." {
+		return
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
 	for _, e := range entries {
-		l := strings.ToLower(e.Name())
+		name := e.Name()
+		l := strings.ToLower(name)
 		if l == baseLower {
 			continue
 		}
-		isStale := l == baseLower+".old" || l == baseLower+".new" || l == baseLower+".new.part" || l == baseLower+".part" ||
-			strings.HasPrefix(l, baseLower+".tmp.") || strings.HasPrefix(l, "."+baseLower+".stage-") || strings.HasPrefix(l, ".agent-onboard-")
-		if isStale {
-			_ = fsutil.RemoveAllWithRetry(filepath.Join(dir, e.Name()))
+		isExactStale := l == baseLower+".old" || l == baseLower+".new" || l == baseLower+".new.part" || l == baseLower+".part" ||
+			strings.HasPrefix(l, baseLower+".tmp.") || strings.HasPrefix(l, "."+baseLower+".stage-")
+		if !managedBin {
+			if !isExactStale || e.IsDir() || e.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			fullPath := filepath.Join(dir, name)
+			info, statErr := os.Lstat(fullPath)
+			if statErr != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			_ = os.Remove(fullPath)
+			continue
+		}
+		if isExactStale || strings.HasPrefix(l, ".agent-onboard-") {
+			_ = fsutil.RemoveAllWithRetry(filepath.Join(dir, name))
 		}
 	}
 }
