@@ -343,18 +343,37 @@ if [ "$PROFILE" = "full" ]; then
   SOAK_ROUNDS=8
 fi
 
+stop_proxy() {
+  if [ -n "$PROXY_PID" ]; then
+    kill "$PROXY_PID" 2>/dev/null || true
+    wait "$PROXY_PID" 2>/dev/null || true
+    PROXY_PID=""
+  fi
+}
+
 start_proxy() {
   local port="$1"; shift
-  [ -n "$PROXY_PID" ] && kill "$PROXY_PID" 2>/dev/null || true
-  PROXY_PID=""
+  stop_proxy
   local rfile="$ISOLATED_ROOT/proxy-$port.ready"
+  local logfile="$ISOLATED_ROOT/proxy-$port.log"
   rm -f "$rfile"
-  "$HELPER" fault-proxy -addr "127.0.0.1:$port" -ready-file "$rfile" "$@" >"$ISOLATED_ROOT/proxy-$port.log" 2>&1 &
+  "$HELPER" fault-proxy -addr "127.0.0.1:$port" -ready-file "$rfile" "$@" >"$logfile" 2>&1 &
   PROXY_PID=$!
   for _ in $(seq 1 40); do
-    [ -f "$rfile" ] && break
+    if [ -s "$rfile" ]; then
+      return 0
+    fi
+    if ! kill -0 "$PROXY_PID" 2>/dev/null; then
+      wait "$PROXY_PID" 2>/dev/null || true
+      PROXY_PID=""
+      break
+    fi
     sleep 0.1
   done
+  echo "ERROR: fault-proxy failed to start on 127.0.0.1:$port" >&2
+  [ -f "$logfile" ] && cat "$logfile" >&2
+  stop_proxy
+  return 1
 }
 
 NODE_HOSTS=("nodejs.org" "npmmirror.com" "mirrors.cloud.tencent.com" "mirrors.tuna.tsinghua.edu.cn")
@@ -368,9 +387,12 @@ for round in $(seq 1 "$MIRROR_ROUNDS"); do
       [ "$h" = "$nh" ] && continue
       block_list="${block_list:+$block_list,}$h"
     done
-    start_proxy 18910 -block-hosts "$block_list"
-    run_case "wsl-r${round}-node-${nh}" "mirror-node" "node+codex-cli" "$nh" "single-mirror" "$round" 1 1 \
-      env HTTP_PROXY="http://127.0.0.1:18910" HTTPS_PROXY="http://127.0.0.1:18910" timeout 240 "$EXE" install --target codex-cli
+    if start_proxy 18910 -block-hosts "$block_list"; then
+      run_case "wsl-r${round}-node-${nh}" "mirror-node" "node+codex-cli" "$nh" "single-mirror" "$round" 1 1 \
+        env HTTP_PROXY="http://127.0.0.1:18910" HTTPS_PROXY="http://127.0.0.1:18910" timeout 240 "$EXE" install --target codex-cli
+    else
+      record_result "wsl-r${round}-node-${nh}" "wsl" "$round" "mirror-node" "node+codex-cli" "$nh" "single-mirror" "FAIL" 0 -1 "fault-proxy failed to start on 18910" "proxy startup failure" "$ISOLATED_ROOT/proxy-18910.log" "true"
+    fi
   done
 
   for npmh in "${NPM_HOSTS[@]}"; do
@@ -380,24 +402,28 @@ for round in $(seq 1 "$MIRROR_ROUNDS"); do
       [ "$h" = "$npmh" ] && continue
       block_list="${block_list:+$block_list,}$h"
     done
-    start_proxy 18911 -block-hosts "$block_list"
-    run_case "wsl-r${round}-npm-${npmh}-codex" "mirror-npm" "codex-cli" "$npmh" "single-mirror" "$round" 1 1 \
-      env HTTP_PROXY="http://127.0.0.1:18911" HTTPS_PROXY="http://127.0.0.1:18911" timeout 240 "$EXE" install --target codex-cli
+    if start_proxy 18911 -block-hosts "$block_list"; then
+      run_case "wsl-r${round}-npm-${npmh}-codex" "mirror-npm" "codex-cli" "$npmh" "single-mirror" "$round" 1 1 \
+        env HTTP_PROXY="http://127.0.0.1:18911" HTTPS_PROXY="http://127.0.0.1:18911" timeout 240 "$EXE" install --target codex-cli
+    else
+      record_result "wsl-r${round}-npm-${npmh}-codex" "wsl" "$round" "mirror-npm" "codex-cli" "$npmh" "single-mirror" "FAIL" 0 -1 "fault-proxy failed to start on 18911" "proxy startup failure" "$ISOLATED_ROOT/proxy-18911.log" "true"
+    fi
   done
 done
 
 # 10. Linux Network Chaos: Dead proxy fast failure + Flaky throttle/drop resume
-[ -n "$PROXY_PID" ] && kill "$PROXY_PID" 2>/dev/null || true
-PROXY_PID=""
+stop_proxy
 run_case "wsl-deadproxy-update-check" "network-proxy" "self" "" "dead-proxy-refused" 1 1 0 \
   env HTTP_PROXY="http://127.0.0.1:17890" HTTPS_PROXY="http://127.0.0.1:17890" "$EXE" update --check
 
 reset_app_state 0
-start_proxy 18912 -latency-ms 500 -throttle-kbps 600 -drop-first-kb 512 -drop-count 1
-run_case "wsl-flaky-drop-install-codex" "network-flaky" "codex-cli" "domestic-race" "latency500ms-600kbps-drop1" 1 1 1 \
-  env HTTP_PROXY="http://127.0.0.1:18912" HTTPS_PROXY="http://127.0.0.1:18912" timeout 600 "$EXE" install --target codex-cli
-[ -n "$PROXY_PID" ] && kill "$PROXY_PID" 2>/dev/null || true
-PROXY_PID=""
+if start_proxy 18912 -latency-ms 500 -throttle-kbps 600 -drop-first-kb 512 -drop-count 1; then
+  run_case "wsl-flaky-drop-install-codex" "network-flaky" "codex-cli" "domestic-race" "latency500ms-600kbps-drop1" 1 1 1 \
+    env HTTP_PROXY="http://127.0.0.1:18912" HTTPS_PROXY="http://127.0.0.1:18912" timeout 600 "$EXE" install --target codex-cli
+else
+  record_result "wsl-flaky-drop-install-codex" "wsl" 1 "network-flaky" "codex-cli" "domestic-race" "latency500ms-600kbps-drop1" "FAIL" 0 -1 "fault-proxy failed to start on 18912" "proxy startup failure" "$ISOLATED_ROOT/proxy-18912.log" "true"
+fi
+stop_proxy
 
 # 11. Dirty Linux environments: corrupt JSON/TOML backup-and-repair, Chinese + spaces path
 mkdir -p "$HOME/.claude" "$HOME/.codex"

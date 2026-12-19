@@ -1352,6 +1352,30 @@ func TestFE3DigestHTTPSPreferenceXMLEscapeAndRedirects(t *testing.T) {
 		t.Fatal("expected FileDigest mismatch error")
 	}
 
+	// Verify a deploy-phase log line is emitted before invoking Add-AppxPackage.
+	var events []string
+	logInst := *inst
+	logInst.LogInfo = func(msg string) { events = append(events, "info:"+msg) }
+	logInst.Runner = func(context.Context, string, []string, []string) (string, error) {
+		events = append(events, "deploy")
+		return "", nil
+	}
+	if err := logInst.downloadAndInstallMSIX(context.Background(), resolvedPackage{URL: srv.URL + "/cdn/local.msix", FileDigest: validDigest}, nil, cacheDir, "1.22.10352.0"); err != nil {
+		t.Fatalf("deploy log test install failed: %v", err)
+	}
+	deployInfoIdx, deployRunIdx := -1, -1
+	for i, ev := range events {
+		if strings.HasPrefix(ev, "info:") && (strings.Contains(ev, "正在部署") || strings.Contains(ev, "Deploying")) {
+			deployInfoIdx = i
+		}
+		if ev == "deploy" && deployRunIdx < 0 {
+			deployRunIdx = i
+		}
+	}
+	if deployInfoIdx < 0 || deployRunIdx < 0 || deployInfoIdx >= deployRunIdx {
+		t.Fatalf("expected deploy info log before Add-AppxPackage runner, events=%v", events)
+	}
+
 	// 4. Redirect guard blocks loopback -> external and public -> loopback.
 	if _, err := wrapMSStoreHTTPClient(srv.Client(), srv.URL+"/redir-ext").Get(srv.URL + "/redir-ext"); err == nil {
 		t.Fatal("expected loopback -> external redirect rejected")

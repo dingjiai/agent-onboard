@@ -1719,6 +1719,42 @@ func TestNodeInstallerVerifyBeforePathAndNoMutationOnProbeFail(t *testing.T) {
 			t.Fatalf("expected cached zip removed after atomic swap succeeded")
 		}
 	})
+
+	t.Run("atomic_swap_fail_removes_cached_zip", func(t *testing.T) {
+		origSwap := replaceNodeDirFn
+		replaceNodeDirFn = func(stageDir, targetDir string, _ func(string, string) error) error {
+			_ = os.RemoveAll(stageDir)
+			return errors.New("Access is denied.")
+		}
+		t.Cleanup(func() { replaceNodeDirFn = origSwap })
+
+		appHome := t.TempDir()
+		st := state.New("0.1.0")
+		pathStore := &memPathStore{val: filepath.Join(t.TempDir(), "sysbin")}
+		inst := &NodeInstaller{
+			AppHome:       appHome,
+			State:         st,
+			MirrorBaseURL: srv.URL,
+			HTTPClient:    srv.Client(),
+			PathStore:     pathStore,
+			TargetOS:      "windows",
+			TargetArch:    "amd64",
+			Runner: func(_ context.Context, _ string, _ []string, _ []string) (string, error) {
+				return "v22.14.0\n", nil
+			},
+		}
+
+		if err := inst.Install(context.Background()); err == nil {
+			t.Fatalf("expected error when atomic directory swap fails")
+		}
+		zipPath := filepath.Join(appHome, "cache", "node-v22.14.0-win-x64.zip")
+		if _, err := os.Stat(zipPath); !os.IsNotExist(err) {
+			t.Fatalf("expected cached zip removed when atomic swap fails, stat err=%v", err)
+		}
+		if st.Runtimes["node"] != nil {
+			t.Fatalf("expected state unmutated on atomic swap failure, got rt=%+v", st.Runtimes["node"])
+		}
+	})
 }
 
 func TestNpmPackageInstallerVerifyBeforePathForMultipleAgents(t *testing.T) {

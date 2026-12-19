@@ -136,11 +136,22 @@ try {
     }
 
     # 6. No-PowerShell / Restricted ExecutionPolicy / Pure cmd.exe Environment!
+    function Save-F4DiagLogs {
+        param([string]$CaseId)
+        $logDir = Join-Path $env:LOCALAPPDATA 'agent-onboard\logs'
+        if (-not (Test-Path -LiteralPath $logDir)) { return }
+        Get-ChildItem -LiteralPath $logDir -Filter '*.jsonl' -File -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $script:ArtifactsDir "$CaseId-$($_.Name)") -Force -ErrorAction SilentlyContinue
+        }
+    }
+
     Reset-SandboxAppState
     Invoke-BenchCase -CaseId 'f4-no-powershell-in-path-pure-cmd' -Suite 'f4' -Dimension 'no-powershell' -Target 'codex-cli' -AssertZeroConfigWrite -Body {
         # Strip ALL PowerShell directories from PATH so powershell.exe & pwsh.exe are NOT discoverable via PATH!
         $minimalPath = ($env:PATH -split ';' | Where-Object { $_ -and ($_ -notmatch '(?i)powershell') }) -join ';'
         $cmdScript = Join-Path $env:TEMP 'ao-f4-nocmdps.cmd'
+        $docOut = Join-Path $env:TEMP 'ao-f4-nocmdps-doctor.json'
+        Remove-Item -LiteralPath $docOut -Force -ErrorAction SilentlyContinue
         $cmdBody = @"
 @echo off
 set AGENT_ONBOARD_CLI=1
@@ -148,7 +159,12 @@ set PATH=$minimalPath
 where powershell.exe >nul 2>&1
 if %ERRORLEVEL%==0 echo WARN_PS_STILL_ON_PATH
 "$exe" version || exit /b 11
-"$exe" doctor --json >nul || exit /b 12
+"$exe" doctor --json >"$docOut"
+if errorlevel 1 (
+  echo DOCTOR_JSON_OUTPUT:
+  type "$docOut"
+  exit /b 12
+)
 "$exe" install --target codex-cli || exit /b 13
 "$exe" verify --target codex-cli --base-url $($mock.HttpBase)/mode/ok/v1 --model gpt-5.4 || exit /b 14
 "$exe" uninstall --target codex-cli --yes || exit /b 15
@@ -158,13 +174,16 @@ echo PURE_CMD_NO_PS_OK
         Set-Content -LiteralPath $cmdScript -Value $cmdBody -Encoding ASCII
         $r = Invoke-BenchProcess -FilePath 'cmd.exe' -Arguments @('/c', $cmdScript) -Env @{ AGENT_ONBOARD_API_KEY = $script:BenchSecretCodex; PATH = $minimalPath } -TimeoutSec 480
         $ok = ($r.ExitCode -eq 0) -and ($r.Combined -match 'PURE_CMD_NO_PS_OK')
+        if (-not $ok) { Save-F4DiagLogs -CaseId 'f4-no-powershell-in-path-pure-cmd' }
+        Remove-Item -LiteralPath $docOut -Force -ErrorAction SilentlyContinue
         return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "pure cmd.exe without PowerShell in PATH ok=$ok"; Output = $r.Combined }
     }
 
     Invoke-BenchCase -CaseId 'f4-powershell-restricted-policy' -Suite 'f4' -Dimension 'no-powershell' -AssertZeroConfigWrite -Body {
-        # Test under -ExecutionPolicy Restricted (default corporate Windows lock-down)
-        $r = Invoke-BenchProcess -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Restricted', '-Command', "& '$exe' doctor --json | Out-Null; exit `$LASTEXITCODE") -TimeoutSec 60
+        # Test under -ExecutionPolicy Restricted (default corporate Windows lock-down); keep doctor --json stdout on failure.
+        $r = Invoke-BenchProcess -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Restricted', '-Command', "& '$exe' doctor --json; exit `$LASTEXITCODE") -TimeoutSec 60
         $ok = ($r.ExitCode -eq 0)
+        if (-not $ok) { Save-F4DiagLogs -CaseId 'f4-powershell-restricted-policy' }
         return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "ExecutionPolicy Restricted run exit=$($r.ExitCode)"; Output = $r.Combined }
     }
 } finally {

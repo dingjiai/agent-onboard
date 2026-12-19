@@ -976,6 +976,7 @@ func (c *StoreAppInstaller) downloadAndInstallMSIX(ctx context.Context, mainPkg 
 			}
 		}
 
+		c.info(i18n.Tf("正在部署 %s 安装包（%s）...", "Deploying %s package (%s)...", c.displayName(), filepath.Base(mainPath)))
 		deployErr := c.deployAppxPackage(ctx, mainPath, depPaths)
 		if deployErr == nil {
 			for _, p := range append([]string{mainPath}, depPaths...) {

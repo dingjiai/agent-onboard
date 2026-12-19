@@ -33,6 +33,9 @@ var fetchTextRetryDelay = time.Second
 // exposed for deterministic unit tests.
 var nodeVersionProbeTimeout = 10 * time.Second
 
+// replaceNodeDirFn swaps node.staging into runtimeDir; exposed for deterministic unit tests.
+var replaceNodeDirFn = replaceDirectoryAtomically
+
 // NodeInstaller installs portable Node.js LTS from domestic/official mirrors into user space.
 type NodeInstaller struct {
 	AppHome        string
@@ -262,7 +265,8 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 		}
 	}
 
-	if err := replaceDirectoryAtomically(paths.stageDir, paths.runtimeDir, fsutil.RenameWithRetry); err != nil {
+	if err := replaceNodeDirFn(paths.stageDir, paths.runtimeDir, fsutil.RenameWithRetry); err != nil {
+		_ = fsutil.RemoveStrictDescendant(paths.appHome, archivePath)
 		low := strings.ToLower(err.Error())
 		if runtime.GOOS == "windows" && (errors.Is(err, os.ErrPermission) || strings.Contains(low, "access is denied") || strings.Contains(low, "being used by another process")) {
 			return &ui.UserError{
