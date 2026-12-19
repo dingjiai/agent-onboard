@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{TITLE_PREFIX}}agent-onboard — AI 编程助手零门槛安装、配置与链路验真工具 | Codex · Claude Code · Antigravity</title>
-<meta name="description" content="agent-onboard 是开源、单文件、零常驻的 AI 编程助手部署与环境治理工作台：免 WSL、免管理员、免预装 Node.js、免翻墙一键装顺 OpenAI Codex（CLI / Win &amp; macOS 桌面端）、Claude Code 与 Antigravity CLI，内置多源镜像竞速、WinINET 死代理回退、100% 离线原样配置、7 项纯内存协议深度体检与逐项安全卸载（可只卸本体保留助手）。Open-source single-binary installer, runtime manager, offline configurator, and 7-check protocol auditor for Codex CLI/App, Claude Code, and Antigravity CLI.">
+<meta name="description" content="agent-onboard 是开源、单文件、零常驻的 AI 编程助手部署与环境治理工作台：免 WSL、免管理员、免预装 Node.js，内置多源镜像竞速与死代理回退，一站式装顺 OpenAI Codex（CLI / Win &amp; macOS 桌面端）、Claude Code 与 Antigravity CLI，支持 100% 离线原样配置、7 项纯内存协议深度体检与逐项安全卸载（可只卸本体保留助手）。Open-source single-binary installer, runtime manager, offline configurator, and 7-check protocol auditor for Codex CLI/App, Claude Code, and Antigravity CLI.">
 <meta name="robots" content="{{ROBOTS_META}}">
 <meta name="msvalidate.01" content="1CED14B96AF593A8CF5D25A48F2FEBA9" />
 <link rel="canonical" href="{{CANONICAL_URL}}">
@@ -12,11 +12,11 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="agent-onboard">
 <meta property="og:title" content="{{TITLE_PREFIX}}agent-onboard — AI 编程助手从 0 到 1 装顺、配通、验真，用完即走">
-<meta property="og:description" content="免 WSL · 免管理员 · 免预装 Node.js · 免翻墙 · 零常驻 · 零内置商业中转。一键安装托管 Codex CLI / Desktop App（Win &amp; macOS）、Claude Code 与 Antigravity CLI，内置 7 项纯内存协议体检与逐项卸载。">
+<meta property="og:description" content="免 WSL · 免管理员 · 免预装 Node.js · 多源镜像竞速 · 零常驻 · 零内置商业中转。一键安装托管 Codex CLI / Desktop App（Win &amp; macOS）、Claude Code 与 Antigravity CLI，内置 7 项纯内存协议体检与逐项卸载。">
 <meta property="og:url" content="{{CANONICAL_URL}}">
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="{{TITLE_PREFIX}}agent-onboard — Install, Configure &amp; Audit AI Coding Agents (No WSL / No Admin / No Daemon)">
-<meta name="twitter:description" content="Single-binary zero-daemon workbench to install, configure, and deep-audit OpenAI Codex (CLI &amp; Win/macOS App), Claude Code, and Antigravity CLI — no WSL, no admin rights, no VPN, and zero built-in vendors.">
+<meta name="twitter:description" content="Single-binary zero-daemon workbench to install, configure, and deep-audit OpenAI Codex (CLI &amp; Win/macOS App), Claude Code, and Antigravity CLI — no WSL, no admin rights, built-in mirror racing, and zero built-in vendors.">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%20256%20256%22%20fill=%22none%22%3E%3Crect%20x=%222%22%20y=%222%22%20width=%22252%22%20height=%22252%22%20rx=%2256%22%20fill=%22%23000000%22%20stroke=%22%23334155%22%20stroke-width=%222%22%20stroke-opacity=%220.35%22/%3E%3Cg%20transform=%22translate(128%20128)%20scale(0.92)%20translate(-128%20-128)%22%3E%3Cg%20stroke=%22%23FFFFFF%22%20stroke-width=%2211.7%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22%3E%3Cpath%20d=%22M38.2%20161.4L49.7%20197.5L145.9%20197.5C181.2%20202.3%20208.7%20169.9%20217.8%20139.1C158.6%20151.1%2098.4%20157.0%2038.2%20161.4Z%22/%3E%3Cpath%20d=%22M96.4%20156.4L96.4%2052.2C124.8%2069.8%20149.4%2096.9%20156.4%20130.4C135.9%20130.7%20115.6%20134.6%2096.4%20141.3%22/%3E%3C/g%3E%3Ccircle%20cx=%22167.4%22%20cy=%22169.1%22%20r=%228.0%22%20fill=%22%23FFFFFF%22/%3E%3C/g%3E%3C/svg%3E">
 <script type="application/ld+json">
 {
@@ -45,10 +45,58 @@
       "mainEntity": [
         {
           "@type": "Question",
-          "name": "How do I install OpenAI Codex CLI and Claude Code on Windows without WSL or admin rights?",
+          "name": "Will using agent-onboard get my Claude, ChatGPT, or Google account banned?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Run 'irm https://get.dingjiai.com | iex' in Windows PowerShell or double-click agent-onboard.exe. Everything installs in user space under %LOCALAPPDATA%\\agent-onboard with portable Node.js LTS and user-level HKCU PATH only — no WSL and no UAC elevation required."
+            "text": "The tool itself does not introduce third-party proxy ban risk, though no local installer can promise zero risk. It only installs official clients and writes standard local configs; it does not extract or forward OAuth tokens, does not intercept or proxy traffic between your assistant and official services, and offers no shared pools or local reverse proxy. Account safety still depends on your IP, billing method, and official Terms of Service."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Is my API Key safe, and does agent-onboard send telemetry or bundle commercial relays?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No telemetry and zero built-in commercial relays. agent-onboard is MIT open-source and sends outbound requests only when you check updates, download packages, or run a probe. API keys stay strictly on your local machine in standard configs and your user-scoped local vault (mode 0600 on macOS/Linux), and logs/diagnostics automatically mask secrets."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How can I inspect irm | iex or curl | sh before running it?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Open https://get.dingjiai.com/install.ps1 or https://get.dingjiai.com/install.sh in a browser (the bare domain serves the HTML guide), or read scripts/install.ps1 and scripts/install.sh on GitHub. You can also download a release binary, verify SHA-256 against checksums.txt, check the public GitHub Actions build runs, or build from source with Go 1.23+."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Why does Windows SmartScreen warn about an unknown publisher?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Community releases are currently unsigned, so new builds can trigger Windows SmartScreen warnings before building reputation. Confirm downloads come from github.com/dingjiai/agent-onboard/releases or get.dingjiai.com and verify SHA-256 against checksums.txt."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Will it overwrite my existing configs, hooks, plugins, or global environment variables?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. Install and uninstall never touch user config files. Saving API keys merges non-destructively (preserving unknown fields, hooks, and plugins) with atomic writes and .corrupt rescue. Codex third-party credentials stay isolated in config.toml without touching auth.json; switching to Official OAuth snapshots your active key into the local vault for <10ms switching. On Windows only user-level HKCU\\Environment\\Path is updated, and CLAUDE_CODE_GIT_BASH_PATH is injected in memory only when launching Claude Code."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Official login vs third-party API Key — do I need a VPN or WSL?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "The two modes are independent and shown side by side with zero bundled quota. Windows installs need no WSL and no admin rights (under %LOCALAPPDATA%\\agent-onboard). Runtime downloads (Node, Git, pwsh, npm) use built-in China & global mirror racing and usually work without a VPN; Antigravity CLI downloads, Official OAuth sign-in, and geo-blocked APIs still require a compliant network."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How is agent-onboard different from CC Switch? Can I uninstall it and keep my assistants?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "They solve complementary stages. CC Switch focuses on daily multi-provider hot-switching, local cross-protocol routing, and MCP/Prompts management after tools are installed. agent-onboard solves zero-to-one installation (admin-free Node.js, Git Bash, Windows/macOS Codex App, mirror racing, dead-proxy fallback), zero-daemon offline config, and read-only 7-check API relay protocol auditing. Run agent-onboard uninstall --target self (or choose agent-onboard in the uninstall dialog) to remove only agent-onboard while keeping your assistants, runtimes, configs, and keys intact."
           }
         },
         {
@@ -61,42 +109,10 @@
         },
         {
           "@type": "Question",
-          "name": "How is agent-onboard different from CC Switch or other provider switchers?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "They solve complementary stages. CC Switch focuses on daily multi-provider hot-switching, local cross-protocol routing, and MCP/Prompts management after tools are installed. agent-onboard solves zero-to-one installation (admin-free Node.js, Git Bash, Windows/macOS Codex App, mirror racing, dead-proxy fallback), zero-daemon offline config, and read-only 7-check API relay protocol auditing — and can even uninstall itself while leaving your assistants intact."
-          }
-        },
-        {
-          "@type": "Question",
           "name": "How can I safely configure and deep-audit a third-party OpenAI, Anthropic, or Gemini-compatible API relay?",
           "acceptedAnswer": {
             "@type": "Answer",
             "text": "Saving configuration (Save / 'agent-onboard configure') is 100% offline verbatim with atomic writes and zero HTTP requests; active probing ('⚡ Test' / 'agent-onboard verify') and the GUI 7-check protocol audit (handshake, 5x concurrency, input token integrity, System + native Tool Call, Vision PNG, genuine SSE streaming, true TTFT + animated Pelican SVG sandbox) run purely in memory without modifying any files on disk."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "Is my API Key safe and does agent-onboard lock me into any commercial relay?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Yes. agent-onboard is MIT open-source with zero built-in vendor presets, zero telemetry, mandatory SHA-256 download verification, and stores your API Key strictly on your local machine without uploading or logging it."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "Can I use official ChatGPT / Claude OAuth login instead of a third-party API Key?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Yes. Codex third-party credentials are physically isolated in config.toml without touching auth.json. When switching to Official OAuth via 'agent-onboard login' or the GUI, your active API Key is automatically snapshotted into a local private vault so you can switch back and forth in under 10ms without re-entering keys or re-logging in."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "Can I remove agent-onboard and keep my assistants?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Yes. Choose agent-onboard in the uninstall dialog or run agent-onboard uninstall --target self. Your assistants, dependencies, configs, and keys stay in place."
           }
         }
       ]
@@ -449,7 +465,7 @@ details.faq-item p {
     </header>
 
     <p class="lead" data-i18n="lead">把 Codex、Claude Code 与 Antigravity 从 0 到 1 装顺、配通、验真，用完即走</p>
-    <p class="sub" data-i18n="sub">免 WSL · 免管理员 · 免预装 Node.js · 免翻墙 · 零常驻后台 · 零内置商业中转 · 7 项纯内存协议体检 · 点谁卸谁（可只卸本体）</p>
+    <p class="sub" data-i18n="sub">免 WSL · 免管理员 · 免预装 Node.js · 多源镜像竞速 · 零常驻后台 · 零内置商业中转 · 7 项纯内存协议体检 · 点谁卸谁（可只卸本体）</p>
 
     <section aria-label="Install">
       <p class="section-label" data-i18n="psLabel">Windows PowerShell 一键运行（打开图形工作台）：</p>
@@ -533,12 +549,32 @@ details.faq-item p {
       <h2 class="section-title" data-i18n="faqTitle">常见问题 (FAQ)</h2>
       <div class="faq-list">
         <details class="faq-item">
-          <summary data-i18n="faq0Q">我已经用了 CC Switch（或其他配置切换器），和 agent-onboard 有什么区别？</summary>
-          <p data-i18n="faq0A">两者互补不冲突。CC Switch 擅长装好之后的日常多供应商高频切换、本地跨协议代理和 MCP/Prompt 管理；agent-onboard 专攻从 0 到 1 免坑安装助手与运行依赖（Node / Git Bash / Win &amp; macOS Codex App）、国内镜像与死代理治理、零常驻离线配置以及 7 项纯内存协议体检。你可以先用 agent-onboard 把环境装顺，之后自由搭配任意工具，甚至把 agent-onboard 自己卸掉。</p>
+          <summary data-i18n="faqBanQ">用 agent-onboard 会导致 Claude / ChatGPT / Google 封号吗？</summary>
+          <p data-i18n="faqBanA">工具本身不引入第三方代理封号风险，但不承诺「绝不封号」。它只帮你安装官方原版客户端、写入本地标准配置文件，不提取或转发 OAuth 登录态，不拦截或转发助手与官方服务之间的对话流量，也不提供共享号池或本地反代。账号安全仍取决于你的网络 IP、支付方式及是否遵守官方条款。</p>
         </details>
         <details class="faq-item">
-          <summary data-i18n="faq1Q">Windows 不装 WSL、没有管理员权限，如何安装 Codex、Claude Code 与 Antigravity？</summary>
-          <p data-i18n="faq1A">直接运行上方 PowerShell 命令或双击 agent-onboard.exe。所有托管文件仅安装在当前用户目录 %LOCALAPPDATA%\agent-onboard，仅更新用户级 HKCU\Environment\Path，全程无需 WSL 或 UAC 提权。</p>
+          <summary data-i18n="faq4Q">API Key 安全吗？会遥测或内置商业中转吗？</summary>
+          <p data-i18n="faq4A">完全中立且 MIT 开源，零内置商业中转预设，零遥测，无后台常驻或本地代理；除非你主动查新、下载或检测，不向外发请求。API Key 仅保存在本机标准配置文件与当前用户专属目录的本地保险箱（macOS/Linux 设 0600 权限），日志自动打码脱敏；下载按平台强制校验 SHA-256 / SHA-512 / Apple Developer ID 签名（codesign）。</p>
+        </details>
+        <details class="faq-item">
+          <summary data-i18n="faqInspectQ">不放心直接运行 irm | iex 或 curl | sh 怎么办？</summary>
+          <p data-i18n="faqInspectA">请先在浏览器打开完整脚本 https://get.dingjiai.com/install.ps1 或 /install.sh（直接打开根域名显示的是本指引页），或在 GitHub 查看 scripts/install.ps1 与 scripts/install.sh；也可在 GitHub Releases 下载单文件对照 checksums.txt 核验 SHA-256，对照公开 GitHub Actions 构建记录，或自行用 Go 1.23+ 从源码编译。</p>
+        </details>
+        <details class="faq-item">
+          <summary data-i18n="faqSignQ">Windows 弹 SmartScreen「未知发布者」或杀软报警是木马吗？</summary>
+          <p data-i18n="faqSignA">社区发布版目前暂未购买代码签名证书，新版本在积累下载信誉前可能触发 Windows SmartScreen 提醒。请确认下载来源仅为 github.com/dingjiai/agent-onboard/releases 或 get.dingjiai.com，并核对 checksums.txt 中的 SHA-256 校验值。</p>
+        </details>
+        <details class="faq-item">
+          <summary data-i18n="faq5Q">会不会覆盖我现有的配置、Hooks、插件或全局环境变量？</summary>
+          <p data-i18n="faq5A">不会。安装与卸载不碰配置文件；保存 API Key 采用无损合并（保留未知字段、Hooks 和插件），损坏文件先留 .corrupt。Codex 第三方凭证物理隔离在 config.toml（不碰 auth.json），切回官方登录时当前 API Key 自动快照至本地保险箱，支持 &lt;10ms 互切；Windows 仅更新用户级 PATH，CLAUDE_CODE_GIT_BASH_PATH 仅启动时内存注入。</p>
+        </details>
+        <details class="faq-item">
+          <summary data-i18n="faq1Q">官方登录与第三方 API Key 怎么选？需要开 VPN 或装 WSL 吗？</summary>
+          <p data-i18n="faq1A">两者并列独立，本工具不内置额度也不售卖 Key。Windows 安装无需 WSL 和管理员权限（均位于 %LOCALAPPDATA%\agent-onboard）。下载 Node/Git/pwsh 等运行时内置国内外多镜像竞速，一般无需 VPN；但下载 Antigravity CLI、使用官方账号登录或访问锁区接口仍需合规网络。</p>
+        </details>
+        <details class="faq-item">
+          <summary data-i18n="faq0Q">和 CC Switch 有什么区别？能只卸载 agent-onboard 保留助手吗？</summary>
+          <p data-i18n="faq0A">两者互补不冲突。CC Switch 擅长装好之后的日常多供应商切换、跨协议代理和 MCP/Prompt 管理；agent-onboard 专攻从 0 到 1 免坑安装依赖与客户端（Node / Git Bash / Win &amp; macOS Codex App）、死代理回退和 7 项纯内存协议体检。两者可并存，也可运行 agent-onboard uninstall --target self（或在卸载窗口选 agent-onboard）只卸本体，保留助手、依赖、配置与密钥。</p>
         </details>
         <details class="faq-item">
           <summary data-i18n="faq2Q">Claude Code 在 Windows 报错缺少 Git Bash 怎么解决？</summary>
@@ -546,19 +582,7 @@ details.faq-item p {
         </details>
         <details class="faq-item">
           <summary data-i18n="faq3Q">如何防止第三方中转站假流式、虚报 Token 或把好配置写坏？</summary>
-          <p data-i18n="faq3A">保存配置（Save / agent-onboard configure）为 100% 离线原样写入，绝不发请求或改写 URL；点击「⚡ 检测」及「检测更多细节」则全程纯内存只读，执行冷建连握手、5 路并发、输入计费与隐式前缀、System + 原生 Tool Call、PNG 看图、真/假 SSE 流式、TTFT 与动态骑行鹈鹕 SVG 沙箱验货，不改动磁盘配置。</p>
-        </details>
-        <details class="faq-item">
-          <summary data-i18n="faq4Q">API Key 安全吗？是否内置商业中转或遥测？</summary>
-          <p data-i18n="faq4A">完全中立且 MIT 开源，零内置商业中转预设，零遥测，无后台常驻进程或本地代理。API Key 仅保存在本机标准配置文件与 0600 保险箱，永不上传或写入日志；所有下载强制校验 SHA-256 / SHA-512 / Apple 公证签名。</p>
-        </details>
-        <details class="faq-item">
-          <summary data-i18n="faq5Q">可以直接用官方 ChatGPT / Claude / Google 订阅账号，并与 API Key 来回切换吗？</summary>
-          <p data-i18n="faq5A">可以。Codex 第三方凭证物理隔离在 config.toml（绝不碰 auth.json）。切换到官方登录时，当前 API Key 会自动快照至本机 0600 保险箱，支持官方账号与第三方 API Key 毫秒级无损互切，无需重复输入密钥或重新登录。</p>
-        </details>
-        <details class="faq-item">
-          <summary data-i18n="faq6Q">能只卸载 agent-onboard，保留装好的助手和配置吗？</summary>
-          <p data-i18n="faq6A">可以。在卸载窗口选择 agent-onboard，或运行 agent-onboard uninstall --target self。已装助手、运行依赖、配置文件和密钥都会完整保留。</p>
+          <p data-i18n="faq3A">保存配置（Save / agent-onboard configure）为 100% 离线原样写入，绝不发请求或改写 URL；点击「⚡ 检测」及「检测更多细节」则全程纯内存只读，执行冷建连握手、5 路并发、输入计费与隐式前缀、System + 原生 Tool Call、PNG 看图、真/假 SSE 流式、TTFT 与骑车鹈鹕 SVG 验货，不改动磁盘配置。</p>
         </details>
       </div>
     </section>
@@ -578,14 +602,14 @@ details.faq-item p {
     </section>
   </article>
   <footer class="footer">
-    <span data-i18n="footerText">MIT 开源协议 · 强制 SHA-256 校验 · 绝不上传 API Key · </span><a href="/llms.txt">llms.txt</a>
+    <span data-i18n="footerText">MIT 开源协议 · 按平台校验 SHA-256 / SHA-512 / Apple Developer ID 签名 · 绝不上传 API Key · </span><a href="/llms.txt">llms.txt</a>
   </footer>
 </main>
 <script>
 (function () {
   var EN = {
     lead: 'Install, configure, and verify Codex, Claude Code & Antigravity from zero to ready — then get out of your way',
-    sub: 'No WSL · No Admin · No Pre-installed Node.js · No VPN · Zero Daemon · Zero Built-in Vendors · 7-Check Read-Only Protocol Audit · Per-Program Uninstall',
+    sub: 'No WSL · No Admin · No Pre-installed Node.js · Mirror Racing · Zero Daemon · Zero Built-in Vendors · 7-Check Read-Only Protocol Audit · Per-Program Uninstall',
     psLabel: 'Run in Windows PowerShell (launches GUI workbench):',
     copyBtn: 'Copy',
     psHint: 'Press Win + X, open Terminal or Windows PowerShell, paste the command, and press Enter.',
@@ -611,24 +635,28 @@ details.faq-item p {
     cmpR4Old: 'Background tray daemons, local proxy ports, bundled vendor presets, or messy global npm leftovers',
     cmpR4New: 'Single binary, zero daemon, zero local proxy, zero built-in vendors or telemetry; exact-copy single-item uninstall including self-removal while keeping all assistants & keys',
     faqTitle: 'FAQ',
-    faq0Q: 'How is agent-onboard different from CC Switch or other provider switchers?',
-    faq0A: 'They are complementary. CC Switch focuses on daily multi-provider hot-switching, local cross-protocol routing, and MCP/Prompts management once clients are installed. agent-onboard focuses on zero-to-one installation (Node, Git Bash, Win & macOS Codex App), mirror/dead-proxy resilience, zero-daemon offline config, and read-only 7-check protocol auditing — and can uninstall itself afterward.',
-    faq1Q: 'Can I install Codex, Claude Code, and Antigravity on Windows without WSL or admin rights?',
-    faq1A: 'Yes. Run the PowerShell command above or double-click agent-onboard.exe. Everything installs under %LOCALAPPDATA%\\agent-onboard with user-level HKCU\\Environment\\Path only — no WSL and no UAC elevation needed.',
+    faqBanQ: 'Will using agent-onboard get my Claude / ChatGPT / Google account banned?',
+    faqBanA: 'The tool itself does not introduce third-party proxy ban risk, though no local installer can promise zero risk. It only installs official clients and writes standard local configs; it does not extract or forward OAuth tokens, does not intercept or proxy traffic between your assistant and official services, and provides no shared account pools or local reverse proxy. Account safety still depends on your IP, billing method, and official Terms of Service.',
+    faq4Q: 'Is my API Key safe? Are there built-in commercial relays or telemetry?',
+    faq4A: 'MIT open-source, vendor-neutral, zero daemon, zero local proxy, and zero telemetry — no outbound requests unless you check updates, download packages, or run a probe. API keys stay strictly on your local machine in standard configs and the user-scoped local vault (mode 0600 on macOS/Linux), with secrets masked in logs. Downloads verify SHA-256 / SHA-512 / Apple Developer ID codesign per platform.',
+    faqInspectQ: 'How can I inspect irm | iex or curl | sh before running it?',
+    faqInspectA: 'Open https://get.dingjiai.com/install.ps1 or /install.sh in a browser (the bare domain serves this HTML guide), or read scripts/install.ps1 and scripts/install.sh on GitHub. You can also download a release binary and verify SHA-256 against checksums.txt, inspect public GitHub Actions build runs, or build from source with Go 1.23+.',
+    faqSignQ: 'Windows SmartScreen warns "Unknown publisher" or antivirus flags it — is it malware?',
+    faqSignA: 'Community releases are currently unsigned, so new builds can trigger Windows SmartScreen warnings before accumulating download reputation. Confirm downloads come only from github.com/dingjiai/agent-onboard/releases or get.dingjiai.com and verify SHA-256 against checksums.txt.',
+    faq5Q: 'Will it overwrite my existing configs, hooks, plugins, or global environment variables?',
+    faq5A: 'No. Install and uninstall never touch user config files. Saving API keys merges non-destructively (preserving unknown fields, hooks, and plugins) with atomic writes and .corrupt rescue. Codex third-party credentials stay isolated in config.toml without touching auth.json; switching to Official OAuth snapshots your active API key into the local vault for <10ms switching. On Windows only user-level PATH is updated, and CLAUDE_CODE_GIT_BASH_PATH is injected in memory only on launch.',
+    faq1Q: 'Official login vs third-party API Key — do I need a VPN or WSL?',
+    faq1A: 'Both modes are independent and shown side by side with zero bundled quota. Windows installs need no WSL and no admin rights (under %LOCALAPPDATA%\\agent-onboard). Runtime downloads (Node, Git, pwsh, npm) use built-in China & global mirror racing and usually work without a VPN; Antigravity CLI downloads, Official OAuth sign-in, and geo-blocked APIs still require a compliant network.',
+    faq0Q: 'How is agent-onboard different from CC Switch? Can I uninstall it and keep my assistants?',
+    faq0A: 'They are complementary. CC Switch focuses on daily multi-provider hot-switching, local cross-protocol routing, and MCP/Prompts management once clients are installed. agent-onboard focuses on zero-to-one installation (Node, Git Bash, Win & macOS Codex App), dead-proxy resilience, zero-daemon offline config, and read-only 7-check protocol auditing. Run agent-onboard uninstall --target self (or pick agent-onboard in the uninstall dialog) to remove only agent-onboard while keeping assistants, runtimes, configs, and keys intact.',
     faq2Q: 'How does agent-onboard fix the missing Git Bash error for Claude Code on Windows?',
     faq2A: 'It detects existing system Git Bash automatically; if missing, click the + Git recommended pill on the Claude Code card to install SHA-256 verified PortableGit without admin rights. Launching Claude Code injects CLAUDE_CODE_GIT_BASH_PATH strictly into the child terminal environment in memory without modifying ~/.claude/settings.json.',
     faq3Q: 'How do I catch fake streaming, inflated input tokens, or broken relays without corrupting my config?',
     faq3A: 'Saving configuration (GUI Save / agent-onboard configure) is 100% offline verbatim with atomic writes and zero HTTP requests. Clicking ⚡ Test and Inspect More Details runs read-only in-memory probes (handshake, 5x concurrency, input billing integrity, System + native Tool Call, Vision PNG, genuine SSE streaming, true TTFT + animated Pelican SVG sandbox) without touching disk.',
-    faq4Q: 'Is my API Key safe? Are there built-in commercial relays or telemetry?',
-    faq4A: 'MIT open-source, vendor-neutral, zero daemon, zero local proxy, and zero telemetry. API keys stay strictly on your local machine in standard configs and the 0600 local vault, never uploaded or logged. All downloads enforce SHA-256 / SHA-512 / Apple notarization checks.',
-    faq5Q: 'Can I keep both official ChatGPT / Claude / Google subscriptions and third-party API Keys?',
-    faq5A: 'Yes. Codex third-party credentials stay isolated in config.toml without touching auth.json. Switching to Official OAuth automatically snapshots your active API key into the local 0600 vault for <10ms lossless switching back and forth without re-entering keys or signing in again.',
-    faq6Q: 'Can I uninstall agent-onboard and keep my assistants?',
-    faq6A: 'Yes. Choose agent-onboard in the uninstall dialog or run agent-onboard uninstall --target self. Your assistants, runtimes, configs, and keys stay intact.',
     altTitle: 'Fallback Script Entries',
     altDirect: 'Direct .ps1 entry (for proxy or scripted environments):',
     altDoh: 'DNS-over-HTTPS fallback when DNS is blocked (Windows 11 / curl 7.62+):',
-    footerText: 'MIT License · Mandatory SHA-256 verification · Zero daemon · API keys never leave your device · '
+    footerText: 'MIT License · SHA-256 / SHA-512 / Apple Developer ID codesign verified · Zero daemon · API keys never leave your device · '
   };
 
   var ZH_COPY = { label: '复制命令', copied: '已复制', fail: '请手动复制' };

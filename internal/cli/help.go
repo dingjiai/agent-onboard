@@ -230,10 +230,10 @@ func printLoginHelp(w io.Writer) {
   --target / --agent <名称>   目标助手：codex / codex-app / claude / antigravity（简写 agy）
   --relogin                   忽略本地已有官方凭证，强制重新登录或切换官方账号
   --device-auth               Codex 设备码登录（codex login --device-auth）
-  --prepare-only              仅备份并清理第三方路由配置，不拉起登录进程`, `Usage: agent-onboard login [options]
+  --prepare-only              仅将当前 API Key 快照进本地保险箱并清理第三方路由配置，不拉起登录进程`, `Usage: agent-onboard login [options]
 Switches back to an existing local official OAuth session in <10ms (saving any active API Key to the local vault), or checks reachability/region (3.5s) and launches official OAuth login:
   --target / --agent <name>   Target assistant: codex / codex-app / claude / antigravity (shorthand: agy)
   --relogin                   Ignore existing local OAuth session and force a fresh official login
   --device-auth               Use device-code auth for Codex (codex login --device-auth)
-  --prepare-only              Only back up and clear third-party routing without launching login`))
+  --prepare-only              Snapshot any active API Key to the local vault and clear third-party routing without launching login`))
 }

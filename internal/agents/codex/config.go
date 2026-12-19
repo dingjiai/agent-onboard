@@ -534,14 +534,14 @@ func codexConflictReason(ro codexReadOnlyState, hasFileConflict, hasEnvConflict 
 		)
 	case hasEnvConflict && hasFileConflict:
 		return i18n.Tf(
-			"同时存在官方 OAuth 登录、本地配置文件残留 API Key/自定义 Provider 以及冲突环境变量（%s）；点击「切换到官方账号」可自动备份并清理本地文件，但仍需手动清理上述系统/用户环境变量。",
-			"Official OAuth coexists with local API Key/custom provider config and conflicting environment variable(s) (%s); switching to Official Account cleans local files automatically, but you still need to remove those OS/user env vars manually.",
+			"同时存在官方 OAuth 登录、本地配置文件残留 API Key/自定义 Provider 以及冲突环境变量（%s）；点击「切换到官方账号」可将现有 API Key 快照进本地保险箱并清理本地冲突，但仍需手动清理上述系统/用户环境变量。",
+			"Official OAuth coexists with local API Key/custom provider config and conflicting environment variable(s) (%s); switching to Official Account snapshots any active API Key to the local vault and cleans local conflicts, but you still need to remove those OS/user env vars manually.",
 			envList,
 		)
 	case ro.authJSONKey != "" || strings.EqualFold(ro.authJSONMode, "apikey"):
 		return i18n.T(
-			"检测到 ~/.codex/auth.json 或 config.toml 中残留 API Key / 自定义 Provider 配置，与官方 OAuth 会话冲突，可能导致报 401；点击「切换到官方账号」可自动备份原 Key 并清理冲突。",
-			"Detected residual API Key / custom provider settings in ~/.codex/auth.json or config.toml conflicting with official OAuth (may cause 401); click Switch to Official Account to back up the key and clean the conflict.",
+			"检测到 ~/.codex/auth.json 或 config.toml 中残留 API Key / 自定义 Provider 配置，与官方 OAuth 会话冲突，可能导致报 401；点击「切换到官方账号」可将当前 API Key 快照进本地保险箱并清理冲突。",
+			"Detected residual API Key / custom provider settings in ~/.codex/auth.json or config.toml conflicting with official OAuth (may cause 401); click Switch to Official Account to snapshot the active API Key to the local vault and clean the conflict.",
 		)
 	default:
 		return i18n.T(

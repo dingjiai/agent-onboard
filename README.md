@@ -8,9 +8,9 @@
 
 English (Current) | [简体中文](README.zh-CN.md)
 
-No WSL · No Admin Rights · No Pre-installed Node.js · No VPN · Zero Background Daemon · Zero Built-in Vendors
+No WSL · No Admin Rights · No Pre-installed Node.js · Mirror Racing · Zero Background Daemon · Zero Built-in Vendors
 
-[Website](https://get.dingjiai.com) · [Pain Points Solved](#what-pain-points-it-actually-solves) · [vs CC Switch](#how-it-differs-from-cc-switch--manual-setup) · [Quick Start](#quick-start) · [Commands](#commands) · [FAQ](#faq) · [Architecture & Dev](#architecture--development)
+[Website](https://get.dingjiai.com) · [Pain Points Solved](#what-pain-points-it-actually-solves) · [vs CC Switch](#how-it-differs-from-cc-switch--manual-setup) · [Quick Start](#quick-start) · [Commands](#commands) · [FAQ](#faq) · [Build from Source](#build-from-source)
 
 [![Release](https://img.shields.io/github/v/release/dingjiai/agent-onboard?label=Release&style=flat-square&color=0078D4)](https://github.com/dingjiai/agent-onboard/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/dingjiai/agent-onboard/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/dingjiai/agent-onboard/actions/workflows/ci.yml)
@@ -24,7 +24,7 @@ No WSL · No Admin Rights · No Pre-installed Node.js · No VPN · Zero Backgrou
 
 `agent-onboard` is an open-source, single-binary, **open-on-demand** workbench for getting AI coding assistants installed, configured, verified, updated, and cleanly uninstalled.
 
-It takes **OpenAI Codex (CLI & Desktop App)**, **Anthropic Claude Code**, and **Google Antigravity CLI** from a blank machine to a working first reply — even if you have never opened a terminal: **no WSL, no admin rights, no pre-installed Node.js, and no VPN required**.
+It takes **OpenAI Codex (CLI & Desktop App)**, **Anthropic Claude Code**, and **Google Antigravity CLI** from a blank machine to a working first reply — even if you have never opened a terminal: **no WSL, no admin rights, no pre-installed Node.js, and built-in mirror racing for runtimes**.
 
 > **Small utility footprint, industrial reliability, consumer-grade simplicity.**
 > Zero background daemons, zero local proxy hijacking, zero bundled commercial relays or affiliate links, and zero telemetry. If you set up your assistant and don't open `agent-onboard` again for months — or uninstall `agent-onboard` itself while keeping your assistants — it has done its job.
@@ -38,17 +38,17 @@ It takes **OpenAI Codex (CLI & Desktop App)**, **Anthropic Claude Code**, and **
 - **Reuses what works; never silently hijacks existing installs**: Compatible system Node.js (`>=18` for Codex, `>=22` for Claude Code) is reused automatically without installing a second copy. Existing external CLIs are never quietly taken over — only an explicit user-confirmed **Install & Switch** keeps the original alongside a managed copy.
 - **Fixes real Windows & macOS setup headaches**:
   - **Claude Code missing Git Bash on Windows**: Detects existing system Git Bash automatically; if missing, one click on `+ Git` installs SHA-256 verified PortableGit without admin rights. When launching Claude Code from the GUI, `CLAUDE_CODE_GIT_BASH_PATH` is injected **only into the child process's in-memory environment** — never hardcoded into `~/.claude/settings.json`.
-  - **Codex Desktop App without Store failures**: 4-tier admin-free installer on Windows (Microsoft CDN / winget / OpenAI CDN / Store) that bypasses broken Microsoft Store or LTSC restrictions; **Apple Silicon macOS (`arm64`)** installs rootless to `~/Applications/Codex.app` from OpenAI's official Sparkle feed with mandatory Apple `codesign --verify --deep --strict`, `TeamIdentifier`, and `com.openai.codex` pinning (strictly isolated from `ChatGPT.app`).
+  - **Codex Desktop App without Store failures**: 4-tier admin-free installer on Windows (Microsoft CDN / winget / OpenAI CDN / Store) that bypasses broken Microsoft Store or LTSC restrictions; **Apple Silicon macOS (`arm64`)** installs rootless to `~/Applications/Codex.app` from OpenAI's official Sparkle feed with mandatory Apple Developer ID `codesign --verify --deep --strict`, `TeamIdentifier`, and `com.openai.codex` pinning (strictly isolated from `ChatGPT.app`).
   - **Antigravity CLI (`agy`)**: Native single binary (SHA-512 verified) with **zero Node.js dependency**.
   - **Optional modern Windows terminal stack**: Install portable PowerShell 7 (`pwsh`) and Windows Terminal (`wt`) on demand; GUI launches automatically prefer modern terminals.
 
-### 2. Timeouts Without VPN, Flaky Networks, and Dead System Proxies
-- **Concurrent multi-mirror racing & failover**: Built-in global & China-accessible mirror pools for Node.js, npm, PortableGit, and PowerShell 7 automatically pick the fastest reachable mirror and fall back cleanly — zero manual registry tweaking.
-- **Instant recovery from dead Windows system proxies**: Leftover broken WinINET proxy ports silently stall CLI installs; `agent-onboard` detects dead proxies and falls back to direct connections immediately.
-- **Resumable downloads + clean cache hygiene**: Supports HTTP resume with strict integrity verification (SHA-256 / SHA-512 / Apple notarization), and cleans up temporary archives and `npm-cache` automatically after installs.
+### 2. Slow Runtime Downloads, Flaky Networks, and Dead System Proxies
+- **Concurrent multi-mirror racing & failover**: Built-in global & China-accessible mirror pools for Node.js, npm, PortableGit, and PowerShell 7 automatically pick the fastest reachable mirror and fall back cleanly — zero manual registry tweaking, usually no VPN needed for runtime installs. (Antigravity CLI, Official OAuth sign-in, and geo-blocked APIs still require a compliant network.)
+- **Instant recovery from dead Windows system proxies**: Leftover broken proxy ports after closing a VPN app silently stall CLI commands; `agent-onboard` detects dead Windows system proxies and falls back to direct connections automatically.
+- **Resumable downloads + clean cache hygiene**: Supports HTTP resume with per-platform integrity checks (SHA-256 / SHA-512 / Apple Developer ID `codesign`), and cleans up temporary archives and `npm-cache` automatically after installs.
 
 ### 3. Fragile Hand-Edited JSON / TOML, Auth Collisions, and First-Run Popups
-- **`<10ms` lossless switching between Official OAuth and API Key**: Codex third-party credentials are isolated inside `~/.codex/config.toml` — **never touching `~/.codex/auth.json`**. Switching snapshots your active API key into a local `0600` private vault so you can flip between Official OAuth and third-party keys in milliseconds without re-entering credentials or re-logging in.
+- **`<10ms` lossless switching between Official OAuth and API Key**: Codex third-party credentials are isolated inside `~/.codex/config.toml` — **never touching `~/.codex/auth.json`**. Switching snapshots your active API key into a local private vault (current user's app directory, mode `0600` on macOS/Linux) so you can flip between Official OAuth and third-party keys in milliseconds without re-entering credentials or re-logging in.
 - **Pre-login reachability gate & env conflict alerts**: Runs a 3.5-second pre-login reachability/geo-block check before Official OAuth, and passively detects conflicting Windows registry / environment variables (such as leftover `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` overriding config files) with copyable cleanup commands.
 - **Curated out-of-box presets (never overwriting your settings)**: Applies high-signal "set-if-absent" defaults — Windows non-admin sandbox (`unelevated`), `workspace-write`, and `CLAUDE.md`/`GEMINI.md` fallback rules for Codex; skipping the first-run onboarding wizard, trusting your workspace, optional reply language, reasoning effort, and Opus/Sonnet/Haiku model slot mapping for Claude Code. Malformed existing configs are rescued to `<file>.corrupt` before rebuilding valid files.
 
@@ -63,7 +63,7 @@ It takes **OpenAI Codex (CLI & Desktop App)**, **Anthropic Claude Code**, and **
   4. **System + Native Tool Call**: Verifies system prompt forwarding and genuine tool-calling support
   5. **Native Vision (PNG)**: Sends an inline PNG challenge to verify multimodal input
   6. **Genuine SSE Streaming**: Counts chunks and max stall intervals to expose fake buffered streaming
-  7. **True TTFT, Speed & Output Billing**: Measures real time-to-first-token and throughput, renders the model's generated **animated Pelican-on-a-Bicycle SVG** in a zero-script isolated canvas, and provides **one-click redacted "Copy for AI"** diagnostics
+  7. **True TTFT, Speed & Output Billing**: Measures real time-to-first-token and throughput, asks the model to draw an **animated Pelican-on-a-Bicycle SVG** in a zero-script isolated canvas so you can spot weak-model swaps or fake streaming at a glance, and provides **one-click redacted "Copy for AI"** diagnostics
 
 ### 5. Easy to Leave: Zero Daemon, Per-Program Uninstall, and Self-Removal
 - **No lingering processes**: No system-tray agent, no local proxy port interception — your assistants connect directly to your chosen endpoint.
@@ -80,7 +80,7 @@ Community tools like **`CC Switch`** are excellent **daily multi-provider contro
 | --- | --- | --- | --- |
 | **Primary Role** | Follow guides, install runtimes, hand-edit configs | **Daily control center after setup**: hot-switch many providers, local cross-protocol routing, unified MCP / Skills / Prompts & usage tracking | **Zero-to-one setup, environment hygiene, protocol verification, updates & clean uninstall**; open on demand |
 | **Installing Assistants & Runtimes** | Manual WSL / Node / Git Bash / PATH setup; error-prone | Assumes clients and runtimes are already installed | **Core strength**: admin-free, WSL-free portable Node / Git / `pwsh` / `wt` & assistant installs (including Win & macOS Codex App) |
-| **No-VPN / Dead-Proxy Resilience** | Frequent npm / GitHub timeouts; dead proxies stall tools | Focused on API routing & latency checks | **Multi-mirror racing + dead WinINET proxy direct fallback + HTTP resume + pre-login geo-block check** |
+| **Mirrors & Dead-Proxy Resilience** | Frequent npm / GitHub timeouts; dead proxies stall tools | Focused on API routing & latency checks | **Runtime multi-mirror racing + dead Windows proxy direct fallback + HTTP resume + pre-login geo-block check** |
 | **Runtime Footprint** | No daemon, but messy global leftovers | Tray desktop app + local proxy layer + SQLite database | **Single binary, zero background daemon, zero local proxy interception**; assistants connect directly |
 | **Vendor Neutrality** | Depends on the guide | Ships 40+ provider presets & quick-import links for easy switching | **Zero built-in vendors, zero affiliate links, zero telemetry**; bring your own BaseURL & key; Official OAuth & API Key shown equally |
 | **Relay / Protocol Verification** | Trial and error while coding | Connectivity & speed tests | **Quick probe + 7-check protocol audit** (concurrency, input billing, System/Tool Call, Vision, real SSE, TTFT + animated Pelican SVG sandbox) |
@@ -99,7 +99,7 @@ Community tools like **`CC Switch`** are excellent **daily multi-provider contro
 | `codex-cli` | OpenAI Codex CLI (`@openai/codex`) | Node.js `>=18` | Windows / macOS / Linux | Isolates third-party keys in `~/.codex/config.toml` (untouched `auth.json`); Official OAuth / `--device-auth` & `<10ms` switching |
 | `codex-app` | OpenAI Codex Desktop App | None | Windows 10/11 · macOS Apple Silicon (`arm64`, macOS 13+) | 4-tier admin-free Store/MSIX on Windows; rootless `~/Applications/Codex.app` with Apple `codesign` pinning on macOS; shares `~/.codex` with `codex-cli` |
 | `claude-cli` | Anthropic Claude Code (`@anthropic-ai/claude-code`) | Node.js `>=22` | Windows / macOS / Linux | Writes `~/.claude/settings.json` & `~/.claude.json`, supports `x-api-key` / `Bearer` dual-auth & Opus/Sonnet/Haiku slots; injects `CLAUDE_CODE_GIT_BASH_PATH` in memory on Windows launch |
-| `antigravity-cli` | Google Antigravity CLI (`agy`) | **None (zero Node.js)** | Windows / macOS / Linux | Native single binary (SHA-512 verified); writes native `0600` `~/.gemini/config/config.json` (shared with Desktop/IDE, zero env/shell RC pollution), Gemini dual-auth probing & `<10ms` switching |
+| `antigravity-cli` | Google Antigravity CLI (`agy`) | **None (zero Node.js)** | Windows / macOS / Linux | Native single binary (SHA-512 verified); writes native `~/.gemini/config/config.json` (mode `0600` on macOS/Linux, shared with Desktop/IDE, zero env/shell RC pollution), Gemini dual-auth probing & `<10ms` switching |
 
 - **Recommended Windows Dependencies (on-demand, non-blocking)**: Portable **Git for Windows** (`git`), portable **PowerShell 7** (`pwsh`), and **Windows Terminal** (`wt`).
 - **Interfaces**:
@@ -116,7 +116,7 @@ Community tools like **`CC Switch`** are excellent **daily multi-provider contro
 irm https://get.dingjiai.com | iex
 ```
 
-Visiting `https://get.dingjiai.com` in a browser renders a bilingual guide, while piping it in PowerShell executes the SHA-256 verified bootstrap script directly.
+Visiting `https://get.dingjiai.com` in a browser renders a bilingual guide; to inspect the exact bootstrap scripts first, open [`https://get.dingjiai.com/install.ps1`](https://get.dingjiai.com/install.ps1) / [`https://get.dingjiai.com/install.sh`](https://get.dingjiai.com/install.sh) or view [`scripts/install.ps1`](scripts/install.ps1) and [`scripts/install.sh`](scripts/install.sh) in this repo.
 
 <details>
 <summary>Windows fallbacks & unattended scripting examples</summary>
@@ -191,88 +191,91 @@ On Windows, double-click `agent-onboard.exe` to open the GUI workbench, or run `
 
 ## Security, Privacy & Trust
 
-- **Zero telemetry, zero built-in relays, MIT open-source**: Sends zero analytics and makes no outbound requests unless you explicitly check updates, download, or run a probe. Every stable release (`vX.Y.Z`) is built publicly in [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) with published `checksums.txt`.
-- **Secrets stay local and redacted**: Plaintext CLI secret flags and `user:pass@` URLs are rejected upfront; public plaintext `http://` gateways require explicit confirmation. Logs, errors, and `doctor --json` scrub credentials, proxy userinfo, and local path PII through a single redaction engine (`internal/redact`). API keys remain strictly on disk in standard client configs and the `0600` local vault (`<AppHome>/profiles`).
-- **Verify before running**: Binaries, runtime archives, bootstrap scripts, and self-updates enforce 64-hex SHA-256 verification (SHA-512 for Antigravity CLI; Apple `codesign --verify --deep --strict` + `TeamIdentifier` + `com.openai.codex` pinning for macOS `Codex.app`), strict SemVer 2.0.0 anti-downgrade, and anti-HTTPS-downgrade redirects.
-- **Orthogonal boundaries & least privilege**: Install and uninstall never touch user configs. Config writes merge non-destructively with atomic replacement, multi-file rollback, and `.corrupt` rescue. Embedded `asInvoker` manifest and strict directory containment; UAC elevation is requested only on demand if you explicitly confirm uninstalling a pre-existing system-directory installation on Windows.
+- **Zero telemetry, zero built-in relays, MIT open-source**: Sends zero analytics and makes no outbound requests unless you explicitly check updates, download, or run a probe. Every stable release (`vX.Y.Z`) is built via public [GitHub Actions build runs](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) with published `checksums.txt`.
+- **Secrets stay local and masked in logs**: Runs with normal user privileges (no UAC prompts during normal use). Plaintext CLI secret flags and `user:pass@` URLs are rejected upfront; public plaintext `http://` gateways require explicit confirmation. Logs, errors, and `doctor --json` automatically mask credentials, proxy userinfo, and local path PII. API keys stay strictly on disk in standard client configs and the local private vault (`<AppHome>/profiles`, mode `0600` on macOS/Linux).
+- **Verify before running**: Main binaries, runtime archives, bootstrap scripts, and self-updates enforce 64-hex SHA-256 verification (SHA-512 for Antigravity CLI; offline Apple Developer ID `codesign --verify --deep --strict` + `TeamIdentifier` + `com.openai.codex` pinning for macOS `Codex.app`), strict SemVer 2.0.0 anti-downgrade, and anti-HTTPS-downgrade redirects.
+- **No config clobbering & least privilege**: Install and uninstall never touch user configs. Config writes merge non-destructively (keeping unknown fields, hooks, and plugins) with atomic replacement, failure rollback, and `.corrupt` rescue — there is no separate initial-config backup/restore store. UAC elevation is requested only on demand if you explicitly confirm uninstalling a pre-existing system-directory installation on Windows.
 - **Reporting vulnerabilities**: Report suspected security issues privately via [GitHub Security Advisories](https://github.com/dingjiai/agent-onboard/security/advisories/new) — never post real secrets in public issues.
 
 ---
 
 ## FAQ
 
-**I already use CC Switch (or another provider switcher). Do I still need `agent-onboard`?**
-They solve different layers. `CC Switch` excels at daily multi-provider switching, local cross-protocol routing, and MCP/Prompt management once your tools are already installed, whereas `agent-onboard` handles zero-to-one installation (Node.js, Git Bash, Windows/macOS Codex App, mirror racing, dead-proxy recovery) and deep 7-check read-only relay protocol auditing. You can use `agent-onboard` to get a clean environment installed, keep both side-by-side, or uninstall `agent-onboard` afterward.
+<details>
+<summary><strong>Will using <code>agent-onboard</code> get my Claude / ChatGPT / Google account banned?</strong></summary>
 
-**Can I really install Codex, Claude Code, and Antigravity on Windows without WSL or admin rights?**
-Yes. All managed runtimes and CLIs install under `%LOCALAPPDATA%\agent-onboard` and update user-level `HKCU\Environment\Path` only — no WSL and no UAC elevation needed. Codex Desktop App also uses a 4-tier admin-free installer.
+**The tool itself does not introduce third-party proxy ban risk, though no local installer can promise zero risk.** It only installs official clients and writes standard local config files; it does not extract or forward OAuth tokens, does not intercept or proxy traffic between your assistant and official services, and offers no shared account pools or local reverse proxy. Account safety still depends on your network IP, billing method, and compliance with official Terms of Service.
 
-**How does `agent-onboard` fix the missing Git Bash error for Claude Code on Windows?**
+</details>
+
+<details>
+<summary><strong>Will it steal my API Key, send telemetry, or push commercial relays?</strong></summary>
+
+No. It is MIT open-source with zero telemetry and zero built-in commercial relay presets. It makes no outbound network requests unless you explicitly check updates, download packages, or run a probe. API keys stay strictly on your machine in standard client configs and your user-scoped local vault (mode `0600` on macOS/Linux), and logs/diagnostics automatically mask sensitive values.
+
+</details>
+
+<details>
+<summary><strong>I don't trust running <code>irm | iex</code> or <code>curl | sh</code> blindly — how can I inspect first?</strong></summary>
+
+Open [`https://get.dingjiai.com/install.ps1`](https://get.dingjiai.com/install.ps1) or [`https://get.dingjiai.com/install.sh`](https://get.dingjiai.com/install.sh) in a browser (note: bare `get.dingjiai.com` renders the HTML guide), or read [`scripts/install.ps1`](scripts/install.ps1) and [`scripts/install.sh`](scripts/install.sh) on GitHub. You can also download a standalone binary from [GitHub Releases](https://github.com/dingjiai/agent-onboard/releases), verify its SHA-256 against `checksums.txt`, check the public GitHub Actions build runs, or build from source with Go 1.23+.
+
+</details>
+
+<details>
+<summary><strong>Windows SmartScreen warns "Unknown publisher" or antivirus flags it — is it malware?</strong></summary>
+
+Community releases are currently unsigned, so new builds can trigger Windows SmartScreen warnings before accumulating download reputation. Confirm you downloaded only from `github.com/dingjiai/agent-onboard/releases` or `get.dingjiai.com`, and verify the file's SHA-256 digest against `checksums.txt`.
+
+</details>
+
+<details>
+<summary><strong>Will it overwrite my existing configs, hooks, plugins, or global environment variables?</strong></summary>
+
+No. Install and uninstall never touch user config files. Saving API keys merges non-destructively (preserving unknown fields, hooks, and plugins) with atomic commits and `.corrupt` rescue if a file is malformed. Codex third-party credentials stay isolated in `config.toml` without touching `auth.json`; switching to Official OAuth snapshots your active API key into the local vault for `<10ms` switching back and forth. On Windows, only user-level `HKCU\Environment\Path` is updated, and `CLAUDE_CODE_GIT_BASH_PATH` is injected in memory only when launching Claude Code.
+
+</details>
+
+<details>
+<summary><strong>Official login vs third-party API Key — do I need a VPN or WSL?</strong></summary>
+
+The two modes are independent and shown side by side; `agent-onboard` includes no free quota and sells no keys. Installing on Windows requires no WSL and no admin rights (everything lives under `%LOCALAPPDATA%\agent-onboard`). Runtimes (`node`, `git`, `pwsh`, `npm`) use built-in global and China-accessible mirror racing, so they usually work without a VPN; **Antigravity CLI downloads, Official OAuth sign-in, and geo-blocked APIs** still require a compliant network.
+
+</details>
+
+<details>
+<summary><strong>How is it different from CC Switch? Can I uninstall <code>agent-onboard</code> and keep my assistants?</strong></summary>
+
+`CC Switch` excels at daily multi-provider switching, local cross-protocol routing, and MCP/Prompts management once clients are installed; `agent-onboard` handles zero-to-one installation (Node.js, Git Bash, Windows/macOS Codex App, mirror racing, dead-proxy recovery) and read-only 7-check relay protocol auditing. You can keep both side by side or run `agent-onboard uninstall --target self` (or pick **agent-onboard** in the uninstall dialog) to remove only `agent-onboard` while keeping all assistants, runtimes, configs, and keys intact.
+
+</details>
+
+<details>
+<summary><strong>How does it fix the missing Git Bash error for Claude Code on Windows?</strong></summary>
+
 It detects existing system Git Bash automatically; if missing, click the `+ Git` recommended pill on the Claude Code card to install SHA-256 verified PortableGit without admin rights. Launching Claude Code from the GUI injects `CLAUDE_CODE_GIT_BASH_PATH` strictly into the child terminal's in-memory environment without writing fragile paths into `~/.claude/settings.json`.
 
-**Why does a third-party API relay answer "hello" fine but fail during real coding?**
-Many low-quality relays buffer responses into fake streaming, strip system prompts, break native tool calling, reject images, queue concurrent calls, or silently inject hidden prompt prefixes. In the Windows GUI, click `⚡ Test` and then **Inspect More Details** to run the read-only 7-check protocol audit + animated Pelican SVG test, then copy the redacted report for AI analysis.
+</details>
 
-**Can I keep both my official ChatGPT / Claude / Google subscription and a third-party API Key?**
-Yes. Codex third-party credentials stay isolated in `config.toml` without touching `auth.json`. Switching to Official OAuth automatically snapshots your active API key into the local `0600` vault for `<10ms` lossless switching back and forth without re-entering keys or signing in again.
+<details>
+<summary><strong>Why does a third-party relay answer "hello" fine but fail during real coding?</strong></summary>
 
-**Can I uninstall `agent-onboard` and keep my assistants?**
-Yes. Select **agent-onboard** in the uninstall dialog or run `agent-onboard uninstall --target self`. Only `agent-onboard` (including the running standalone binary) is removed; your assistants, runtimes, configs, API keys, and workspaces stay intact.
+Many relays buffer responses into fake streaming, strip system prompts, break native tool calling, reject images, queue concurrent calls, or silently inject hidden prompt prefixes. In the Windows GUI, click `⚡ Test` and then **Inspect More Details** to run the read-only 7-check protocol audit (including the animated Pelican-on-a-Bicycle SVG test), then copy the redacted report for AI analysis.
+
+</details>
 
 ---
 
-## Architecture & Development
+## Build from Source
 
-Requires **Go 1.23+** ([go.mod](go.mod) has only 4 direct dependencies; CI pins Go 1.23 — if your machine runs a newer Go toolchain, verify formatting with `GOTOOLCHAIN=go1.23.6 gofmt -l .`). All unit tests run inside isolated `t.TempDir()` and `httptest.NewServer` sandboxes with zero host side effects:
+Requires **Go 1.23+** (only 4 direct dependencies in [go.mod](go.mod)):
 
 ```powershell
-# 1. Format, vet, and isolated race tests
-gofmt -l .
 go vet ./...
 go test -race -count=1 ./...
-
-# 2. Static check of delivery scripts (safe on any host; full suite runs in CI or disposable Sandbox/VM)
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1 -CheckStaticOnly
-
-# 3. Local candidate build (6-platform binaries + checksums + manifest into dist/)
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1 -Phase all -Version v0.0.0-dev
 ```
 
-<details>
-<summary>Package layout & contributor guidelines</summary>
-
-Contributors and AI agents should start with [AGENTS.md](AGENTS.md), [HANDOFF.md](HANDOFF.md), [product-decisions.md](docs/product-decisions.md), [engineering-roadmap.md](docs/engineering-roadmap.md), and `.agents/rules/*.md` (AST orthogonal import boundaries, zero-trace testing hygiene, and `Engine` anti-bloat ratchets). Historical audits live in `docs/audit/`, [architecture.md](docs/architecture.md) is archived/on hold, and upstream source health & multi-platform torture testing SOPs live in [docs/source-maintenance.md](docs/source-maintenance.md).
-
-```text
-cmd/agent-onboard/         Composition root, console/signal lifecycle, GUI error recovery, post-exit self-delete hook
-internal/
-  cli/                     Single-pass CLI parser, secret-flag guards, bilingual subcommands & interactive menu
-  gui/                     Loopback-authenticated native WebView2 workbench (3-agent nav, inline target switch, 7-check audit canvas, log drawer)
-  catalog/                 GlobalCatalog components, TargetRecipe definitions, Required/Recommended dep evaluation
-  engine/                  Wires operations and coordinates sign-in, rollback, and single-item uninstall
-  inspect/                 Read-only environment detection, version/update checks, and doctor reports
-  setup/                   Runtime & target install/update/uninstall, state.json, managed PATH (zero user config writes)
-  cfgflow/                 100% offline verbatim config save, out-of-box presets, 0600 vault, Official OAuth/API-Key switching
-  netprobe/                Pure in-memory active probing & 7-check model protocol audit (zero disk writes)
-  launch/                  Binary/dep checks, workspaces, modern terminal/app launch, child-process env injection
-  agent/                   Adapter contract, declarative Meta, and Registry
-  agents/{codex,claude,antigravity}/ First-class target adapters (codex-cli / codex-app / claude-cli / antigravity-cli)
-  selfupdate/              Strict SemVer 2.0.0, per-hop HTTPS redirect policy, atomic self-update
-  config/                  encoding/json & go-toml/v2 lossless merge, .corrupt rescue, atomic commit
-  profile/                 Local 0600 private API Key vault (<AppHome>/profiles/<auth_scope>.json)
-  install/                 Portable Node.js LTS / PortableGit / PowerShell 7, Antigravity native installer, msstore & macOS .app drivers
-  detect/                  Read-only OS, proxy, clock, mirror, Win32 PE, AppX/MSIX, and macOS .app detection
-  provider/ & verify/      BaseURL transport classification, OpenAI/Anthropic/Gemini probing, model discovery & 7-check protocol audit
-  download/ & netutil/     Resumable SHA-256 fetcher, quota-guarded extractor, mirror racing & dead WinINET proxy fallback
-  cmdutil/ & state/        Win32 JobObject / Unix pgid process-tree runner, v3 flat state store & disk rebuild
-  i18n/, ui/, fsutil/, redact/ Bilingual catalog & terminal UX, atomic writes/locks/containment, unified redaction
-scripts/, web/, winres/    install.ps1 & install.sh, release/R2 builders, Cloudflare Worker, 3-platform bench suite, PE resources
-```
-
-- **Adding a new AI assistant**: Register metadata & recipe in `internal/catalog/` → implement `agent.Adapter` and offline verbatim `config.Writer` under `internal/agents/<name>/` (obeying `internal/arch_boundary_test.go`) → wire in `cmd/agent-onboard/` → add co-located isolated unit tests.
-- **Stable-only public releases**: Tagged releases accept strict `vX.Y.Z` only; candidate builds stay internal.
-
-</details>
+Package layout, contributor rules, verification gates, and release conventions live in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
