@@ -304,7 +304,7 @@ function Invoke-PackagePhase {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-    $docFiles = @('LICENSE', 'README.md', 'README.zh-CN.md')
+    $docFiles = @('LICENSE', 'README.md', 'README.en.md')
     foreach ($doc in $docFiles) {
         $docPath = Join-Path $repoRoot $doc
         if (-not (Test-Path -LiteralPath $docPath)) {

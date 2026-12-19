@@ -1285,7 +1285,7 @@ exit /b 0
         } finally {
             $zip.Dispose()
         }
-        foreach ($req in @('agent-onboard.exe', 'LICENSE', 'README.md', 'README.zh-CN.md')) {
+        foreach ($req in @('agent-onboard.exe', 'LICENSE', 'README.md', 'README.en.md')) {
             if ($entries -notcontains $req) {
                 throw "Zip $zipPath missing required entry '$req' (found: $($entries -join ', '))"
             }
