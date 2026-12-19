@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -25,6 +26,7 @@ var (
 const (
 	stateFileName        = "state.json"
 	CurrentSchemaVersion = 3
+	maxStateFileBytes    = 4 << 20
 
 	InstallKindNpm            = "npm"
 	InstallKindMSStore        = "msstore"
@@ -141,8 +143,34 @@ func Load(home, toolVersion string) (*State, error) {
 	return LoadReadOnly(home, toolVersion)
 }
 
+func readStateFileNoFollow(statePath string) ([]byte, error) {
+	info, err := os.Lstat(statePath)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf(i18n.T("状态文件路径 %s 不是普通文件", "state file path %s is not a regular file"), statePath)
+	}
+	if info.Size() > maxStateFileBytes {
+		return nil, fmt.Errorf(i18n.T("%w: 状态文件超过 %d 字节上限", "%w: state file exceeds %d-byte limit"), ErrCorruptState, maxStateFileBytes)
+	}
+	f, err := os.Open(statePath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxStateFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxStateFileBytes {
+		return nil, fmt.Errorf(i18n.T("%w: 状态文件超过 %d 字节上限", "%w: state file exceeds %d-byte limit"), ErrCorruptState, maxStateFileBytes)
+	}
+	return data, nil
+}
+
 func LoadReadOnly(home, toolVersion string) (*State, error) {
-	data, err := os.ReadFile(filepath.Join(home, stateFileName))
+	data, err := readStateFileNoFollow(filepath.Join(home, stateFileName))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return New(toolVersion), nil
@@ -353,10 +381,13 @@ func Save(home string, s *State) error {
 		return &FutureSchemaError{SchemaVersion: s.SchemaVersion, ToolVersion: s.ToolVersion, AppHome: home, ReadOnlyState: s}
 	}
 	statePath := filepath.Join(home, stateFileName)
-	if existingRaw, err := os.ReadFile(statePath); err == nil {
+	existingRaw, err := readStateFileNoFollow(statePath)
+	if err == nil {
 		if _, parseErr := parseStateBytes(home, existingRaw); errors.Is(parseErr, ErrFutureSchemaVersion) {
 			return parseErr
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf(i18n.T("读取状态文件失败：%w", "failed to read state file: %w"), err)
 	}
 	s.UpdatedAt = time.Now().UTC()
 	s.SchemaVersion = CurrentSchemaVersion
@@ -364,7 +395,7 @@ func Save(home string, s *State) error {
 	if err != nil {
 		return fmt.Errorf(i18n.T("序列化状态失败：%w", "failed to serialize state: %w"), err)
 	}
-	return fsutil.AtomicWriteFile(statePath, append(data, '\n'), 0o600)
+	return fsutil.AtomicWriteFileNoFollow(statePath, append(data, '\n'), 0o600)
 }
 
 func (s *State) MarkStep(step string) { s.CompletedSteps = appendUniqueString(s.CompletedSteps, step) }
@@ -640,7 +671,7 @@ func dedupeStrings(list []string) []string {
 // LoadOrRecover loads state.json, recovering from disk if missing (with managed dirs) or corrupt.
 func LoadOrRecover(appHome, version string, ids []string, onCorrupt func()) (*State, error) {
 	statePath := filepath.Join(appHome, "state.json")
-	if _, statErr := os.Stat(statePath); errors.Is(statErr, os.ErrNotExist) && HasManagedDirs(appHome) {
+	if _, statErr := os.Lstat(statePath); errors.Is(statErr, os.ErrNotExist) && HasManagedDirs(appHome) {
 		return FallbackFromDisk(appHome, version, ids), nil
 	}
 	st, err := Load(appHome, version)

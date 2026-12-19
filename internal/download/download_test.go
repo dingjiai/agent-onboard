@@ -9,6 +9,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -302,3 +304,87 @@ func TestFetchFileHTTP416ContentRangeHandling(t *testing.T) {
 		}
 	})
 }
+
+func TestFetchFileMaxBytesEnforcedAndCleansPart(t *testing.T) {
+	origDelay := RetryBaseDelay
+	RetryBaseDelay = 5 * time.Millisecond
+	t.Cleanup(func() { RetryBaseDelay = origDelay })
+
+	payload := bytes.Repeat([]byte("A"), 2048)
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path == "/chunked" {
+			if fl, ok := w.(http.Flusher); ok {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(payload[:1024])
+				fl.Flush()
+				_, _ = w.Write(payload[1024:])
+				return
+			}
+		}
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	for _, path := range []string{"/chunked", "/known-len"} {
+		t.Run(path, func(t *testing.T) {
+			hits.Store(0)
+			dest := filepath.Join(t.TempDir(), "big.bin")
+			err := FetchFile(context.Background(), Options{
+				URL:        srv.URL + path,
+				DestPath:   dest,
+				SkipSHA256: true,
+				MaxBytes:   512,
+				HTTPClient: srv.Client(),
+			})
+			if err == nil {
+				t.Fatalf("expected MaxBytes error for %s", path)
+			}
+			if hits.Load() != 1 {
+				t.Fatalf("expected no retries on MaxBytes overflow (hits=1), got %d", hits.Load())
+			}
+			if _, sErr := os.Stat(dest + ".part"); !os.IsNotExist(sErr) {
+				t.Fatalf("expected partial file removed after overflow, stat err=%v", sErr)
+			}
+			if _, sErr := os.Stat(dest); !os.IsNotExist(sErr) {
+				t.Fatalf("expected dest file absent after overflow, stat err=%v", sErr)
+			}
+		})
+	}
+
+	t.Run("resume_content_length_maxint64_wrap", func(t *testing.T) {
+		dest := filepath.Join(t.TempDir(), "wrap.bin")
+		if err := os.WriteFile(dest+".part", bytes.Repeat([]byte("P"), 10), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		client := &http.Client{
+			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode:    http.StatusPartialContent,
+					ContentLength: math.MaxInt64,
+					Header:        http.Header{"Content-Range": []string{"bytes 10-999/1000"}},
+					Body:          io.NopCloser(bytes.NewReader(nil)),
+				}, nil
+			}),
+		}
+		err := FetchFile(context.Background(), Options{
+			URL:        "https://example.com/wrap.bin",
+			DestPath:   dest,
+			SkipSHA256: true,
+			MaxBytes:   512,
+			HTTPClient: client,
+		})
+		if err == nil {
+			t.Fatal("expected MaxBytes error on math.MaxInt64 Content-Length wrap")
+		}
+		if _, sErr := os.Stat(dest + ".part"); !os.IsNotExist(sErr) {
+			t.Fatalf("expected partial file removed after overflow, stat err=%v", sErr)
+		}
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

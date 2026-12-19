@@ -233,8 +233,8 @@ func TestUninstallCopyConsistencyAndNoManagedExternalCrossfall(t *testing.T) {
 		t.Fatalf("expected Store failure to retain managed record, err=%v", err)
 	}
 	cmdErr = nil
-	if err := r.UninstallTargetBinary(context.Background(), stStore, catalog.ComponentCodexApp, codex.NewApp(), true, expectBeta); err != nil || !strings.Contains(lastCmd, "-eq 'OpenAI.CodexBeta'") {
-		t.Fatalf("expected confirmed OpenAI.CodexBeta removed, err=%v cmd=%q", err, lastCmd)
+	if err := r.UninstallTargetBinary(context.Background(), stStore, catalog.ComponentCodexApp, codex.NewApp(), true, expectBeta); err != nil || !strings.Contains(lastCmd, "PackageFullName -eq 'OpenAI.CodexBeta_26.1209.4107.0_x64__2p2nqsd0c76g0'") {
+		t.Fatalf("expected confirmed OpenAI.CodexBeta PackageFullName removed, err=%v cmd=%q", err, lastCmd)
 	}
 }
 

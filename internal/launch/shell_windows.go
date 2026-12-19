@@ -217,17 +217,29 @@ func encodePowerShellUTF16LEBase64(script string) string {
 	return base64.StdEncoding.EncodeToString(buf)
 }
 
-func buildWTLaunchArgs(workspaceDir, shellExe, encodedCmd string) []string {
+func buildPowerShellShellArgs(targetBin, encodedCmd string) []string {
+	args := []string{"-NoLogo", "-NoProfile", "-NoExit"}
+	if strings.EqualFold(filepath.Ext(strings.TrimSpace(targetBin)), ".ps1") {
+		args = append(args, "-ExecutionPolicy", "Bypass")
+	}
+	return append(args, "-EncodedCommand", encodedCmd)
+}
+
+func buildPowerShellCmdLine(shellExe, targetBin, encodedCmd string) string {
+	return syscall.EscapeArg(shellExe) + " " + strings.Join(buildPowerShellShellArgs(targetBin, encodedCmd), " ")
+}
+
+func buildWTLaunchArgs(workspaceDir, shellExe, targetBin, encodedCmd string) ([]string, bool) {
+	d := strings.TrimSpace(workspaceDir)
+	if strings.ContainsRune(d, ';') {
+		return nil, false
+	}
 	args := []string{"-w", "new"}
-	if d := strings.TrimSpace(workspaceDir); d != "" {
+	if d != "" {
 		args = append(args, "-d", d)
 	}
-	return append(args,
-		"--", shellExe,
-		"-NoLogo", "-NoProfile", "-NoExit",
-		"-ExecutionPolicy", "Bypass",
-		"-EncodedCommand", encodedCmd,
-	)
+	args = append(args, "--", shellExe)
+	return append(args, buildPowerShellShellArgs(targetBin, encodedCmd)...), true
 }
 
 func quoteCmdArg(arg string) (string, error) {
@@ -309,16 +321,17 @@ func defaultLaunchWorkspace(req WorkspaceLaunchRequest) error {
 	if shellKind == "pwsh" || shellKind == "powershell" {
 		encoded := encodePowerShellUTF16LEBase64(buildPowerShellBootstrapScript(req, targetBin))
 		if len(req.ExtraEnv) == 0 {
-			if wtExe := detect.FindWindowsTerminalExe(); wtExe != "" {
-				wtCmd := exec.Command(wtExe, buildWTLaunchArgs(req.WorkspaceDir, shellExe, encoded)...)
-				wtCmd.Dir, wtCmd.Env = req.WorkspaceDir, req.MergedEnv
-				if err := startDetachedTerminal(wtCmd); err == nil {
-					return nil
+			if wtArgs, ok := buildWTLaunchArgs(req.WorkspaceDir, shellExe, targetBin, encoded); ok {
+				if wtExe := detect.FindWindowsTerminalExe(); wtExe != "" {
+					wtCmd := exec.Command(wtExe, wtArgs...)
+					wtCmd.Dir, wtCmd.Env = req.WorkspaceDir, req.MergedEnv
+					if err := startDetachedTerminal(wtCmd); err == nil {
+						return nil
+					}
 				}
 			}
 		}
-		cmdLine := syscall.EscapeArg(shellExe) + " -NoLogo -NoProfile -NoExit -ExecutionPolicy Bypass -EncodedCommand " + encoded
-		return startDetachedConsoleProcess(shellExe, cmdLine, req.WorkspaceDir, req.MergedEnv)
+		return startDetachedConsoleProcess(shellExe, buildPowerShellCmdLine(shellExe, targetBin, encoded), req.WorkspaceDir, req.MergedEnv)
 	}
 
 	if shellExe == "" {

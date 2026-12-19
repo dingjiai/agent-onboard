@@ -88,7 +88,7 @@ func PromoteUserPathEntries(store PathStore, entries []string) ([]string, error)
 			}
 		}
 		if changed {
-			if err := store.Set(strings.Join(updated, sep)); err != nil {
+			if err := store.Set(joinPathList(updated, sep)); err != nil {
 				return nil, err
 			}
 		}
@@ -116,7 +116,7 @@ func PromoteUserPathEntries(store PathStore, entries []string) ([]string, error)
 		}
 	}
 	if procChanged {
-		_ = os.Setenv("PATH", strings.Join(updatedProc, sep))
+		_ = os.Setenv("PATH", joinPathList(updatedProc, sep))
 	}
 	return added, nil
 }
@@ -150,7 +150,21 @@ func RemoveUserPathEntries(store PathStore, entries []string) error {
 	if !removedAny {
 		return nil
 	}
-	return store.Set(strings.Join(kept, sep))
+	return store.Set(joinPathList(kept, sep))
+}
+
+func joinPathList(parts []string, sep string) string {
+	if sep != ";" || len(parts) == 0 {
+		return strings.Join(parts, sep)
+	}
+	quoted := make([]string, len(parts))
+	for i, p := range parts {
+		if strings.ContainsRune(p, ';') && !strings.HasPrefix(p, `"`) {
+			p = `"` + p + `"`
+		}
+		quoted[i] = p
+	}
+	return strings.Join(quoted, sep)
 }
 
 // SplitPathList splits raw on sep while respecting double-quoted segments on

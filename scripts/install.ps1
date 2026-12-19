@@ -1234,7 +1234,7 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
             Write-Host "  Fix: If __PSLockdownPolicy is set, unset it and reopen PowerShell; on WDAC/AppLocker-managed PCs, download the standalone .zip directly from https://github.com/$repo/releases" -ForegroundColor Yellow
         }
         Write-Host "If DNS is blocked or intercepted, try Windows built-in curl with DoH (Windows 11 / curl 7.62+):" -ForegroundColor Yellow
-        Write-Host "  curl.exe -fsSL --doh-url https://1.1.1.1/dns-query $primaryBase/install.ps1 | Out-String | iex" -ForegroundColor Yellow
+        Write-Host "  curl.exe --proto =https --proto-redir =https -fsSL --doh-url https://1.1.1.1/dns-query $primaryBase/install.ps1 | Out-String | iex" -ForegroundColor Yellow
         Write-Host "On Windows 10 (curl 7.55.1 lacks --doh-url) or if curl fails, download the .zip/.exe manually from https://github.com/$repo/releases" -ForegroundColor Yellow
     } finally {
         $global:ProgressPreference = $origProgressPref

@@ -274,8 +274,6 @@ func allowSetForeground(pids []uint32) {
 	for _, pid := range pids {
 		_, _, _ = procLaunchAllowSetForegroundWindow.Call(uintptr(pid))
 	}
-	// ASFW_ANY = (DWORD)-1
-	_, _, _ = procLaunchAllowSetForegroundWindow.Call(^uintptr(0))
 }
 
 func focusRunningDesktopApp(pids []uint32) bool {
@@ -342,6 +340,22 @@ func windowsSystemRoot() string {
 	return `C:\Windows`
 }
 
+func resolveExplorerExe(sysRoot string) (string, error) {
+	root := filepath.Clean(strings.TrimSpace(sysRoot))
+	if root == "" || root == "." || !filepath.IsAbs(root) {
+		return "", errors.New(i18n.T("无法定位有效的 Windows 系统目录", "unable to locate a valid Windows system directory"))
+	}
+	exePath := filepath.Join(root, "explorer.exe")
+	info, err := os.Lstat(exePath)
+	if err != nil {
+		return "", fmt.Errorf(i18n.T("未找到 explorer.exe：%w", "explorer.exe not found: %w"), err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf(i18n.T("拒绝执行非普通文件：%s", "refusing to execute non-regular file: %s"), exePath)
+	}
+	return exePath, nil
+}
+
 func defaultLaunchDesktopAppWithEnv(ctx context.Context, location string, env []string) (bool, error) {
 	loc := strings.TrimSpace(location)
 	if loc == "" {
@@ -380,7 +394,11 @@ func defaultLaunchDesktopAppWithEnv(ctx context.Context, location string, env []
 		if !found {
 			return false, fmt.Errorf(i18n.T("无法解析商店应用 %s 的启动入口（AppID）", "failed to resolve Store app launch entry (AppID) for %s"), pkgFullName)
 		}
-		cmd := exec.Command(filepath.Join(windowsSystemRoot(), "explorer.exe"), `shell:AppsFolder\`+aumid)
+		explorerExe, err := resolveExplorerExe(windowsSystemRoot())
+		if err != nil {
+			return false, err
+		}
+		cmd := exec.Command(explorerExe, `shell:AppsFolder\`+aumid)
 		if err := cmd.Start(); err != nil {
 			return false, err
 		}

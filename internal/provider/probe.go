@@ -10,8 +10,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
@@ -273,7 +271,7 @@ func extractErrorText(obj map[string]json.RawMessage) string {
 }
 
 func sanitizeAPIErrorMessage(raw string, secrets ...string) string {
-	s := stripANSIAndControls(strings.TrimSpace(raw))
+	s := strings.Join(strings.Fields(redact.StripANSI(strings.TrimSpace(raw))), " ")
 	if s == "" {
 		return ""
 	}
@@ -283,37 +281,6 @@ func sanitizeAPIErrorMessage(raw string, secrets ...string) string {
 		return string(runes[:maxSanitizedAPIErrorRunes-3]) + "..."
 	}
 	return scrubbed
-}
-
-func stripANSIAndControls(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); {
-		if s[i] == 0x1b && i+1 < len(s) {
-			if s[i+1] == '[' {
-				i += 2
-				for i < len(s) && (s[i] < 0x40 || s[i] > 0x7e) {
-					i++
-				}
-				if i < len(s) {
-					i++
-				}
-				continue
-			}
-			i += 2
-			continue
-		}
-		r, width := utf8.DecodeRuneInString(s[i:])
-		i += width
-		if unicode.IsControl(r) {
-			if r == '\n' || r == '\r' || r == '\t' {
-				b.WriteByte(' ')
-			}
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return strings.Join(strings.Fields(b.String()), " ")
 }
 
 type sanitizedTransportErr struct {

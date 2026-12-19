@@ -311,7 +311,7 @@ func TestUninstallTargetLifecycleAuthScopeAndConfigPreservation(t *testing.T) {
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "codex-app", Yes: true}); err != nil {
 		t.Fatalf("uninstall target codex-app: %v", err)
 	}
-	if !strings.Contains(removedAppxCmd, "-eq 'OpenAI.Codex'") || !strings.Contains(removedAppxCmd, "Remove-AppxPackage") {
+	if !strings.Contains(removedAppxCmd, "$_.PackageFullName -eq 'OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0'") || !strings.Contains(removedAppxCmd, "Remove-AppxPackage") {
 		t.Fatalf("unexpected PowerShell remove command: %q", removedAppxCmd)
 	}
 	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); err != nil {
@@ -407,7 +407,7 @@ func TestUninstallGitPreservesClaudeSettingsAndAllowsExplicitWT(t *testing.T) {
 	if err = eng.RunUninstall(context.Background(), UninstallOptions{Target: catalog.ComponentWT, Yes: true}); err != nil {
 		t.Fatalf("expected unmanaged Win11 wt individual uninstall to succeed via allowlisted Appx command, got %v", err)
 	}
-	if !strings.Contains(wtRemoveCmd, "-eq 'Microsoft.WindowsTerminal'") || !strings.Contains(wtRemoveCmd, "Remove-AppxPackage") {
+	if !strings.Contains(wtRemoveCmd, "$_.PackageFullName -eq 'Microsoft.WindowsTerminal_1.22.10731.0_x64__8wekyb3d8bbwe'") || !strings.Contains(wtRemoveCmd, "Remove-AppxPackage") {
 		t.Fatalf("unexpected wt remove command: %q", wtRemoveCmd)
 	}
 }

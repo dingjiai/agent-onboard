@@ -184,11 +184,20 @@ if (-not [string]::IsNullOrWhiteSpace($shellOutAbs)) {
     $shBody = ([System.Text.Encoding]::ASCII.GetString($shBytes) -replace "`r`n", "`n" -replace "`r", "`n").TrimEnd("`n")
 
     $shRepoMarker = "REPO='dingjiai/agent-onboard'"
-    if ($Repo -ne 'dingjiai/agent-onboard' -and $shBody.IndexOf($shRepoMarker, [System.StringComparison]::Ordinal) -ge 0) {
-        $shBody = $shBody.Replace($shRepoMarker, "REPO='$Repo'")
+    if ($Repo -ne 'dingjiai/agent-onboard') {
+        if ($shBody.IndexOf($shRepoMarker, [System.StringComparison]::Ordinal) -ge 0) {
+            $shBody = $shBody.Replace($shRepoMarker, "REPO='$Repo'")
+        } elseif ($shBody.IndexOf("REPO='$Repo'", [System.StringComparison]::Ordinal) -lt 0) {
+            throw "Custom repo rewrite failed: shell install script does not contain $shRepoMarker or REPO='$Repo'."
+        }
     }
+    $shDefaultBaseLiteral = "'https://get.dingjiai.com'"
     if ($base -ne 'https://get.dingjiai.com') {
-        $shBody = $shBody.Replace("'https://get.dingjiai.com'", "'$base'")
+        if ($shBody.IndexOf($shDefaultBaseLiteral, [System.StringComparison]::Ordinal) -ge 0) {
+            $shBody = $shBody.Replace($shDefaultBaseLiteral, "'$base'")
+        } elseif ($shBody.IndexOf("'$base'", [System.StringComparison]::Ordinal) -lt 0) {
+            throw "Custom base rewrite failed: shell install script does not contain $shDefaultBaseLiteral or '$base'."
+        }
     }
 
     $shOutDir = Split-Path -Parent $shellOutAbs
@@ -198,6 +207,13 @@ if (-not [string]::IsNullOrWhiteSpace($shellOutAbs)) {
     [System.IO.File]::WriteAllText($shellOutAbs, $shBody + "`n", $utf8NoBom)
     $shOutBytes = [System.IO.File]::ReadAllBytes($shellOutAbs)
     Assert-AsciiNoBomBytes -Bytes $shOutBytes -Label $shellOutAbs
+    $shCmd = Get-Command -Name 'sh' -CommandType Application -ErrorAction SilentlyContinue
+    if ($null -ne $shCmd) {
+        & $shCmd.Source -n $shellOutAbs
+        if ($LASTEXITCODE -ne 0) {
+            throw "POSIX shell syntax error(s) in generated script $shellOutAbs (sh -n exit code $LASTEXITCODE)."
+        }
+    }
     Write-Host "Built & verified pure POSIX shell bootstrap script: $shellOutAbs ($($shOutBytes.Length) bytes, 7-bit ASCII, no BOM, LF)."
 }
 
@@ -214,8 +230,8 @@ $titlePrefix = ''
 $robotsMeta = 'index, follow, max-snippet:-1, max-image-preview:large'
 $installCmd = "irm $base | iex"
 $fallbackCmd = "irm $base/install.ps1 | iex"
-$unixInstallCmd = "curl -fsSL $base/install.sh | sh"
-$dohCmd = "curl.exe -fsSL --doh-url https://1.1.1.1/dns-query $base/install.ps1 | Out-String | iex"
+$unixInstallCmd = "curl --proto =https --proto-redir =https -fsSL $base/install.sh | sh"
+$dohCmd = "curl.exe --proto =https --proto-redir =https -fsSL --doh-url https://1.1.1.1/dns-query $base/install.ps1 | Out-String | iex"
 $downloadBase = "https://github.com/$Repo/releases/latest/download"
 
 $downloadX64Url = "$downloadBase/agent-onboard.exe"

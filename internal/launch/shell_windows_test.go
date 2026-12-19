@@ -64,17 +64,37 @@ func TestBuildWTLaunchArgsAndEncodedCommandAvoidsSemicolons(t *testing.T) {
 		t.Fatalf("encoded command must never contain bare semicolon: %q", encoded)
 	}
 
-	args := buildWTLaunchArgs(`C:\Users\Alice\Desktop\AI-Workspace`, `C:\ao\runtimes\pwsh\pwsh.exe`, encoded)
+	args, ok := buildWTLaunchArgs(`C:\Users\Alice\Desktop\AI-Workspace`, `C:\ao\runtimes\pwsh\pwsh.exe`, `C:\ao\agents\codex-cli\npm\codex.cmd`, encoded)
+	if !ok {
+		t.Fatal("expected buildWTLaunchArgs ok for workspace without semicolon")
+	}
 	for i, arg := range args {
 		if strings.Contains(arg, ";") {
 			t.Fatalf("wt arg[%d] must not contain bare semicolon: %q", i, arg)
 		}
 	}
-	wantPrefix := []string{"-w", "new", "-d", `C:\Users\Alice\Desktop\AI-Workspace`, "--", `C:\ao\runtimes\pwsh\pwsh.exe`, "-NoLogo", "-NoProfile", "-NoExit", "-ExecutionPolicy", "Bypass", "-EncodedCommand"}
+	wantPrefix := []string{"-w", "new", "-d", `C:\Users\Alice\Desktop\AI-Workspace`, "--", `C:\ao\runtimes\pwsh\pwsh.exe`, "-NoLogo", "-NoProfile", "-NoExit", "-EncodedCommand"}
 	for i, want := range wantPrefix {
 		if args[i] != want {
 			t.Fatalf("wt arg[%d] = %q, want %q (all=%v)", i, args[i], want, args)
 		}
+	}
+
+	if _, ok := buildWTLaunchArgs(req.WorkspaceDir, `C:\ao\runtimes\pwsh\pwsh.exe`, `C:\ao\agents\codex-cli\npm\codex.cmd`, encoded); ok {
+		t.Fatal("expected buildWTLaunchArgs to fall back to console launch when WorkspaceDir contains ';'")
+	}
+	ps1Args, ok := buildWTLaunchArgs(`C:\Users\Alice\Desktop\AI-Workspace`, `C:\ao\runtimes\pwsh\pwsh.exe`, `C:\ao\agents\codex-cli\npm\codex.PS1`, encoded)
+	if !ok {
+		t.Fatal("expected buildWTLaunchArgs ok for .PS1 target")
+	}
+	if !strings.Contains(strings.Join(ps1Args, " "), "-ExecutionPolicy Bypass") {
+		t.Fatalf("expected -ExecutionPolicy Bypass for .ps1 target, got %v", ps1Args)
+	}
+	if strings.Contains(buildPowerShellCmdLine(`C:\pwsh.exe`, `C:\codex.cmd`, encoded), "-ExecutionPolicy") {
+		t.Fatal("console PowerShell command for .cmd must not pass -ExecutionPolicy Bypass")
+	}
+	if !strings.Contains(buildPowerShellCmdLine(`C:\pwsh.exe`, `C:\codex.ps1`, encoded), "-ExecutionPolicy Bypass") {
+		t.Fatal("console PowerShell command for .ps1 must pass -ExecutionPolicy Bypass")
 	}
 
 	decoded := decodeUTF16LEBase64(t, args[len(args)-1])

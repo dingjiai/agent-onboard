@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -677,8 +678,23 @@ func runNativeWebView(opts nativeWindowOpts) error {
 		}
 	})
 
+	allowedOrigin := ""
+	if u, parseErr := url.Parse(opts.URL); parseErr == nil && u.Scheme != "" && u.Host != "" {
+		allowedOrigin = strings.ToLower(u.Scheme + "://" + u.Host)
+	}
 	st := &win32WindowState{hwnd: hwnd, chromium: chromium, canClose: opts.CanClose}
-	chromium.MessageCallback = func(message string, _ *edge.ICoreWebView2, _ *edge.ICoreWebView2WebMessageReceivedEventArgs) {
+	chromium.MessageCallback = func(message string, _ *edge.ICoreWebView2, args *edge.ICoreWebView2WebMessageReceivedEventArgs) {
+		if allowedOrigin == "" || args == nil {
+			return
+		}
+		src, srcErr := args.GetSource()
+		if srcErr != nil {
+			return
+		}
+		su, parseErr := url.Parse(src)
+		if parseErr != nil || strings.ToLower(su.Scheme+"://"+su.Host) != allowedOrigin {
+			return
+		}
 		switch strings.TrimSpace(message) {
 		case "drag":
 			_, _, _ = procReleaseCapture.Call()

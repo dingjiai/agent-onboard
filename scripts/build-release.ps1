@@ -153,8 +153,47 @@ function Assert-AuthenticodeGate {
         if ([string]::IsNullOrWhiteSpace($expectedSubj) -or ($expectedSubj -notmatch '[A-Za-z0-9]')) {
             throw "Strict Authenticode gate failed for ${ExePath}: ExpectedSignerSubject '$SignerSubject' must contain literal alphanumeric subject text."
         }
-        if ($sig.SignerCertificate.Subject.IndexOf($expectedSubj, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
-            throw "Strict Authenticode gate failed for ${ExePath}: Signer subject '$signerSubj' does not contain literal expected subject '$expectedSubj'."
+        $rdnMatches = $false
+        $parts = @()
+        $buf = New-Object System.Text.StringBuilder
+        $inQuotes = $false
+        for ($i = 0; $i -lt $signerSubj.Length; $i++) {
+            $ch = $signerSubj[$i]
+            if ($ch -eq '\' -and -not $inQuotes -and ($i + 1 -lt $signerSubj.Length)) {
+                $i++
+                [void]$buf.Append($signerSubj[$i])
+                continue
+            }
+            if ($ch -eq '"') {
+                if ($inQuotes -and ($i + 1 -lt $signerSubj.Length) -and $signerSubj[$i + 1] -eq '"') {
+                    [void]$buf.Append('"')
+                    $i++
+                    continue
+                }
+                $inQuotes = -not $inQuotes
+                continue
+            }
+            if ($ch -eq ',' -and -not $inQuotes) {
+                $parts += $buf.ToString().Trim()
+                [void]$buf.Clear()
+                continue
+            }
+            [void]$buf.Append($ch)
+        }
+        if ($buf.Length -gt 0) {
+            $parts += $buf.ToString().Trim()
+        }
+        foreach ($part in $parts) {
+            if ($part -match '\A(CN|O)\s*=\s*(.+)\z') {
+                $rdnVal = $Matches[2].Trim()
+                if ([string]::Equals($rdnVal, $expectedSubj, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $rdnMatches = $true
+                    break
+                }
+            }
+        }
+        if (-not $rdnMatches) {
+            throw "Strict Authenticode gate failed for ${ExePath}: Signer subject '$signerSubj' does not match exact CN=/O= RDN '$expectedSubj'."
         }
         Write-Host "Verified strict Authenticode ($ExePath): Status=$($sig.Status), Signer=$signerSubj, Timestamp=$tsSubj"
         return

@@ -149,7 +149,7 @@ irm https://get.dingjiai.com/install.ps1 | iex
 **DNS-over-HTTPS (DoH) fallback (Windows 11 / `curl 7.62+`)**:
 
 ```powershell
-curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/install.ps1 | Out-String | iex
+curl.exe --proto =https --proto-redir =https -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/install.ps1 | Out-String | iex
 ```
 
 **Unattended install & offline configure (pass secrets via environment variables only)**:
@@ -168,7 +168,7 @@ $env:AGENT_ONBOARD_API_KEY = "sk-..."
 ### Option 2: macOS & Linux One-Liner (Rootless)
 
 ```sh
-curl -fsSL https://get.dingjiai.com/install.sh | sh
+curl --proto =https --proto-redir =https -fsSL https://get.dingjiai.com/install.sh | sh
 ```
 
 Works on macOS (Apple Silicon / Intel) and Linux (`amd64` / `arm64`) with zero `sudo`. Verifies 64-hex SHA-256, installs to user space with a removable shell PATH fence, and launches the interactive CLI menu (pass `--no-launch` for CI).

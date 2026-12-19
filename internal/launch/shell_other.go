@@ -171,7 +171,7 @@ func defaultLaunchWorkspace(req WorkspaceLaunchRequest) error {
 		const appleScript = "on run argv\n\ttell application \"Terminal\" to do script (item 1 of argv)\nend run"
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		c := exec.CommandContext(ctx, "osascript", "-e", appleScript, "--", shellCmd)
+		c := exec.CommandContext(ctx, "/usr/bin/osascript", "-e", appleScript, "--", shellCmd)
 		c.Dir = req.WorkspaceDir
 		out, runErr := c.CombinedOutput()
 		if runErr != nil || pipe == "" {

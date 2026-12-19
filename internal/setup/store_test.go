@@ -519,3 +519,51 @@ func TestInstallMacAppGuardsIntelAndExternalCopy(t *testing.T) {
 		}
 	})
 }
+
+func TestStoreAppxAllowlistAndPackageFullNameRemoval(t *testing.T) {
+	if !isSafeStoreAppxPackageName(catalog.ComponentCodexApp, "OpenAI.Codex") {
+		t.Fatal("expected OpenAI.Codex allowed")
+	}
+	if !isSafeStoreAppxPackageName(catalog.ComponentCodexApp, "OpenAI.CodexBeta") {
+		t.Fatal("expected OpenAI.CodexBeta allowed")
+	}
+	for _, blocked := range []string{"OpenAI.Codex.Runtime", "OpenAI.CodexRuntime", "OpenAI.ChatGPT", "OpenAI.Codex_evil"} {
+		if isSafeStoreAppxPackageName(catalog.ComponentCodexApp, blocked) {
+			t.Fatalf("expected %q rejected by codex-app allowlist", blocked)
+		}
+	}
+	betaPFN := "OpenAI.CodexBeta_26.1209.4107.0_x64__2p2nqsd0c76g0"
+	if !isSafeStoreAppxPackageFullName(catalog.ComponentCodexApp, betaPFN) {
+		t.Fatalf("expected %q accepted as PackageFullName", betaPFN)
+	}
+	if isSafeStoreAppxPackageFullName(catalog.ComponentCodexApp, "OpenAI.CodexRuntime_1.0.0.0_x64__2p2nqsd0c76g0") {
+		t.Fatal("expected runtime PackageFullName rejected")
+	}
+	if cmd := buildRemoveStoreAppxCommand(betaPFN); !strings.Contains(cmd, "$_.PackageFullName -eq '"+betaPFN+"'") {
+		t.Fatalf("expected PackageFullName filter in command: %s", cmd)
+	}
+	if cmd := buildRemoveStoreAppxCommand("OpenAI.CodexBeta"); !strings.Contains(cmd, "$_.Name -eq 'OpenAI.CodexBeta'") {
+		t.Fatalf("expected Name filter for bare package name: %s", cmd)
+	}
+
+	var gotCmd string
+	r := &Runner{
+		TargetOS: "windows",
+		ProbeComponentFn: func(context.Context, string) ComponentProbe {
+			return ComponentProbe{Installed: true, PackageFullName: betaPFN}
+		},
+		CmdRunner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+			gotCmd = args[len(args)-1]
+			return "", nil
+		},
+	}
+	if err := r.UninstallManagedStoreApp(context.Background(), catalog.ComponentCodexApp, "OpenAI.CodexBeta"); err != nil {
+		t.Fatalf("UninstallManagedStoreApp: %v", err)
+	}
+	if !strings.Contains(gotCmd, "$_.PackageFullName -eq '"+betaPFN+"'") {
+		t.Fatalf("expected UninstallManagedStoreApp to remove by confirmed PackageFullName, got %s", gotCmd)
+	}
+	if err := r.UninstallManagedStoreApp(context.Background(), catalog.ComponentCodexApp, "OpenAI.Codex.Runtime"); err == nil {
+		t.Fatal("expected runtime package refused by UninstallManagedStoreApp")
+	}
+}

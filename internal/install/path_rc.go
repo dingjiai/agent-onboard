@@ -68,6 +68,9 @@ func (s unixUserPathStore) Get() (string, error) {
 }
 
 func (s unixUserPathStore) Set(value string) error {
+	if strings.ContainsAny(value, "\r\n\x00") {
+		return errors.New("PATH value must not contain CR, LF, or NUL bytes")
+	}
 	var dirs []string
 	for _, part := range strings.Split(value, ":") {
 		if t := strings.TrimSpace(part); t != "" {

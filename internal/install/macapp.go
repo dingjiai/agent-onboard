@@ -213,7 +213,13 @@ func DeriveAllowedHostSuffix(appcastURL string) string {
 	if err != nil {
 		return ""
 	}
-	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if host == "" {
+		return ""
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return host
+	}
 	parts := strings.Split(host, ".")
 	if len(parts) < 2 {
 		return host
@@ -423,10 +429,12 @@ func ScanMacAppZipSafety(zipPath string) error {
 
 	var (
 		totalUncompressed uint64
+		actualTotal       int64
 		topApp            string
 		entries           = make([]string, 0, len(zr.File))
 		seenCase          = make(map[string]string, len(zr.File))
 		symlinks          = map[string]struct{}{}
+		symlinkTargets    = map[string]string{}
 	)
 
 	for _, f := range zr.File {
@@ -448,10 +456,29 @@ func ScanMacAppZipSafety(zipPath string) error {
 			return fmt.Errorf(i18n.T("安装包解压总体积超出安全上限（%d 字节）", "archive uncompressed size exceeds safety limit (%d bytes)"), MaxMacAppUncompressedBytes)
 		}
 		totalUncompressed += f.UncompressedSize64
+		if !f.FileInfo().IsDir() {
+			rc, oErr := f.Open()
+			if oErr != nil {
+				return fmt.Errorf(i18n.T("读取安装包条目失败：%w", "failed to read archive entry: %w"), oErr)
+			}
+			remaining := MaxMacAppUncompressedBytes - actualTotal
+			n, cErr := io.Copy(io.Discard, io.LimitReader(rc, remaining+1))
+			_ = rc.Close()
+			if cErr != nil {
+				return fmt.Errorf(i18n.T("校验安装包条目体积失败：%w", "failed to verify archive entry size: %w"), cErr)
+			}
+			if n > remaining {
+				return fmt.Errorf(i18n.T("安装包解压总体积超出安全上限（%d 字节）", "archive uncompressed size exceeds safety limit (%d bytes)"), MaxMacAppUncompressedBytes)
+			}
+			actualTotal += n
+		}
 
 		lower := strings.ToLower(cleaned)
-		if prev, dup := seenCase[lower]; dup && prev != cleaned {
-			return fmt.Errorf(i18n.T("安装包包含大小写冲突条目：%q 与 %q", "archive contains case-colliding entries: %q and %q"), prev, cleaned)
+		if prev, dup := seenCase[lower]; dup {
+			if prev != cleaned {
+				return fmt.Errorf(i18n.T("安装包包含大小写冲突条目：%q 与 %q", "archive contains case-colliding entries: %q and %q"), prev, cleaned)
+			}
+			return fmt.Errorf(i18n.T("安装包包含重复条目：%q", "archive contains duplicate entry: %q"), cleaned)
 		}
 		seenCase[lower] = cleaned
 
@@ -499,13 +526,25 @@ func ScanMacAppZipSafety(zipPath string) error {
 			return fmt.Errorf(i18n.T("安装包软链目标过长：%q", "archive symlink target too long: %q"), f.Name)
 		}
 		target := strings.TrimSpace(string(targetBytes))
-		if target == "" || strings.HasPrefix(target, "/") || strings.ContainsRune(target, '\\') {
+		if target == "" || strings.ContainsRune(target, 0) || strings.HasPrefix(target, "/") || strings.ContainsRune(target, '\\') {
 			return fmt.Errorf(i18n.T("安装包包含非法绝对软链：%q -> %q", "archive contains unsafe absolute symlink: %q -> %q"), f.Name, target)
 		}
 		resolved := path.Clean(path.Join(path.Dir(cleaned), target))
 		resolvedLower := strings.ToLower(resolved)
 		if resolvedLower != topAppLower && !strings.HasPrefix(resolvedLower, topAppLower+"/") {
 			return fmt.Errorf(i18n.T("安装包软链目标越界逃逸：%q -> %q", "archive symlink escapes .app bundle: %q -> %q"), f.Name, target)
+		}
+		relFromApp := strings.TrimPrefix(cleanedLower, topAppLower+"/")
+		symlinkTargets[relFromApp] = target
+	}
+
+	// Verify chained symlink hops stay strictly inside <topApp>/.
+	for relFromApp, target := range symlinkTargets {
+		if err := verifyMacAppSymlinkChain(relFromApp, target, func(rel string) (string, bool) {
+			t, ok := symlinkTargets[strings.ToLower(rel)]
+			return t, ok
+		}); err != nil {
+			return fmt.Errorf(i18n.T("安装包软链链式解析越界：%q -> %q（%w）", "archive symlink chain escapes .app bundle: %q -> %q (%w)"), relFromApp, target, err)
 		}
 	}
 
@@ -518,6 +557,50 @@ func ScanMacAppZipSafety(zipPath string) error {
 				}
 			}
 		}
+	}
+	return nil
+}
+
+func verifyMacAppSymlinkChain(startRel, target string, lookup func(rel string) (string, bool)) error {
+	var curParts []string
+	if dir := path.Dir(startRel); dir != "." && dir != "/" && dir != "" {
+		curParts = strings.Split(dir, "/")
+	}
+	queue := strings.Split(target, "/")
+	hops := 0
+	for steps := 0; len(queue) > 0; steps++ {
+		if steps > 4096 || len(queue) > 4096 {
+			return errors.New("symlink expansion exceeded safety limit")
+		}
+		seg := queue[0]
+		queue = queue[1:]
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			if len(curParts) == 0 {
+				return errors.New("escapes bundle root")
+			}
+			curParts = curParts[:len(curParts)-1]
+			continue
+		}
+		rel := seg
+		if len(curParts) > 0 {
+			rel = strings.Join(curParts, "/") + "/" + seg
+		}
+		if nextTarget, isSym := lookup(rel); isSym {
+			hops++
+			if hops > 40 {
+				return errors.New("symlink chain exceeds maximum depth")
+			}
+			nt := strings.TrimSpace(nextTarget)
+			if nt == "" || strings.ContainsRune(nt, 0) || strings.HasPrefix(nt, "/") || strings.ContainsRune(nt, '\\') {
+				return fmt.Errorf("unsafe chained symlink target %q", nextTarget)
+			}
+			queue = append(strings.Split(nt, "/"), queue...)
+			continue
+		}
+		curParts = append(curParts, seg)
 	}
 	return nil
 }
@@ -536,13 +619,26 @@ func VerifyExtractedMacAppSymlinks(bundleRoot string) error {
 		if lErr != nil {
 			return lErr
 		}
-		if strings.TrimSpace(target) == "" || filepath.IsAbs(target) {
+		if strings.TrimSpace(target) == "" || strings.ContainsRune(target, 0) || filepath.IsAbs(target) || strings.HasPrefix(target, "/") || strings.ContainsRune(target, '\\') {
 			return fmt.Errorf(i18n.T("解压后的应用包含绝对软链：%s -> %s", "extracted app contains absolute symlink: %s -> %s"), p, target)
 		}
-		resolved := filepath.Clean(filepath.Join(filepath.Dir(p), target))
-		rel, rErr := filepath.Rel(cleanRoot, resolved)
-		if rErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		relStart, rErr := filepath.Rel(cleanRoot, p)
+		if rErr != nil || relStart == ".." || strings.HasPrefix(relStart, ".."+string(filepath.Separator)) {
 			return fmt.Errorf(i18n.T("解压后的应用软链越界：%s -> %s", "extracted app symlink escapes bundle root: %s -> %s"), p, target)
+		}
+		if err := verifyMacAppSymlinkChain(filepath.ToSlash(relStart), target, func(rel string) (string, bool) {
+			cand := filepath.Join(cleanRoot, filepath.FromSlash(rel))
+			info, sErr := os.Lstat(cand)
+			if sErr != nil || info.Mode()&os.ModeSymlink == 0 {
+				return "", false
+			}
+			nt, rdErr := os.Readlink(cand)
+			if rdErr != nil {
+				return "", false
+			}
+			return nt, true
+		}); err != nil {
+			return fmt.Errorf(i18n.T("解压后的应用软链越界：%s -> %s（%w）", "extracted app symlink escapes bundle root: %s -> %s (%w)"), p, target, err)
 		}
 		return nil
 	})
@@ -790,8 +886,10 @@ func InstallMacApp(ctx context.Context, opts MacAppInstallOptions) (MacAppInstal
 	}
 
 	// Gate codesign verification on the FINAL resolved download URL after redirects.
+	// Test-only loopback overrides (AGENT_ONBOARD_CODEX_APP_URL=http://127.0.0.1:...)
+	// serve unsigned mock zips; official feeds and non-loopback URLs always verify codesign.
 	finalURL := tr.lastURL()
-	if !IsLoopbackMacAppURL(finalURL) {
+	if !custom || !IsLoopbackMacAppURL(finalURL) {
 		if err := verifyMacAppCodeSignature(ctx, stagedApp, matchOpts.BundleID, spec.MacApp.TeamID); err != nil {
 			return MacAppInstallResult{}, err
 		}

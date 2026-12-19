@@ -125,6 +125,28 @@ func TestEvaluateUpdateAndURLPolicy(t *testing.T) {
 	if _, err := ValidateUpdateURL("https://admin:Secret123@get.dingjiai.com/manifest.json", true); err == nil {
 		t.Fatal("expected embedded credentials rejected")
 	}
+
+	policy := BuildRedirectPolicy(true, 10)
+	pubStart, _ := http.NewRequest(http.MethodGet, "https://get.dingjiai.com/manifest.json", nil)
+	loopStart, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/manifest.json", nil)
+	for _, target := range []string{"https://127.0.0.1:8080/bin", "http://127.0.0.1:8080/bin", "https://localhost./bin"} {
+		req, _ := http.NewRequest(http.MethodGet, target, nil)
+		if err := policy(req, []*http.Request{pubStart}); err == nil {
+			t.Fatalf("expected public -> loopback redirect to %s blocked even when allowLoopbackHTTP=true", target)
+		}
+	}
+	extHTTPS, _ := http.NewRequest(http.MethodGet, "https://external.example.com/bin", nil)
+	if err := policy(extHTTPS, []*http.Request{loopStart}); err == nil {
+		t.Fatal("expected loopback -> external HTTPS redirect blocked")
+	}
+	loopNext, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/bin", nil)
+	if err := policy(loopNext, []*http.Request{loopStart}); err != nil {
+		t.Fatalf("expected loopback -> loopback HTTP redirect allowed, got %v", err)
+	}
+	pubNext, _ := http.NewRequest(http.MethodGet, "https://github.com/dingjiai/agent-onboard/releases/download/v1/bin", nil)
+	if err := policy(pubNext, []*http.Request{pubStart}); err != nil {
+		t.Fatalf("expected public -> public HTTPS redirect allowed, got %v", err)
+	}
 }
 
 func TestLoopbackRedirectGuardZipPreviewAndSwapRollback(t *testing.T) {

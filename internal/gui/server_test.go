@@ -160,17 +160,60 @@ func TestGUISecurityAuthAndHostOriginGuards(t *testing.T) {
 		t.Fatalf("csrf status = %d, want 403", respCSRF.StatusCode)
 	}
 
-	// 4. Token bootstrap redirects to / and sets HttpOnly cookie.
-	respBoot, err := client.Get(srv.URL())
+	// 4. One-time nonce bootstrap redirects (303) to / and sets HttpOnly SameSite=Strict cookie; replay & ?token= fail.
+	bootURL := srv.URL()
+	if !strings.Contains(bootURL, "/?nonce=") || strings.Contains(bootURL, srv.Token()) {
+		t.Fatalf("bootstrap URL must carry nonce only, got %q", bootURL)
+	}
+	respBoot, err := client.Get(bootURL)
 	if err != nil {
-		t.Fatalf("token bootstrap: %v", err)
+		t.Fatalf("nonce bootstrap: %v", err)
 	}
 	respBoot.Body.Close()
-	if respBoot.StatusCode != http.StatusFound {
-		t.Fatalf("bootstrap status = %d, want 302", respBoot.StatusCode)
+	if respBoot.StatusCode != http.StatusSeeOther {
+		t.Fatalf("bootstrap status = %d, want 303", respBoot.StatusCode)
 	}
-	if len(respBoot.Cookies()) == 0 || respBoot.Cookies()[0].Name != sessionCookieName || !respBoot.Cookies()[0].HttpOnly {
-		t.Fatalf("expected HttpOnly session cookie, got %+v", respBoot.Cookies())
+	if csp := respBoot.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self'") || !strings.Contains(csp, "frame-ancestors 'none'") {
+		t.Fatalf("missing or weak CSP header: %q", csp)
+	}
+	if len(respBoot.Cookies()) == 0 || respBoot.Cookies()[0].Name != sessionCookieName || !respBoot.Cookies()[0].HttpOnly || respBoot.Cookies()[0].SameSite != http.SameSiteStrictMode || respBoot.Cookies()[0].Value != srv.Token() {
+		t.Fatalf("expected HttpOnly SameSite=Strict session cookie matching token, got %+v", respBoot.Cookies())
+	}
+	respReplay, err := client.Get(bootURL)
+	if err != nil {
+		t.Fatalf("nonce replay: %v", err)
+	}
+	respReplay.Body.Close()
+	if respReplay.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("replayed nonce status = %d, want 401", respReplay.StatusCode)
+	}
+	respLegacyTok, err := client.Get(srv.BaseURL() + "/?token=" + srv.Token())
+	if err != nil {
+		t.Fatalf("legacy ?token= request: %v", err)
+	}
+	respLegacyTok.Body.Close()
+	if respLegacyTok.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("legacy ?token= status = %d, want 401", respLegacyTok.StatusCode)
+	}
+
+	// 5. OpenBrowser error text containing session token or nonce must be scrubbed.
+	srvErr, err := NewServer(Options{
+		Engine: srv.eng,
+		OpenBrowser: func(u string) (func(), error) {
+			return nil, fmt.Errorf("failed launching %s with token=%s", u, srv.Token())
+		},
+		IdleShutdownTimeout: 0,
+	})
+	if err != nil {
+		t.Fatalf("NewServer(openErr): %v", err)
+	}
+	defer func() { _ = srvErr.Close() }()
+	openErr := srvErr.Serve(context.Background())
+	if openErr == nil {
+		t.Fatal("expected Serve error when OpenBrowser fails")
+	}
+	if strings.Contains(openErr.Error(), srvErr.Token()) || strings.Contains(openErr.Error(), srvErr.nonce) || strings.Contains(openErr.Error(), srv.Token()) {
+		t.Fatalf("Serve error leaked session secret: %v", openErr)
 	}
 }
 
@@ -1579,10 +1622,12 @@ func TestGUIWorkspaceDirCustomFallbackAndReset(t *testing.T) {
 
 	pickResult := ""
 	pickCancelled := true
+	pickCalls := 0
 	srv, err := NewServer(Options{
 		Engine: eng,
 		NoOpen: true,
 		PickFolderFn: func(_ uintptr, _, _ string) (string, bool, error) {
+			pickCalls++
 			return pickResult, pickCancelled, nil
 		},
 	})
@@ -1680,7 +1725,21 @@ func TestGUIWorkspaceDirCustomFallbackAndReset(t *testing.T) {
 		t.Fatalf("launch after deleting customDir = %+v, want fallback %q", wsRes2, defaultWs)
 	}
 
-	// 6. Explicit nonexistent directory is rejected; explicit existing directory + reset succeeds.
+	// 6. Explicit nonexistent directory and UNC/device paths are rejected; explicit existing directory + reset succeeds.
+	callsBeforeUNC := pickCalls
+	for _, unc := range []string{`\\evil.example\share`, `//evil.example/share`, `\\.\pipe\ao`, `\\?\C:\tmp`, `\??\C:\tmp`} {
+		_, uncRes := postJSON("/api/workspace/dir", map[string]any{"workspace_dir": unc})
+		if uncRes["ok"] != false {
+			t.Fatalf("expected ok=false for UNC workspace_dir %q, got %+v", unc, uncRes)
+		}
+		_, uncPickRes := postJSON("/api/workspace/dir", map[string]any{"pick": true, "initial_dir": unc})
+		if uncPickRes["ok"] != false {
+			t.Fatalf("expected ok=false for UNC initial_dir %q, got %+v", unc, uncPickRes)
+		}
+	}
+	if pickCalls != callsBeforeUNC {
+		t.Fatalf("PickFolderFn called %d times for UNC initial_dir, want 0", pickCalls-callsBeforeUNC)
+	}
 	_, badRes := postJSON("/api/workspace/dir", map[string]any{"workspace_dir": filepath.Join(root, "does-not-exist")})
 	if badRes["ok"] != false {
 		t.Fatalf("expected ok=false for nonexistent workspace_dir, got %+v", badRes)

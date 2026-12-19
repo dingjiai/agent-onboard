@@ -166,26 +166,45 @@ func extractStorePackageName(location string) string {
 	return strings.TrimSpace(pkgName)
 }
 
-func isSafeStoreAppxPackageName(componentID, pkgName string) bool {
-	pkg := strings.TrimSpace(pkgName)
-	if pkg == "" {
+func isSafeStoreAppxChars(s string) bool {
+	if s == "" {
 		return false
 	}
-	for i := 0; i < len(pkg); i++ {
-		c := pkg[i]
+	for i := 0; i < len(s); i++ {
+		c := s[i]
 		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_') {
 			return false
 		}
 	}
+	return true
+}
+
+func isSafeStoreAppxPackageName(componentID, pkgName string) bool {
+	pkg := strings.TrimSpace(pkgName)
+	if !isSafeStoreAppxChars(pkg) || strings.Contains(pkg, "_") {
+		return false
+	}
 	low := strings.ToLower(pkg)
 	switch componentID {
 	case catalog.ComponentCodexApp:
-		return strings.Contains(low, "codex")
+		return strings.Contains(low, "codex") && !strings.Contains(low, "runtime")
 	case catalog.ComponentWT:
 		return strings.EqualFold(pkg, catalog.AppxNameWT)
 	default:
 		return false
 	}
+}
+
+func isSafeStoreAppxPackageFullName(componentID, fullName string) bool {
+	full := strings.TrimSpace(fullName)
+	if !isSafeStoreAppxChars(full) {
+		return false
+	}
+	parts := strings.Split(full, "_")
+	if len(parts) < 5 || parts[0] == "" || parts[1] == "" || parts[len(parts)-1] == "" {
+		return false
+	}
+	return isSafeStoreAppxPackageName(componentID, parts[0])
 }
 
 func (r *Runner) recordManagedStoreApp(ctx context.Context, componentID, channel, probedLocation string) error {
@@ -249,10 +268,14 @@ func (r *Runner) recordManagedStoreApp(ctx context.Context, componentID, channel
 	return nil
 }
 
-func buildRemoveStoreAppxCommand(pkgName string) string {
+func buildRemoveStoreAppxCommand(pkgRef string) string {
+	field := "Name"
+	if strings.Contains(pkgRef, "_") {
+		field = "PackageFullName"
+	}
 	return fmt.Sprintf(
-		"$ErrorActionPreference='Stop'; $pkgs = @(Get-AppxPackage | Where-Object { -not $_.IsFramework -and $_.Name -eq '%s' }); foreach ($p in $pkgs) { Remove-AppxPackage -Package $p.PackageFullName }",
-		pkgName,
+		"$ErrorActionPreference='Stop'; $pkgs = @(Get-AppxPackage | Where-Object { -not $_.IsFramework -and $_.%s -eq '%s' }); foreach ($p in $pkgs) { Remove-AppxPackage -Package $p.PackageFullName }",
+		field, pkgRef,
 	)
 }
 
@@ -275,14 +298,27 @@ func (r *Runner) UninstallManagedStoreApp(ctx context.Context, componentID, pkgN
 	if pkg == "" {
 		pkg = spec.AppxPackageName
 	}
-	if !isSafeStoreAppxPackageName(componentID, pkg) {
+	if !isSafeStoreAppxPackageName(componentID, pkg) && !isSafeStoreAppxPackageFullName(componentID, pkg) {
 		return &ui.UserError{
 			Title: i18n.Tf("拒绝卸载非白名单应用包：%s", "Refused to uninstall non-allowlisted package: %s", pkg),
 			Cause: i18n.Tf("包名 %q 不符合 %s 安全白名单，已中止操作。", "Package %q does not match the %s safety allowlist; aborted.", pkg, displayName),
 			Fix:   []string{i18n.T("如需移除其他桌面应用，请在 Windows「设置 -> 应用」中手动卸载。", "Uninstall other desktop apps manually in Windows Settings -> Apps.")},
 		}
 	}
-	out, err := r.execRemoveStoreAppx(ctx, displayName, pkg)
+	target := pkg
+	if !strings.Contains(target, "_") && r.ProbeComponentFn != nil {
+		if pr := r.ProbeComponentFn(ctx, componentID); pr.Installed {
+			full := strings.TrimSpace(pr.PackageFullName)
+			if full == "" {
+				full, _ = catalog.ExtractStorePackageInner(pr.Location)
+			}
+			base, _, hasVer := strings.Cut(full, "_")
+			if hasVer && strings.EqualFold(base, pkg) && isSafeStoreAppxPackageFullName(componentID, full) {
+				target = full
+			}
+		}
+	}
+	out, err := r.execRemoveStoreAppx(ctx, displayName, target)
 	if err != nil {
 		if trimmed := strings.TrimSpace(out); trimmed != "" {
 			return fmt.Errorf(i18n.T("卸载 %s（%s）失败：%w (%s)", "failed to uninstall %s (%s): %w (%s)"), displayName, pkg, err, trimmed)

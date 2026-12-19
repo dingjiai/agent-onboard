@@ -225,7 +225,7 @@ func TestRunOfficialLoginSpawnWindowDesktopAppAndCommandEscaping(t *testing.T) {
 	// Codex App desktop route on Windows.
 	eng.DetectAppxFn = func(_ context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
 		if opts.ExactName == catalog.AppxNameCodexApp {
-			return detect.AppxPackageInfo{PackageFullName: "OpenAI.Codex_1.0", PackageName: "OpenAI.Codex", ArchVersion: "1.0"}, true
+			return detect.AppxPackageInfo{PackageFullName: "OpenAI.Codex_1.0.0.0_x64__2p2nqsd0c76g0", PackageName: "OpenAI.Codex", ArchVersion: "1.0.0.0"}, true
 		}
 		return detect.AppxPackageInfo{}, false
 	}
@@ -556,7 +556,7 @@ func TestRunLoginCLIFastPathAndReloginAndUninstallRetention(t *testing.T) {
 	// Uninstall codex-cli while codex-app is still installed -> must KEEP profiles/codex.json.
 	eng.DetectAppxFn = func(_ context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
 		if opts.ExactName == catalog.AppxNameCodexApp {
-			return detect.AppxPackageInfo{PackageFullName: "OpenAI.Codex_1.0", PackageName: "OpenAI.Codex", ArchVersion: "1.0"}, true
+			return detect.AppxPackageInfo{PackageFullName: "OpenAI.Codex_1.0.0.0_x64__2p2nqsd0c76g0", PackageName: "OpenAI.Codex", ArchVersion: "1.0.0.0"}, true
 		}
 		return detect.AppxPackageInfo{}, false
 	}
@@ -574,7 +574,7 @@ func TestRunLoginCLIFastPathAndReloginAndUninstallRetention(t *testing.T) {
 	tgApp.AuthScope = catalog.AuthScopeCodex
 	tgApp.InstallKind = state.InstallKindMSStore
 	tgApp.ManagedInstall = true
-	tgApp.PackageName = "OpenAI.Codex_1.0"
+	tgApp.PackageName = "OpenAI.Codex_1.0.0.0_x64__2p2nqsd0c76g0"
 	if err := state.Save(eng.AppHome, st); err != nil {
 		t.Fatal(err)
 	}
@@ -603,8 +603,10 @@ func TestRunLoginCLIFastPathAndReloginAndUninstallRetention(t *testing.T) {
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "codex-app", Yes: true}); err != nil {
 		t.Fatalf("uninstall codex-app failed: %v", err)
 	}
-	if !slices.ContainsFunc(runnerCalls, func(c string) bool { return strings.Contains(c, "OpenAI.Codex_1.0") }) {
-		t.Fatalf("expected managed Codex App uninstall via eng.Runner for OpenAI.Codex_1.0, got calls=%v", runnerCalls)
+	if !slices.ContainsFunc(runnerCalls, func(c string) bool {
+		return strings.Contains(c, "OpenAI.Codex_1.0.0.0_x64__2p2nqsd0c76g0")
+	}) {
+		t.Fatalf("expected managed Codex App uninstall via eng.Runner for OpenAI.Codex_1.0.0.0_x64__2p2nqsd0c76g0, got calls=%v", runnerCalls)
 	}
 	if p, err := profile.Load(eng.AppHome, "codex"); err != nil || p == nil {
 		t.Fatalf("removing the last Codex client must preserve profiles: p=%+v err=%v", p, err)

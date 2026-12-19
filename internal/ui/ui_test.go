@@ -8,8 +8,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/dingjiai/agent-onboard/internal/redact"
@@ -141,6 +143,35 @@ func TestDiagLoggerRedactsSecretsPrunesAndSyncs(t *testing.T) {
 	var parsed map[string]string
 	if err := json.Unmarshal([]byte(strings.TrimSpace(content)), &parsed); err != nil || parsed["level"] != "info" {
 		t.Fatalf("invalid JSONL entry: err=%v parsed=%+v", err, parsed)
+	}
+
+	// Symlink log directory and symlink target file must be rejected.
+	realDir := filepath.Join(t.TempDir(), "real")
+	if err := os.MkdirAll(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(t.TempDir(), "link-logs")
+	if err := os.Symlink(realDir, linkDir); err == nil {
+		if l, lErr := NewDiagLogger(linkDir, 5); lErr == nil {
+			_ = l.Close()
+			t.Fatalf("expected NewDiagLogger to reject symlink logDir")
+		}
+	}
+	fixedNow := diagNowFn()
+	origNow := diagNowFn
+	diagNowFn = func() time.Time { return fixedNow }
+	defer func() { diagNowFn = origNow }()
+	symLogDir := t.TempDir()
+	outsideFile := filepath.Join(t.TempDir(), "outside.jsonl")
+	if err := os.WriteFile(outsideFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symName := filepath.Join(symLogDir, "run-"+fixedNow.Format("20060102-150405")+"-"+strconv.Itoa(os.Getpid())+".jsonl")
+	if err := os.Symlink(outsideFile, symName); err == nil {
+		if l, lErr := NewDiagLogger(symLogDir, 5); lErr == nil {
+			_ = l.Close()
+			t.Fatalf("expected NewDiagLogger to reject symlink log file")
+		}
 	}
 }
 

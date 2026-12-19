@@ -98,16 +98,55 @@ func AntigravityPlatformKey(targetOS, targetArch string, isMusl bool) (string, e
 	return goos + "_" + arch, nil
 }
 
-func validateAntigravityURL(raw string) error {
+func isLoopbackAntigravityURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	return isLoopbackMacAppHost(u.Hostname())
+}
+
+func validateAntigravityURL(raw string, allowLoopbackHTTP bool) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" {
 		return fmt.Errorf(i18n.T("无效的 Antigravity 下载地址：%q", "invalid Antigravity download URL: %q"), raw)
 	}
-	host := strings.ToLower(u.Hostname())
-	if strings.EqualFold(u.Scheme, "https") || (strings.EqualFold(u.Scheme, "http") && (host == "127.0.0.1" || host == "localhost" || host == "::1")) {
+	if strings.EqualFold(u.Scheme, "https") || (allowLoopbackHTTP && strings.EqualFold(u.Scheme, "http") && isLoopbackMacAppHost(u.Hostname())) {
 		return nil
 	}
 	return fmt.Errorf(i18n.T("拒绝非 HTTPS 的 Antigravity 下载地址：%q", "refusing non-HTTPS Antigravity URL: %q"), raw)
+}
+
+func wrapAntigravityHTTPClient(base *http.Client, initialURL string) *http.Client {
+	c := http.Client{}
+	if base != nil {
+		c = *base
+	}
+	u, err := url.Parse(strings.TrimSpace(initialURL))
+	startLoopback := isLoopbackAntigravityURL(initialURL)
+	startLoopbackHTTP := err == nil && strings.EqualFold(u.Scheme, "http") && startLoopback
+	prevRedirect := c.CheckRedirect
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		target := req.URL.String()
+		if err := validateAntigravityURL(target, startLoopbackHTTP); err != nil {
+			return err
+		}
+		targetLoopback := isLoopbackAntigravityURL(target)
+		if !startLoopback && targetLoopback {
+			return errors.New(i18n.T("拒绝公网地址重定向到本机回环地址", "refusing redirect from public URL to loopback host"))
+		}
+		if startLoopback && !targetLoopback {
+			return errors.New(i18n.T("拒绝本机回环测试地址重定向到外部域名", "refusing redirect from loopback URL to external host"))
+		}
+		if prevRedirect != nil {
+			return prevRedirect(req, via)
+		}
+		return nil
+	}
+	return &c
 }
 
 // FetchAntigravityManifest fetches and validates the Antigravity CLI release manifest.
@@ -121,11 +160,14 @@ func FetchAntigravityManifest(ctx context.Context, client *http.Client, baseURL,
 		base = DefaultAntigravityManifestBase
 	}
 	manifestURL := base + "/" + platKey + ".json"
-	if err := validateAntigravityURL(manifestURL); err != nil {
+	manifestURLParsed, _ := url.Parse(manifestURL)
+	manifestLoopback := isLoopbackAntigravityURL(manifestURL)
+	manifestLoopbackHTTP := manifestURLParsed != nil && strings.EqualFold(manifestURLParsed.Scheme, "http") && manifestLoopback
+	if err := validateAntigravityURL(manifestURL, manifestLoopbackHTTP); err != nil {
 		return nil, err
 	}
 	body, err := download.FetchBytesFromMirrors(ctx, []string{manifestURL}, download.FetchBytesOptions{
-		Client:         client,
+		Client:         wrapAntigravityHTTPClient(client, manifestURL),
 		MaxBytes:       1 << 20,
 		Timeout:        15 * time.Second,
 		MaxAttempts:    3,
@@ -148,8 +190,14 @@ func FetchAntigravityManifest(ctx context.Context, client *http.Client, baseURL,
 	if _, decErr := hex.DecodeString(m.SHA512); m.Version == "" || m.URL == "" || len(m.SHA512) != 128 || decErr != nil {
 		return nil, errors.New(i18n.T("Antigravity 清单缺少有效的 version / url / sha512 字段", "Antigravity manifest missing valid version, url, or sha512"))
 	}
-	if err := validateAntigravityURL(m.URL); err != nil {
+	if err := validateAntigravityURL(m.URL, manifestLoopbackHTTP); err != nil {
 		return nil, err
+	}
+	if !manifestLoopback && isLoopbackAntigravityURL(m.URL) {
+		return nil, errors.New(i18n.T("拒绝远端清单指向本机回环地址", "refusing remote manifest pointing to loopback URL"))
+	}
+	if manifestLoopback && !isLoopbackAntigravityURL(m.URL) {
+		return nil, errors.New(i18n.T("拒绝本机回环清单指向外部下载地址", "refusing loopback manifest pointing to external download URL"))
 	}
 	return &m, nil
 }
@@ -244,7 +292,8 @@ func downloadAndVerifySHA512(ctx context.Context, client *http.Client, rawURL, d
 		URL:        rawURL,
 		DestPath:   destPath,
 		SkipSHA256: true,
-		HTTPClient: client,
+		HTTPClient: wrapAntigravityHTTPClient(client, rawURL),
+		MaxBytes:   maxAntigravityBinaryBytes,
 		MaxRetries: 3,
 		Progress:   progress,
 	}); err != nil {
@@ -277,7 +326,7 @@ func downloadAndVerifySHA512(ctx context.Context, client *http.Client, rawURL, d
 func findExtractedAntigravityBinary(dir string) (string, error) {
 	var found string
 	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil || d.IsDir() || !d.Type().IsRegular() {
 			return err
 		}
 		if name := strings.ToLower(d.Name()); name == "antigravity" || name == "agy" {

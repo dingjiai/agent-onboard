@@ -10,3 +10,17 @@
 AUDIT_*.md
 /scripts/bench/payload/
 /scripts/bench/runs/
+.dev.vars
+.wrangler/
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+id_rsa*
+id_ed25519*
+/agent-onboard-arm64.exe
+/agent-onboard-linux-*
+/agent-onboard-darwin-*
+*.old

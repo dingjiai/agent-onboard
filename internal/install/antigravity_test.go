@@ -270,3 +270,47 @@ func TestFetchAntigravityManifestRetriesTransient5xxAndSetsUserAgent(t *testing.
 		t.Fatalf("404 must fail fast without retry, got %d hits", notFoundHits.Load())
 	}
 }
+
+func TestAntigravityRedirectAndRegularFileGuards(t *testing.T) {
+	srvLoopToPublic := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://example.com/agy.exe", http.StatusFound)
+	}))
+	defer srvLoopToPublic.Close()
+
+	client := wrapAntigravityHTTPClient(srvLoopToPublic.Client(), srvLoopToPublic.URL+"/agy.exe")
+	if _, err := client.Get(srvLoopToPublic.URL + "/agy.exe"); err == nil {
+		t.Fatal("expected loopback -> external redirect to be rejected")
+	}
+
+	pubClient := wrapAntigravityHTTPClient(http.DefaultClient, "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json")
+	pubReq, _ := http.NewRequest(http.MethodGet, "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json", nil)
+	for _, target := range []string{
+		"http://127.0.0.1:8080/agy.exe",
+		"https://127.0.0.1:8080/agy.exe",
+		"https://localhost./agy.exe",
+		"https://[::ffff:127.0.0.1]/agy.exe",
+	} {
+		reqLoop, _ := http.NewRequest(http.MethodGet, target, nil)
+		if err := pubClient.CheckRedirect(reqLoop, []*http.Request{pubReq}); err == nil {
+			t.Fatalf("expected public -> loopback redirect to %s rejected", target)
+		}
+	}
+
+	if err := validateAntigravityURL("http://127.0.0.1:8080/x", false); err == nil {
+		t.Fatal("expected loopback HTTP rejected when allowLoopbackHTTP is false")
+	}
+	if err := validateAntigravityURL("http://127.0.0.1:8080/x", true); err != nil {
+		t.Fatalf("expected loopback HTTP allowed when allowLoopbackHTTP is true, got %v", err)
+	}
+
+	extractDir := t.TempDir()
+	realTarget := filepath.Join(t.TempDir(), "real-target")
+	if err := os.WriteFile(realTarget, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realTarget, filepath.Join(extractDir, "agy")); err == nil {
+		if got, err := findExtractedAntigravityBinary(extractDir); err == nil {
+			t.Fatalf("expected symlink named agy to be ignored by findExtractedAntigravityBinary, got %q", got)
+		}
+	}
+}

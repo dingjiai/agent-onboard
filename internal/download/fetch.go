@@ -141,6 +141,7 @@ type Options struct {
 	ExpectedSHA256 string
 	SkipSHA256     bool
 	HTTPClient     *http.Client
+	MaxBytes       int64
 	MaxRetries     int
 	IdleTimeout    time.Duration
 	Progress       ProgressFunc
@@ -201,7 +202,7 @@ func FetchFile(ctx context.Context, opts Options) error {
 	healedOnce := false
 
 	for {
-		resumed, err := downloadWithRetries(ctx, client, opts.URL, partPath, retries, idleTimeout, opts.Progress)
+		resumed, err := downloadWithRetries(ctx, client, opts.URL, partPath, opts.MaxBytes, retries, idleTimeout, opts.Progress)
 		if err != nil {
 			return &ui.UserError{
 				Title: i18n.T("文件下载失败", "File download failed"),
@@ -407,10 +408,10 @@ func fetchBytesOnce(ctx context.Context, client *http.Client, targetURL string, 
 	return body, nil
 }
 
-func downloadWithRetries(ctx context.Context, client *http.Client, targetURL, partPath string, retries int, idleTimeout time.Duration, progress ProgressFunc) (bool, error) {
+func downloadWithRetries(ctx context.Context, client *http.Client, targetURL, partPath string, maxBytes int64, retries int, idleTimeout time.Duration, progress ProgressFunc) (bool, error) {
 	var lastErr error
 	for attempt := 1; attempt <= retries; attempt++ {
-		resumed, err := downloadOnce(ctx, client, targetURL, partPath, idleTimeout, progress)
+		resumed, err := downloadOnce(ctx, client, targetURL, partPath, maxBytes, idleTimeout, progress)
 		if err == nil {
 			return resumed, nil
 		}
@@ -433,10 +434,14 @@ func downloadWithRetries(ctx context.Context, client *http.Client, targetURL, pa
 	return false, lastErr
 }
 
-func downloadOnce(ctx context.Context, client *http.Client, targetURL, partPath string, idleTimeout time.Duration, progress ProgressFunc) (bool, error) {
+func downloadOnce(ctx context.Context, client *http.Client, targetURL, partPath string, maxBytes int64, idleTimeout time.Duration, progress ProgressFunc) (bool, error) {
 	var existingSize int64
 	if info, err := os.Stat(partPath); err == nil && !info.IsDir() {
 		existingSize = info.Size()
+		if maxBytes > 0 && existingSize > maxBytes {
+			_ = fsutil.RemoveAllWithRetry(partPath)
+			existingSize = 0
+		}
 	}
 
 	attemptCtx, cancel := context.WithCancel(ctx)
@@ -510,6 +515,10 @@ func downloadOnce(ctx context.Context, client *http.Client, targetURL, partPath 
 	if resp.ContentLength >= 0 {
 		total = offset + resp.ContentLength
 	}
+	if maxBytes > 0 && resp.ContentLength >= 0 && resp.ContentLength > maxBytes-offset {
+		_ = fsutil.RemoveAllWithRetry(partPath)
+		return false, fmt.Errorf(i18n.T("下载文件体积超出安全上限（%d 字节）", "download size exceeds safety limit (%d bytes)"), maxBytes)
+	}
 
 	f, err := os.OpenFile(partPath, flags, 0o644)
 	if err != nil {
@@ -522,10 +531,14 @@ func downloadOnce(ctx context.Context, client *http.Client, targetURL, partPath 
 		}
 	}()
 
+	var bodyReader io.Reader = resp.Body
+	if maxBytes > 0 {
+		bodyReader = io.LimitReader(resp.Body, (maxBytes-offset)+1)
+	}
 	buf := make([]byte, 32*1024)
 	var writtenThisAttempt int64
 	for {
-		n, readErr := resp.Body.Read(buf)
+		n, readErr := bodyReader.Read(buf)
 		if n > 0 {
 			if timer != nil {
 				timer.Reset(idleTimeout)
@@ -534,6 +547,12 @@ func downloadOnce(ctx context.Context, client *http.Client, targetURL, partPath 
 				return resumed, wErr
 			}
 			writtenThisAttempt += int64(n)
+			if maxBytes > 0 && offset+writtenThisAttempt > maxBytes {
+				closed = true
+				_ = f.Close()
+				_ = fsutil.RemoveAllWithRetry(partPath)
+				return false, fmt.Errorf(i18n.T("下载字节数超出安全上限（%d 字节）", "downloaded bytes exceeded safety limit (%d bytes)"), maxBytes)
+			}
 			if resp.ContentLength >= 0 && writtenThisAttempt > resp.ContentLength {
 				closed = true
 				_ = f.Close()

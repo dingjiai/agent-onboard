@@ -95,6 +95,8 @@ type Options struct {
 type Server struct {
 	eng              *engine.Engine
 	token            string
+	nonce            string
+	nonceUsed        atomic.Bool
 	listenAddr       string
 	boundAddr        string
 	openFn           func(url string) (func(), error)
@@ -164,6 +166,11 @@ func NewServer(opts Options) (*Server, error) {
 		}
 		token = hex.EncodeToString(tokBytes)
 	}
+	nonceBytes := make([]byte, 32)
+	if _, err := rand.Read(nonceBytes); err != nil {
+		return nil, fmt.Errorf(i18n.T("生成启动校验码失败：%w", "failed to generate bootstrap nonce: %w"), err)
+	}
+	nonce := hex.EncodeToString(nonceBytes)
 	addr := strings.TrimSpace(opts.ListenAddr)
 	if addr == "" {
 		addr = "127.0.0.1:0"
@@ -203,6 +210,7 @@ func NewServer(opts Options) (*Server, error) {
 	s := &Server{
 		eng:              opts.Engine,
 		token:            token,
+		nonce:            nonce,
 		listenAddr:       addr,
 		boundAddr:        ln.Addr().String(),
 		openFn:           opts.OpenBrowser,
@@ -285,11 +293,13 @@ func NewServer(opts Options) (*Server, error) {
 			p.RegisterSecret(sec)
 		}
 	}
+	p.RegisterSecret(token)
+	p.RegisterSecret(nonce)
 	s.eng.UI = p
 	return s, nil
 }
 
-func (s *Server) URL() string     { return fmt.Sprintf("http://%s/?token=%s", s.boundAddr, s.token) }
+func (s *Server) URL() string     { return fmt.Sprintf("http://%s/?nonce=%s", s.boundAddr, s.nonce) }
 func (s *Server) BaseURL() string { return "http://" + s.boundAddr }
 func (s *Server) Token() string   { return s.token }
 func (s *Server) isBusy() bool    { return s.opBusy.Load() }
@@ -597,16 +607,19 @@ func (s *Server) Serve(ctx context.Context) error {
 
 	if !s.noOpen {
 		s.writeGUIURLFile()
+		scrubOpenErr := func(err error) error {
+			return fmt.Errorf(i18n.T("启动图形界面窗口失败：%s", "failed to open GUI window: %s"), redact.ScrubLogText(err.Error(), s.eng.UI.Secrets()...))
+		}
 		if s.openFn != nil {
 			cleanup, err := s.openFn(s.URL())
 			if err != nil {
-				return fmt.Errorf(i18n.T("启动图形界面窗口失败：%w", "failed to open GUI window: %w"), err)
+				return scrubOpenErr(err)
 			}
 			s.setBrowserClean(cleanup)
 		} else {
 			cleanup, err := LaunchAppWindow(s.URL())
 			if err != nil {
-				return fmt.Errorf(i18n.T("启动图形界面窗口失败：%w", "failed to open GUI window: %w"), err)
+				return scrubOpenErr(err)
 			}
 			s.setBrowserClean(cleanup)
 		}
@@ -670,12 +683,17 @@ func (s *Server) hostGuard(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
 		next.ServeHTTP(w, r)
 	})
 }
 
+func (s *Server) validSecret(candidate, expected string) bool {
+	return candidate != "" && expected != "" && subtle.ConstantTimeCompare([]byte(candidate), []byte(expected)) == 1
+}
+
 func (s *Server) validToken(candidate string) bool {
-	return candidate != "" && subtle.ConstantTimeCompare([]byte(candidate), []byte(s.token)) == 1
+	return s.validSecret(candidate, s.token)
 }
 
 func (s *Server) isAuthenticated(r *http.Request) bool {
@@ -719,15 +737,15 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if qTok := strings.TrimSpace(r.URL.Query().Get("token")); qTok != "" {
-		if !s.validToken(qTok) {
+	if qNonce := strings.TrimSpace(r.URL.Query().Get("nonce")); qNonce != "" {
+		if r.Method != http.MethodGet || !s.validSecret(qNonce, s.nonce) || !s.nonceUsed.CompareAndSwap(false, true) {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
 		}
 		http.SetCookie(w, &http.Cookie{
 			Name: sessionCookieName, Value: s.token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode,
 		})
-		http.Redirect(w, r, "/", http.StatusFound)
+		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
 	if !s.isAuthenticated(r) {
@@ -1507,6 +1525,15 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func isUNCOrDevicePath(p string) bool {
+	s := strings.TrimSpace(p)
+	if len(s) < 2 {
+		return false
+	}
+	isSlash := func(b byte) bool { return b == '\\' || b == '/' }
+	return (isSlash(s[0]) && isSlash(s[1])) || strings.HasPrefix(s, `\??\`)
+}
+
 func (s *Server) handleWorkspaceDir(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Pick         bool   `json:"pick"`
@@ -1515,6 +1542,10 @@ func (s *Server) handleWorkspaceDir(w http.ResponseWriter, r *http.Request) {
 		InitialDir   string `json:"initial_dir"`
 	}
 	if !decodeOrBadRequest(w, r, &req) {
+		return
+	}
+	if (!req.Reset && !req.Pick && isUNCOrDevicePath(req.WorkspaceDir)) || (req.Pick && isUNCOrDevicePath(req.InitialDir)) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("不支持网络共享或设备路径（UNC）", "UNC or device paths are not supported")})
 		return
 	}
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
@@ -1534,6 +1565,10 @@ func (s *Server) handleWorkspaceDir(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			targetDir = picked
+		}
+		if isUNCOrDevicePath(targetDir) {
+			writeJSON(rw, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("不支持网络共享或设备路径（UNC）", "UNC or device paths are not supported")})
+			return
 		}
 		effective, custom, err := s.eng.SetWorkspaceDir(targetDir)
 		if err != nil {

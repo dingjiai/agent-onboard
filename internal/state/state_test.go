@@ -241,3 +241,40 @@ func TestInstallKindForMacAppAndFallbackFromDiskDarwin(t *testing.T) {
 		t.Fatalf("expected codex-app to be skipped in darwin npm fallback scan, got %+v", st.Targets["codex-app"])
 	}
 }
+
+func TestStateRejectsOversizedAndSymlinkFiles(t *testing.T) {
+	bigDir := t.TempDir()
+	bigPath := filepath.Join(bigDir, "state.json")
+	f, err := os.Create(bigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(maxStateFileBytes + 1); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if _, err := LoadReadOnly(bigDir, "0.2.0"); !errors.Is(err, ErrCorruptState) {
+		t.Fatalf("LoadReadOnly oversized = %v, want ErrCorruptState", err)
+	}
+	if err := Save(bigDir, New("0.2.0")); !errors.Is(err, ErrCorruptState) {
+		t.Fatalf("Save over oversized = %v, want ErrCorruptState", err)
+	}
+
+	symDir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.json")
+	if err := os.WriteFile(outside, []byte(`{"schema_version":3}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(symDir, "state.json")); err == nil {
+		if _, err := LoadReadOnly(symDir, "0.2.0"); err == nil || errors.Is(err, ErrCorruptState) {
+			t.Fatalf("LoadReadOnly symlink = %v, want non-corrupt fail-closed error", err)
+		}
+		if _, err := LoadOrRecover(symDir, "0.2.0", nil, nil); err == nil {
+			t.Fatalf("LoadOrRecover symlink should fail closed")
+		}
+		if err := Save(symDir, New("0.2.0")); err == nil {
+			t.Fatalf("Save over symlink should fail closed")
+		}
+	}
+}

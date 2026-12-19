@@ -28,6 +28,7 @@ func IsStrictLoopbackHost(host string) bool {
 	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") && len(h) > 2 {
 		h = h[1 : len(h)-1]
 	}
+	h = strings.TrimSuffix(h, ".")
 	if h == "" {
 		return false
 	}
@@ -96,14 +97,27 @@ func BuildRedirectPolicy(allowLoopbackHTTP bool, maxHops int) func(req *http.Req
 		if len(via) >= maxHops {
 			return &URLPolicyError{Reason: i18n.Tf("安全红线：更新重定向次数超过上限（%d 次）", "security policy: update redirect count exceeded limit (%d)", maxHops)}
 		}
+		startLoopback := false
+		startLoopbackHTTP := false
+		if len(via) > 0 && via[0] != nil && via[0].URL != nil {
+			startLoopback = IsStrictLoopbackHost(via[0].URL.Hostname())
+			startLoopbackHTTP = allowLoopbackHTTP && startLoopback && strings.EqualFold(via[0].URL.Scheme, "http")
+		}
 		for _, prevReq := range via {
 			if prevReq != nil && prevReq.URL != nil {
-				if _, err := ValidateUpdateURL(prevReq.URL.String(), allowLoopbackHTTP); err != nil {
+				if _, err := ValidateUpdateURL(prevReq.URL.String(), startLoopbackHTTP); err != nil {
 					return err
 				}
 			}
 		}
 		if len(via) > 0 {
+			targetLoopback := IsStrictLoopbackHost(req.URL.Hostname())
+			if !startLoopback && targetLoopback {
+				return &URLPolicyError{Reason: i18n.T("安全红线：拒绝公网更新地址重定向到本机回环地址", "security policy: refusing redirect from public update URL to loopback host")}
+			}
+			if startLoopback && !targetLoopback {
+				return &URLPolicyError{Reason: i18n.T("安全红线：拒绝本机回环更新地址重定向到外部域名", "security policy: refusing redirect from loopback update URL to external host")}
+			}
 			prev := via[len(via)-1]
 			if prev != nil && prev.URL != nil {
 				if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
@@ -116,7 +130,7 @@ func BuildRedirectPolicy(allowLoopbackHTTP bool, maxHops int) func(req *http.Req
 				}
 			}
 		}
-		_, err := ValidateUpdateURL(req.URL.String(), allowLoopbackHTTP)
+		_, err := ValidateUpdateURL(req.URL.String(), startLoopbackHTTP)
 		return err
 	}
 }

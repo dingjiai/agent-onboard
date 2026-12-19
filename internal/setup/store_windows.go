@@ -3,11 +3,9 @@
 package setup
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
@@ -15,6 +13,8 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"golang.org/x/sys/windows"
 )
+
+var runElevatedWaitStoreAppxFn = install.RunElevatedWait
 
 func (r *Runner) execRemoveStoreAppx(ctx context.Context, displayName, pkg string) (string, error) {
 	psExe := cmdutil.ResolveSystemExe(nil, `WindowsPowerShell\v1.0\powershell.exe`)
@@ -47,39 +47,15 @@ func isAdminRequiredStoreAppxErr(out string, err error) bool {
 }
 
 func runElevatedRemoveStoreAppx(ctx context.Context, psExe, innerCmd string) (string, error) {
-	tmpFile, err := os.CreateTemp("", "agent-onboard-remove-appx-*.log")
-	if err != nil {
-		code, runErr := install.RunElevatedWait(ctx, psExe, []string{"-NoProfile", "-NonInteractive", "-Command", cmdutil.PSModulePathPin + innerCmd})
-		if runErr != nil {
-			return "", runErr
-		}
-		if code != 0 {
-			return "", fmt.Errorf("elevated Remove-AppxPackage exited with code %d", code)
-		}
-		return "", nil
-	}
-	errLogPath := tmpFile.Name()
-	_ = tmpFile.Close()
-	defer os.Remove(errLogPath)
-
-	quotedLog := cmdutil.QuotePowerShellLiteral(errLogPath)
-	wrappedCmd := cmdutil.PSModulePathPin + "try { " + innerCmd + " } catch { ($_ | Out-String) | Out-File -FilePath " + quotedLog + " -Encoding utf8 -Force; exit 1 }"
-	code, runErr := install.RunElevatedWait(ctx, psExe, []string{"-NoProfile", "-NonInteractive", "-Command", wrappedCmd})
+	code, runErr := runElevatedWaitStoreAppxFn(ctx, psExe, []string{"-NoProfile", "-NonInteractive", "-Command", cmdutil.PSModulePathPin + innerCmd})
 	if errors.Is(runErr, install.ErrElevationCanceled) {
 		return "", install.ErrElevationCanceled
 	}
-	detail := ""
-	if raw, rErr := os.ReadFile(errLogPath); rErr == nil && len(raw) > 0 {
-		if len(raw) > 8192 {
-			raw = raw[:8192]
-		}
-		detail = strings.TrimSpace(string(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})))
-	}
 	if runErr != nil {
-		return detail, runErr
+		return "", runErr
 	}
 	if code != 0 {
-		return detail, fmt.Errorf("elevated Remove-AppxPackage exited with code %d", code)
+		return "", fmt.Errorf("elevated Remove-AppxPackage exited with code %d", code)
 	}
-	return detail, nil
+	return "", nil
 }

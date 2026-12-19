@@ -149,7 +149,7 @@ irm https://get.dingjiai.com/install.ps1 | iex
 **DNS 受阻时使用 DoH 兜底（Windows 11 / `curl 7.62+`）**：
 
 ```powershell
-curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/install.ps1 | Out-String | iex
+curl.exe --proto =https --proto-redir =https -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/install.ps1 | Out-String | iex
 ```
 
 **无交互安装与离线配置（密钥仅通过环境变量传入）**：
@@ -168,7 +168,7 @@ $env:AGENT_ONBOARD_API_KEY = "sk-..."
 ### 方式二：macOS 与 Linux 一键安装（免 root）
 
 ```sh
-curl -fsSL https://get.dingjiai.com/install.sh | sh
+curl --proto =https --proto-redir =https -fsSL https://get.dingjiai.com/install.sh | sh
 ```
 
 适用于 macOS（Apple Silicon / Intel）与 Linux（`amd64` / `arm64`），全程无需 `sudo`。自动校验 64 位 SHA-256，安装至用户目录并写入可安全移除的 Shell PATH 围栏块，随后启动交互主菜单（CI 静默安装可传 `--no-launch`）。

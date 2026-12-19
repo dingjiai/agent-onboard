@@ -540,8 +540,11 @@ func externalNpmShimPaths(binDir, binaryName, npmPackage, externalLocation, targ
 		out = append(out, p)
 	}
 	if strings.EqualFold(strings.TrimSpace(targetOS), "windows") {
-		for _, suffix := range []string{".cmd", ".ps1", ".exe", ""} {
+		for _, suffix := range []string{".cmd", ".ps1"} {
 			addUnique(filepath.Join(binDir, base+suffix))
+		}
+		if stem := filepath.Join(binDir, base); isWindowsNpmPosixShim(stem, npmPackage) {
+			addUnique(stem)
 		}
 		if extMatches {
 			addUnique(cleanExt)
@@ -552,7 +555,8 @@ func externalNpmShimPaths(binDir, binaryName, npmPackage, externalLocation, targ
 	if fi, err := os.Lstat(cand); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		if target, rErr := os.Readlink(cand); rErr == nil {
 			low := strings.ToLower(filepath.ToSlash(target))
-			if strings.Contains(low, strings.ToLower(npmPackage)) || strings.Contains(low, "node_modules/") {
+			pkgLow := strings.ToLower(npmPackage)
+			if (pkgLow != "" && strings.Contains(low, pkgLow)) || strings.Contains(low, "node_modules/") {
 				addUnique(cand)
 			}
 		}
@@ -561,6 +565,31 @@ func externalNpmShimPaths(binDir, binaryName, npmPackage, externalLocation, targ
 		addUnique(cleanExt)
 	}
 	return out
+}
+
+func isWindowsNpmPosixShim(path, npmPackage string) bool {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	pkgLow := strings.ToLower(npmPackage)
+	if fi.Mode()&os.ModeSymlink != 0 {
+		target, rErr := os.Readlink(path)
+		if rErr != nil {
+			return false
+		}
+		low := strings.ToLower(filepath.ToSlash(target))
+		return (pkgLow != "" && strings.Contains(low, pkgLow)) || strings.Contains(low, "node_modules/")
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > 16*1024 {
+		return false
+	}
+	raw, rErr := os.ReadFile(path)
+	if rErr != nil {
+		return false
+	}
+	low := strings.ToLower(string(raw))
+	return strings.HasPrefix(low, "#!") && ((pkgLow != "" && strings.Contains(low, pkgLow)) || strings.Contains(low, "node_modules/"))
 }
 
 // UninstallExternalNpmPackage uninstalls a single external global npm package (or standalone

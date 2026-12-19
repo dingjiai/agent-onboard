@@ -4,7 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -37,6 +39,7 @@ const (
 	DefaultDisplayCatalogBase = "https://displaycatalog.mp.microsoft.com"
 	DefaultFE3Endpoint        = "https://fe3.delivery.mp.microsoft.com/ClientWebService/client.asmx"
 	DefaultOpenAICDNBase      = "https://persistent.oaistatic.com/codex-app-prod"
+	maxMSIXDownloadBytes      = int64(2 << 30)
 )
 
 type Channel string
@@ -325,13 +328,16 @@ func (c *StoreAppInstaller) FetchOpenAIUpdateManifest(ctx context.Context) (Remo
 		base = DefaultOpenAICDNBase
 	}
 	u := base + "/windows-release.json"
+	if err := validateCustomMSIXURL(u); err != nil {
+		return RemoteVersionInfo{}, err
+	}
 	reqCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, u, nil)
 	if err != nil {
 		return RemoteVersionInfo{}, err
 	}
-	resp, err := c.httpClient().Do(req)
+	resp, err := wrapMSStoreHTTPClient(c.httpClient(), u).Do(req)
 	if err != nil {
 		return RemoteVersionInfo{}, &openAITransportError{err: err}
 	}
@@ -376,6 +382,9 @@ func (c *StoreAppInstaller) FetchOpenAIUpdateManifest(ctx context.Context) (Remo
 			}
 			if err := validateCustomMSIXURL(dl); err != nil {
 				return RemoteVersionInfo{}, fmt.Errorf(i18n.T("OpenAI 发布清单中的下载地址未通过安全校验：%w", "OpenAI release feed downloadUrl failed security validation: %w"), err)
+			}
+			if !isLoopbackMSStoreURL(base) && isLoopbackMSStoreURL(dl) {
+				return RemoteVersionInfo{}, errors.New(i18n.T("拒绝远端发布清单指向本机回环地址", "refusing remote release feed pointing to loopback URL"))
 			}
 			downloadURL = dl
 			break
@@ -896,19 +905,38 @@ func (c *StoreAppInstaller) downloadAndInstallMSIX(ctx context.Context, mainPkg 
 	retriedCorrupt := false
 	for {
 		usedCache := false
-		if hasVersion {
+		// Reuse cached MSIX only when verified against the server-supplied FE3 FileDigest.
+		if hasVersion && strings.TrimSpace(mainPkg.FileDigest) != "" {
 			if fi, sErr := os.Stat(mainPath); sErr == nil && !fi.IsDir() && fi.Size() > 0 {
 				if _, partErr := os.Stat(mainPath + ".part"); os.IsNotExist(partErr) {
-					usedCache = true
-					c.info(i18n.Tf("检测到本地已缓存 %s 安装包（%s），跳过下载直接安装...", "Found cached %s installer (%s); skipping download...", c.displayName(), fileName))
+					if verifyFE3FileDigest(mainPath, mainPkg.FileDigest) == nil {
+						usedCache = true
+						c.info(i18n.Tf("检测到本地已缓存 %s 安装包（%s），跳过下载直接安装...", "Found cached %s installer (%s); skipping download...", c.displayName(), fileName))
+					} else {
+						_ = os.Remove(mainPath)
+					}
 				}
 			}
 		}
 		if !usedCache {
+			if isAllowedFE3HTTPURL(mainPkg.URL) && strings.TrimSpace(mainPkg.FileDigest) == "" {
+				return errors.New(i18n.T("非 HTTPS 的微软 CDN 安装包缺少 FileDigest，已拒绝下载", "refusing non-HTTPS Microsoft CDN package without FileDigest"))
+			}
 			if err := download.FetchFile(ctx, download.Options{
-				URL: mainPkg.URL, DestPath: mainPath, SkipSHA256: true, HTTPClient: c.httpClient(), Progress: c.Progress,
+				URL:        mainPkg.URL,
+				DestPath:   mainPath,
+				SkipSHA256: true,
+				MaxBytes:   maxMSIXDownloadBytes,
+				HTTPClient: wrapMSStoreHTTPClient(c.httpClient(), mainPkg.URL),
+				Progress:   c.Progress,
 			}); err != nil {
 				return fmt.Errorf(i18n.T("下载 MSIX 失败：%w", "failed to download MSIX: %w"), err)
+			}
+			if strings.TrimSpace(mainPkg.FileDigest) != "" {
+				if err := verifyFE3FileDigest(mainPath, mainPkg.FileDigest); err != nil {
+					_ = os.Remove(mainPath)
+					return err
+				}
 			}
 		}
 		if corrected, rErr := reconcileMSIXPackageExt(mainPath, filepath.Ext(mainPath)); rErr == nil {
@@ -917,16 +945,29 @@ func (c *StoreAppInstaller) downloadAndInstallMSIX(ctx context.Context, mainPkg 
 
 		if len(depPaths) == 0 && len(depPkgs) > 0 {
 			for i, dep := range depPkgs {
+				if isAllowedFE3HTTPURL(dep.URL) && strings.TrimSpace(dep.FileDigest) == "" {
+					return errors.New(i18n.T("非 HTTPS 的微软 CDN 依赖包缺少 FileDigest，已拒绝下载", "refusing non-HTTPS Microsoft CDN dependency without FileDigest"))
+				}
 				depExt := initialMSIXExt(dep.URL, dep.IsBundle, ".appx")
 				depPath := filepath.Join(cacheDir, safeDependencyFileName(i, dep, depExt))
 				if err := download.FetchFile(ctx, download.Options{
-					URL: dep.URL, DestPath: depPath, SkipSHA256: true, HTTPClient: c.httpClient(),
+					URL:        dep.URL,
+					DestPath:   depPath,
+					SkipSHA256: true,
+					MaxBytes:   maxMSIXDownloadBytes,
+					HTTPClient: wrapMSStoreHTTPClient(c.httpClient(), dep.URL),
 				}); err != nil {
 					depLabel := strings.TrimSpace(dep.PackageName)
 					if depLabel == "" {
 						depLabel = fmt.Sprintf("#%d", i+1)
 					}
 					return fmt.Errorf(i18n.T("下载依赖包 %s 失败：%w", "failed to download dependency package %s: %w"), depLabel, err)
+				}
+				if strings.TrimSpace(dep.FileDigest) != "" {
+					if err := verifyFE3FileDigest(depPath, dep.FileDigest); err != nil {
+						_ = os.Remove(depPath)
+						return err
+					}
 				}
 				if corrected, rErr := reconcileMSIXPackageExt(depPath, filepath.Ext(depPath)); rErr == nil {
 					depPath = corrected
@@ -935,7 +976,7 @@ func (c *StoreAppInstaller) downloadAndInstallMSIX(ctx context.Context, mainPkg 
 			}
 		}
 
-		deployErr := c.deployAppxPackage(ctx, mainPath, depPaths, cacheDir)
+		deployErr := c.deployAppxPackage(ctx, mainPath, depPaths)
 		if deployErr == nil {
 			for _, p := range append([]string{mainPath}, depPaths...) {
 				_ = os.Remove(p)
@@ -957,17 +998,17 @@ func (c *StoreAppInstaller) downloadAndInstallMSIX(ctx context.Context, mainPkg 
 	}
 }
 
-func (c *StoreAppInstaller) deployAppxPackage(ctx context.Context, mainPath string, depPaths []string, cacheDir string) error {
+func (c *StoreAppInstaller) deployAppxPackage(ctx context.Context, mainPath string, depPaths []string) error {
 	psExe := cmdutil.ResolveSystemExe(nil, `WindowsPowerShell\v1.0\powershell.exe`)
 	innerCmd := buildAddAppxCommand(mainPath, depPaths, c.isCodexPreset())
 
 	if c.isCodexPreset() && !c.isElevated() {
-		return c.runElevatedAppx(ctx, psExe, innerCmd, cacheDir)
+		return c.runElevatedAppx(ctx, psExe, innerCmd)
 	}
 	err := c.runDirectAppx(ctx, psExe, innerCmd)
 	if err != nil && !c.isElevated() && errContainsAny(err, "0x80073d28", "error_packaged_service_requires_admin_privileges") {
 		c.warn(i18n.T("当前安装包需要管理员权限部署，正在请求 Windows 管理员授权重试...", "Administrator elevation is required to deploy this package; requesting UAC elevation to retry..."))
-		return c.runElevatedAppx(ctx, psExe, innerCmd, cacheDir)
+		return c.runElevatedAppx(ctx, psExe, innerCmd)
 	}
 	return err
 }
@@ -994,39 +1035,38 @@ func (c *StoreAppInstaller) runDirectAppx(ctx context.Context, psExe, innerCmd s
 	return nil
 }
 
-func (c *StoreAppInstaller) runElevatedAppx(ctx context.Context, psExe, innerCmd, cacheDir string) error {
-	tmpFile, err := os.CreateTemp(cacheDir, "appx-err-*.log")
-	if err != nil {
-		return &localDeployError{err: fmt.Errorf(i18n.T("创建提权日志临时文件失败：%w", "failed to create temp error log for elevated install: %w"), err)}
-	}
-	errLogPath := tmpFile.Name()
-	_ = tmpFile.Close()
-	defer os.Remove(errLogPath)
-
-	wrappedCmd := cmdutil.PSModulePathPin + "try { " + innerCmd + " } catch { ($_ | Out-String) | Out-File -FilePath " + cmdutil.QuotePowerShellLiteral(errLogPath) + " -Encoding utf8 -Force; exit 1 }"
+func (c *StoreAppInstaller) runElevatedAppx(ctx context.Context, psExe, innerCmd string) error {
+	// Never pass a pre-created user-owned temp log path to elevated Out-File -Force (OTS UAC junction clobber).
+	wrappedCmd := cmdutil.PSModulePathPin + "try { " + innerCmd + " } catch { Write-Error ($_ | Out-String); exit 1 }"
 	code, out, runErr := c.runElevatedPowerShell(ctx, psExe, []string{"-NoProfile", "-NonInteractive", "-Command", wrappedCmd})
 	if errors.Is(runErr, install.ErrElevationCanceled) {
 		return &localDeployError{err: install.ErrElevationCanceled}
 	}
-	detail := readTrimmedErrorLog(errLogPath)
-	if detail == "" {
-		detail = out
-	}
 	if runErr != nil || code != 0 {
-		return wrapAppxErr(runErr, code, detail)
+		return wrapAppxErr(runErr, code, out)
 	}
 	return nil
 }
 
-func readTrimmedErrorLog(path string) string {
-	raw, err := os.ReadFile(path)
-	if err != nil || len(raw) == 0 {
-		return ""
+func verifyFE3FileDigest(path, b64Digest string) error {
+	// Per [MS-WUSP], FileLocation.FileDigest is a base64-encoded SHA-1 digest.
+	want, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64Digest))
+	if err != nil || len(want) != sha1.Size {
+		return errors.New(i18n.T("FE3 FileDigest 格式无效", "invalid FE3 FileDigest format"))
 	}
-	if len(raw) > 8192 {
-		raw = raw[:8192]
+	f, err := os.Open(path)
+	if err != nil {
+		return err
 	}
-	return strings.TrimSpace(string(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})))
+	defer f.Close()
+	h := sha1.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return err
+	}
+	if !bytes.Equal(h.Sum(nil), want) {
+		return errors.New(i18n.T("下载的 MSIX 包 FileDigest (SHA-1) 校验失败", "downloaded MSIX package failed FileDigest (SHA-1) verification"))
+	}
+	return nil
 }
 
 func buildAddAppxCommand(mainPath string, depPaths []string, stopCodexService bool) string {
@@ -1107,11 +1147,14 @@ func (c *StoreAppInstaller) fetchDisplayCatalog(ctx context.Context) ([]byte, er
 		base = DefaultDisplayCatalogBase
 	}
 	u := fmt.Sprintf("%s/v7.0/products?bigIds=%s&market=US&languages=en-us&MS-CV=DGU1mcuYo0WMMp+F.1", base, c.productID())
+	if err := validateCustomMSIXURL(u); err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.httpClient().Do(req)
+	resp, err := wrapMSStoreHTTPClient(c.httpClient(), u).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -1183,6 +1226,9 @@ func (c *StoreAppInstaller) fe3Base() string {
 }
 
 func (c *StoreAppInstaller) postSOAP(ctx context.Context, endpoint, body string) ([]byte, error) {
+	if err := validateCustomMSIXURL(endpoint); err != nil {
+		return nil, err
+	}
 	soapCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(soapCtx, http.MethodPost, endpoint, bytes.NewBufferString(body))
@@ -1190,7 +1236,7 @@ func (c *StoreAppInstaller) postSOAP(ctx context.Context, endpoint, body string)
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/soap+xml; charset=utf-8")
-	resp, err := c.httpClient().Do(req)
+	resp, err := wrapMSStoreHTTPClient(c.httpClient(), endpoint).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -1219,7 +1265,7 @@ func fe3SOAPEnvelope(action, msgID, to, bodyXML string) string {
     </o:Security>
   </s:Header>
   <s:Body>%s</s:Body>
-</s:Envelope>`, action, msgID, to, now.Format(time.RFC3339), now.Add(5*time.Minute).Format(time.RFC3339), bodyXML)
+</s:Envelope>`, action, msgID, html.EscapeString(to), now.Format(time.RFC3339), now.Add(5*time.Minute).Format(time.RFC3339), bodyXML)
 }
 
 var encryptedDataRegex = regexp.MustCompile(`<EncryptedData>([^<]+)</EncryptedData>`)
@@ -1234,7 +1280,7 @@ func (c *StoreAppInstaller) fetchFE3Cookie(ctx context.Context) (string, error) 
 	if len(m) != 2 {
 		return "", errors.New(i18n.T("FE3 GetCookie 未返回 EncryptedData", "FE3 GetCookie did not return EncryptedData"))
 	}
-	return string(m[1]), nil
+	return html.UnescapeString(string(m[1])), nil
 }
 
 type fe3Revision struct {
@@ -1286,7 +1332,7 @@ func (c *StoreAppInstaller) fetchFE3UpdateRevisions(ctx context.Context, cookie,
         <ClientPreferredLanguages><string>en-US</string></ClientPreferredLanguages>
         <ProductsParameters><SyncCurrentVersionOnly>false</SyncCurrentVersionOnly><DeviceAttributes>E:BranchReadinessLevel=CBB&amp;DchuNvidiaGrfxExists=1&amp;ProcessorIdentifier=%s&amp;CurrentBranch=rs_prerelease&amp;DataVer_RS5=1942&amp;FlightRing=Retail&amp;AttrDataVer=57&amp;InstallLanguage=en-US&amp;DchuAmdGrfxExists=1&amp;OSUILocale=en-US&amp;InstallationType=Client&amp;FlightingBranchName=&amp;OSSkuId=48&amp;GStatus=2&amp;DiceTpmVersion=2&amp;App=WU_STORE&amp;CurrentBuild=22631&amp;OSVersion=10.0.22631.1</DeviceAttributes><CallerAttributes>E:Interactive=1&amp;IsSeeker=1&amp;Acquisition=1&amp;SheddingAware=1&amp;</CallerAttributes><Products/></ProductsParameters>
       </parameters>
-    </SyncUpdates>`, expires, cookie, wuCategoryID, procID)
+    </SyncUpdates>`, expires, html.EscapeString(cookie), html.EscapeString(wuCategoryID), procID)
 
 	raw, err := c.postSOAP(ctx, c.fe3Base(), fe3SOAPEnvelope("SyncUpdates", "22222222-3333-4444-5555-666666666666", c.fe3Base(), body))
 	if err != nil {
@@ -1358,6 +1404,19 @@ func (c *StoreAppInstaller) fetchFE3UpdateRevisions(ctx context.Context, cookie,
 	return out, nil
 }
 
+func isLoopbackMSStoreURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if h == "localhost" {
+		return true
+	}
+	addr, err := netip.ParseAddr(h)
+	return err == nil && addr.Unmap().IsLoopback()
+}
+
 func validateCustomMSIXURL(raw string) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" {
@@ -1367,16 +1426,63 @@ func validateCustomMSIXURL(raw string) error {
 	if scheme == "https" {
 		return nil
 	}
-	if scheme == "http" {
-		host := strings.ToLower(u.Hostname())
-		if host == "localhost" {
-			return nil
-		}
-		if addr, err := netip.ParseAddr(host); err == nil && addr.IsLoopback() {
-			return nil
-		}
+	if scheme == "http" && isLoopbackMSStoreURL(raw) {
+		return nil
 	}
 	return errors.New(i18n.T("出于安全要求，自定义 MSIX 地址必须使用 HTTPS（本地回环地址除外）", "For security reasons, custom MSIX URLs must use HTTPS (except loopback addresses)"))
+}
+
+func isAllowedFE3HTTPURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !strings.EqualFold(u.Scheme, "http") || u.User != nil {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if port := u.Port(); port != "" && port != "80" {
+		return false
+	}
+	const suffix = ".dl.delivery.mp.microsoft.com"
+	return len(host) > len(suffix) && strings.HasSuffix(host, suffix)
+}
+
+func wrapMSStoreHTTPClient(base *http.Client, initialURL string) *http.Client {
+	c := http.Client{}
+	if base != nil {
+		c = *base
+	}
+	u, err := url.Parse(strings.TrimSpace(initialURL))
+	startLoopback := isLoopbackMSStoreURL(initialURL)
+	startLoopbackHTTP := err == nil && strings.EqualFold(u.Scheme, "http") && startLoopback
+	startFE3HTTP := isAllowedFE3HTTPURL(initialURL)
+	prevRedirect := c.CheckRedirect
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		target := req.URL.String()
+		if strings.EqualFold(req.URL.Scheme, "http") {
+			allowLoopHop := startLoopbackHTTP && isLoopbackMSStoreURL(target)
+			allowFE3Hop := startFE3HTTP && isAllowedFE3HTTPURL(target)
+			if !allowLoopHop && !allowFE3Hop {
+				return errors.New(i18n.T("拒绝非 HTTPS 或降级重定向地址", "refusing non-HTTPS or downgrade redirect URL"))
+			}
+		}
+		if !strings.EqualFold(req.URL.Scheme, "http") && !strings.EqualFold(req.URL.Scheme, "https") {
+			return errors.New(i18n.T("拒绝不支持的重定向协议", "refusing unsupported redirect scheme"))
+		}
+		targetLoopback := isLoopbackMSStoreURL(target)
+		if !startLoopback && targetLoopback {
+			return errors.New(i18n.T("拒绝公网地址重定向到本机回环地址", "refusing redirect from public URL to loopback host"))
+		}
+		if startLoopback && !targetLoopback {
+			return errors.New(i18n.T("拒绝本机回环地址重定向到外部域名", "refusing redirect from loopback URL to external host"))
+		}
+		if prevRedirect != nil {
+			return prevRedirect(req, via)
+		}
+		return nil
+	}
+	return &c
 }
 
 func monikerFamilyKey(moniker string) string {
@@ -1461,14 +1567,15 @@ func (c *StoreAppInstaller) fetchFE3RevisionURL(ctx context.Context, rev fe3Revi
       <updateIDs><UpdateIdentity><UpdateID>%s</UpdateID><RevisionNumber>%s</RevisionNumber></UpdateIdentity></updateIDs>
       <infoTypes><XmlUpdateFragmentType>FileUrl</XmlUpdateFragmentType></infoTypes>
       <deviceAttributes>E:BranchReadinessLevel=CBB&amp;FlightRing=Retail&amp;OSVersion=10.0.22631.1</deviceAttributes>
-    </GetExtendedUpdateInfo2>`, rev.UpdateID, rev.RevisionNumber)
+    </GetExtendedUpdateInfo2>`, html.EscapeString(rev.UpdateID), html.EscapeString(rev.RevisionNumber))
 
 	raw, err := c.postSOAP(ctx, endpoint, fe3SOAPEnvelope("GetExtendedUpdateInfo2", "33333333-4444-5555-6666-777777777777", endpoint, body))
 	if err != nil {
 		return "", "", err
 	}
 
-	var fallbackURL, fallbackDigest string
+	var bestURL, bestDigest string
+	bestRank := 0
 	dec := xml.NewDecoder(bytes.NewReader(raw))
 	for {
 		tok, tErr := dec.Token()
@@ -1485,16 +1592,25 @@ func (c *StoreAppInstaller) fetchFE3RevisionURL(ctx context.Context, rev fe3Revi
 		}
 		u := strings.TrimSpace(html.UnescapeString(loc.URL))
 		lower := strings.ToLower(u)
-		if u == "" || (!strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")) || strings.Contains(lower, ".blockmap") {
+		digest := strings.TrimSpace(loc.FileDigest)
+		isHTTPS := strings.HasPrefix(lower, "https://")
+		isAllowedHTTP := (strings.HasPrefix(lower, "http://") && isLoopbackMSStoreURL(u)) || (isAllowedFE3HTTPURL(u) && digest != "")
+		if u == "" || strings.Contains(lower, ".blockmap") || (!isHTTPS && !isAllowedHTTP) || (isHTTPS && validateCustomMSIXURL(u) != nil) {
 			continue
 		}
-		digest := strings.TrimSpace(loc.FileDigest)
-		if strings.Contains(lower, ".msix") || strings.Contains(lower, ".appx") {
+		isPkg := strings.Contains(lower, ".msix") || strings.Contains(lower, ".appx")
+		if isHTTPS && isPkg {
 			return u, digest, nil
 		}
-		if fallbackURL == "" {
-			fallbackURL, fallbackDigest = u, digest
+		rank := 1
+		if isPkg {
+			rank = 3
+		} else if isHTTPS {
+			rank = 2
+		}
+		if rank > bestRank {
+			bestRank, bestURL, bestDigest = rank, u, digest
 		}
 	}
-	return fallbackURL, fallbackDigest, nil
+	return bestURL, bestDigest, nil
 }

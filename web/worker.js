@@ -5,6 +5,18 @@
 //   - Native edge SEO/GEO endpoints (/robots.txt, /sitemap.xml, /llms.txt) are served directly without R2 dependency.
 
 const CLI_UA_RE = /\b(PowerShell|WindowsPowerShell|Invoke-RestMethod|Invoke-WebRequest|curl|libcurl|Wget)\b/i;
+const HSTS_HEADER = "max-age=31536000; includeSubDomains";
+// Recompute SHA-256 of the LF-normalized inline <script> body in web/index.template.html when updated.
+const HTML_CSP =
+  "default-src 'none'; script-src 'sha256-tpDFRfaccqr0HoBhHcgtg63AtEJfN/mU2FEY7tFiik8='; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; connect-src 'none'";
+
+function baseSecurityHeaders(extra = {}) {
+  return {
+    "Strict-Transport-Security": HSTS_HEADER,
+    "X-Content-Type-Options": "nosniff",
+    ...extra,
+  };
+}
 
 export const ROBOTS_TXT = [
   "User-agent: *",
@@ -70,7 +82,7 @@ export const LLMS_TXT = [
   "",
   "- **Windows PowerShell One-Liner (Recommended)**: `irm https://get.dingjiai.com | iex`",
   "- **Windows Direct Script Entry**: `irm https://get.dingjiai.com/install.ps1 | iex`",
-  "- **macOS / Linux One-Liner (Rootless)**: `curl -fsSL https://get.dingjiai.com/install.sh | sh`",
+  "- **macOS / Linux One-Liner (Rootless)**: `curl --proto =https --proto-redir =https -fsSL https://get.dingjiai.com/install.sh | sh`",
   "- **Standalone Binaries (Windows x64 / ARM64)**: https://github.com/dingjiai/agent-onboard/releases/latest/download/agent-onboard.exe | https://github.com/dingjiai/agent-onboard/releases/latest/download/agent-onboard-arm64.exe",
   "- **GitHub Releases & Checksums**: https://github.com/dingjiai/agent-onboard/releases",
   "- **Source Repository**: https://github.com/dingjiai/agent-onboard",
@@ -127,7 +139,11 @@ export function resolveRoute(pathname, userAgent = "", accept = "") {
     };
   }
 
-  if (cleanPath === "" || cleanPath === "index.html") {
+  if (cleanPath === "index.html") {
+    return { key: "index.html", contentType: "text/html; charset=utf-8", vary: false, immutable: false };
+  }
+
+  if (cleanPath === "") {
     return isCli
       ? { key: "install.ps1", contentType: "text/plain; charset=utf-8", vary: true, immutable: false }
       : { key: "index.html", contentType: "text/html; charset=utf-8", vary: true, immutable: false };
@@ -169,10 +185,10 @@ export default {
     if (request.method !== "GET" && request.method !== "HEAD") {
       return new Response("Method Not Allowed\n", {
         status: 405,
-        headers: {
+        headers: baseSecurityHeaders({
           Allow: "GET, HEAD",
           "Content-Type": "text/plain; charset=utf-8",
-        },
+        }),
       });
     }
 
@@ -186,14 +202,12 @@ export default {
     if (!route) {
       return new Response("Not Found\n", {
         status: 404,
-        headers: { "Content-Type": "text/plain; charset=utf-8" },
+        headers: baseSecurityHeaders({ "Content-Type": "text/plain; charset=utf-8" }),
       });
     }
 
     if (typeof route.inlineBody === "string") {
-      const headers = new Headers();
-      headers.set("Content-Type", route.contentType);
-      headers.set("X-Content-Type-Options", "nosniff");
+      const headers = new Headers(baseSecurityHeaders({ "Content-Type": route.contentType }));
       headers.set("Cache-Control", "public, max-age=300, no-transform");
       if (request.method === "HEAD") {
         return new Response(null, { status: 200, headers });
@@ -210,7 +224,7 @@ export default {
     ) {
       return new Response("Storage Binding Unavailable\n", {
         status: 503,
-        headers: { "Content-Type": "text/plain; charset=utf-8" },
+        headers: baseSecurityHeaders({ "Content-Type": "text/plain; charset=utf-8" }),
       });
     }
 
@@ -226,20 +240,23 @@ export default {
     if (!obj) {
       return new Response("Not Found\n", {
         status: 404,
-        headers: { "Content-Type": "text/plain; charset=utf-8" },
+        headers: baseSecurityHeaders({ "Content-Type": "text/plain; charset=utf-8" }),
       });
     }
 
-    const headers = new Headers();
-    headers.set("Content-Type", route.contentType);
-    headers.set("X-Content-Type-Options", "nosniff");
+    const headers = new Headers(baseSecurityHeaders({ "Content-Type": route.contentType }));
     if (route.contentType.startsWith("text/html")) {
       headers.set("X-Frame-Options", "DENY");
       headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+      headers.set("Content-Security-Policy", HTML_CSP);
     }
     headers.set(
       "Cache-Control",
-      route.immutable ? "public, max-age=31536000, immutable" : "public, max-age=300, no-transform",
+      route.vary
+        ? "private, no-store, no-transform"
+        : route.immutable
+          ? "public, max-age=31536000, immutable"
+          : "public, max-age=300, no-transform",
     );
     if (route.vary) {
       headers.set("Vary", "User-Agent, Accept");

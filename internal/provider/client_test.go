@@ -611,3 +611,15 @@ func TestProbeGeminiModelsNormalizeAndFilter(t *testing.T) {
 		}
 	})
 }
+
+func TestSanitizeAPIErrorMessageStripsOSCAndCSI(t *testing.T) {
+	raw := "bad \x1b]0;evil-title\x07\x1b]8;;https://evil.example\x1b\\link\x1b]8;;\x1b\\ \x1b[31mred\x1b[0m\nnext\tline"
+	got := sanitizeAPIErrorMessage(raw)
+	if got != "bad link red next line" {
+		t.Fatalf("sanitizeAPIErrorMessage = %q, want %q", got, "bad link red next line")
+	}
+	hasErr, msg := InspectJSONErrorPayload([]byte(`{"error":{"message":"err \u001b]52;c;ZXZpbA==\u0007\u001b[1mboom\u001b[0m"}}`))
+	if !hasErr || msg != "err boom" {
+		t.Fatalf("InspectJSONErrorPayload = (%v, %q), want (true, %q)", hasErr, msg, "err boom")
+	}
+}

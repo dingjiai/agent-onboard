@@ -186,19 +186,30 @@ func ExtractTarGzWithOptions(tarGzPath, destDir string, opts ExtractOptions) err
 	defer gz.Close()
 
 	tr, sharedTop, entryCount, totalExtracted := tar.NewReader(gz), "", 0, int64(0)
+	type tarSymlink struct {
+		target string
+		link   string
+	}
+	var createdSymlinks []tarSymlink
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
+			for _, sl := range createdSymlinks {
+				if vErr := validateTarSymlinkTarget(absDest, sl.target, sl.link); vErr != nil {
+					return vErr
+				}
+			}
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if hdr.Typeflag == tar.TypeXGlobalHeader || hdr.Typeflag == tar.TypeXHeader {
-			continue
-		}
 		if entryCount++; entryCount > maxEntries {
 			return fmt.Errorf("archive entry count (%d) exceeds safety limit (%d)", entryCount, maxEntries)
+		}
+		// Count yielded PAX global headers (Go's archive/tar consumes TypeXHeader internally).
+		if hdr.Typeflag == tar.TypeXGlobalHeader || hdr.Typeflag == tar.TypeXHeader {
+			continue
 		}
 		rel, err := cleanZipEntryName(hdr.Name)
 		if err != nil || rel == "" {
@@ -245,9 +256,15 @@ func ExtractTarGzWithOptions(tarGzPath, destDir string, opts ExtractOptions) err
 			if _, err = fsutil.EnsureStrictDescendant(absDest, filepath.Clean(filepath.Join(filepath.Dir(target), filepath.FromSlash(link)))); err != nil {
 				return fmt.Errorf("out-of-bounds symlink entry: %s", hdr.Name)
 			}
+			if err = validateTarSymlinkTarget(absDest, target, link); err != nil {
+				return fmt.Errorf("unsafe symlink entry %s: %w", hdr.Name, err)
+			}
 			if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil {
 				_ = os.Remove(target)
 				err = os.Symlink(filepath.FromSlash(link), target)
+				if err == nil {
+					createdSymlinks = append(createdSymlinks, tarSymlink{target: target, link: link})
+				}
 			}
 		default:
 			return fmt.Errorf("unsafe special archive entry: %s", hdr.Name)
@@ -309,6 +326,68 @@ func ensureNoSymlinkParent(absDest, dir string) error {
 	return nil
 }
 
+func validateTarSymlinkTarget(absDest, target, link string) error {
+	relDir, err := filepath.Rel(absDest, filepath.Dir(target))
+	if err != nil {
+		return fmt.Errorf("out-of-bounds symlink entry: %s", target)
+	}
+	var parts []string
+	if relDir != "." {
+		parts = strings.Split(relDir, string(filepath.Separator))
+	}
+	segs := strings.Split(link, "/")
+	for i, seg := range segs {
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			if len(parts) == 0 {
+				return fmt.Errorf("out-of-bounds symlink target: %s", link)
+			}
+			parts = parts[:len(parts)-1]
+		default:
+			parts = append(parts, seg)
+			cur := filepath.Join(absDest, filepath.Join(parts...))
+			if info, lErr := os.Lstat(cur); lErr == nil && info.Mode()&os.ModeSymlink != 0 {
+				if i < len(segs)-1 {
+					return fmt.Errorf("symlink target traverses existing symlink: %s", link)
+				}
+				if err := validateTarLeafSymlinkChain(absDest, cur); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return fmt.Errorf("symlink target resolves to extraction root: %s", link)
+	}
+	return nil
+}
+
+func validateTarLeafSymlinkChain(absDest, curPath string) error {
+	cur := curPath
+	for hops := 0; hops < 16; hops++ {
+		raw, err := os.Readlink(cur)
+		if err != nil {
+			return err
+		}
+		norm := strings.ReplaceAll(raw, `\`, "/")
+		if norm == "" || strings.ContainsRune(norm, 0) || strings.HasPrefix(norm, "/") || strings.Contains(norm, ":") || filepath.IsAbs(raw) {
+			return fmt.Errorf("unsafe symlink chain target: %s", raw)
+		}
+		next := filepath.Clean(filepath.Join(filepath.Dir(cur), filepath.FromSlash(norm)))
+		if _, err := fsutil.EnsureStrictDescendant(absDest, next); err != nil {
+			return fmt.Errorf("out-of-bounds symlink chain target: %s", raw)
+		}
+		info, err := os.Lstat(next)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			return nil
+		}
+		cur = next
+	}
+	return fmt.Errorf("symlink chain exceeds maximum depth: %s", curPath)
+}
+
 func writeBoundedFile(r io.Reader, targetPath, entryName string, perm os.FileMode, maxFile, remainingTotal int64, forceChmod bool) (int64, error) {
 	if info, err := os.Lstat(targetPath); err == nil {
 		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
@@ -321,7 +400,9 @@ func writeBoundedFile(r io.Reader, targetPath, entryName string, perm os.FileMod
 	if perm == 0 {
 		perm = 0o644
 	}
-	out, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm|0o200)
+	// Strip group/world write and special bits so chmod cannot bypass umask.
+	mode := (perm & 0o755) | 0o200
+	out, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 	if err != nil {
 		return 0, err
 	}
@@ -345,7 +426,7 @@ func writeBoundedFile(r io.Reader, targetPath, entryName string, perm os.FileMod
 		return 0, closeErr
 	}
 	if forceChmod {
-		_ = os.Chmod(targetPath, perm|0o200)
+		_ = os.Chmod(targetPath, mode)
 	}
 	return written, nil
 }

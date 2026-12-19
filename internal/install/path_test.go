@@ -115,3 +115,41 @@ func TestRebindAllManagedNpmShimsRebindsCmdAndRemovesPs1(t *testing.T) {
 		}
 	}
 }
+
+func TestJoinPathListQuotesSemicolonEntriesOnWindows(t *testing.T) {
+	got := joinPathList([]string{`C:\Alice;Bob\bin`, `"C:\Program Files\Foo;Bar"`, `C:\Tools`}, ";")
+	want := `"C:\Alice;Bob\bin";"C:\Program Files\Foo;Bar";C:\Tools`
+	if got != want {
+		t.Fatalf("joinPathList(;) = %q, want %q", got, want)
+	}
+	parts := SplitPathList(got, ";")
+	if len(parts) != 3 {
+		t.Fatalf("SplitPathList(%q) = %v, want 3 entries", got, parts)
+	}
+	if unix := joinPathList([]string{"/opt/a;b", "/usr/bin"}, ":"); unix != "/opt/a;b:/usr/bin" {
+		t.Fatalf("joinPathList(:) = %q, want unchanged", unix)
+	}
+	if os.PathListSeparator == ';' {
+		origPath := os.Getenv("PATH")
+		t.Cleanup(func() { _ = os.Setenv("PATH", origPath) })
+		semiDir := filepath.Join(t.TempDir(), "Alice;Bob", "bin")
+		store := &countingPathStore{val: `"C:\Program Files\Foo;Bar";C:\Tools`}
+		_ = os.Setenv("PATH", store.val)
+		added, err := PromoteUserPathEntries(store, []string{semiDir})
+		if err != nil || len(added) != 1 {
+			t.Fatalf("PromoteUserPathEntries(semiDir) = (%v, %v)", added, err)
+		}
+		if !strings.HasPrefix(store.val, `"`+semiDir+`";`) {
+			t.Fatalf("expected promoted semicolon entry quoted in store PATH, got %q", store.val)
+		}
+		if !strings.HasPrefix(os.Getenv("PATH"), `"`+semiDir+`";`) {
+			t.Fatalf("expected promoted semicolon entry quoted in process PATH, got %q", os.Getenv("PATH"))
+		}
+		if err := RemoveUserPathEntries(store, []string{semiDir}); err != nil {
+			t.Fatalf("RemoveUserPathEntries(semiDir): %v", err)
+		}
+		if store.val != `"C:\Program Files\Foo;Bar";C:\Tools` {
+			t.Fatalf("expected store PATH restored after removing semicolon entry, got %q", store.val)
+		}
+	}
+}

@@ -2,7 +2,11 @@
 
 package launch
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestWindowsStoreAUMIDParsing(t *testing.T) {
 	pfn, ok := packageFamilyNameFromFullName("OpenAI.Codex_1.2.3.0_x64__2p2nqsd0c76g0")
@@ -168,5 +172,32 @@ func TestParseStoreAppFromManifestAndPathMatching(t *testing.T) {
 
 	if defaultIsDesktopAppRunning(storeLoc) {
 		t.Fatalf("defaultIsDesktopAppRunning must return false under testing.Testing() to protect host isolation")
+	}
+}
+
+func TestResolveExplorerExeValidatesRegularFile(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := resolveExplorerExe("relative-win"); err == nil {
+		t.Fatal("expected relative system root rejected")
+	}
+	if _, err := resolveExplorerExe(dir); err == nil {
+		t.Fatal("expected missing explorer.exe rejected")
+	}
+	exePath := filepath.Join(dir, "explorer.exe")
+	if err := os.MkdirAll(exePath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveExplorerExe(dir); err == nil {
+		t.Fatal("expected directory explorer.exe rejected")
+	}
+	if err := os.Remove(exePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exePath, []byte("stub"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveExplorerExe(dir)
+	if err != nil || got != exePath {
+		t.Fatalf("resolveExplorerExe = (%q, %v), want (%q, nil)", got, err, exePath)
 	}
 }

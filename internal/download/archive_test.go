@@ -10,11 +10,12 @@ import (
 )
 
 type tarEntry struct {
-	name     string
-	typeflag byte
-	mode     int64
-	body     string
-	linkname string
+	name       string
+	typeflag   byte
+	mode       int64
+	body       string
+	linkname   string
+	paxRecords map[string]string
 }
 
 func makeTarGz(t *testing.T, entries []tarEntry) string {
@@ -27,33 +28,48 @@ func makeTarGz(t *testing.T, entries []tarEntry) string {
 	gz := gzip.NewWriter(f)
 	tw := tar.NewWriter(gz)
 	for _, e := range entries {
-		mode := e.mode
-		if mode == 0 {
-			if e.typeflag == tar.TypeDir {
-				mode = 0o755
-			} else {
-				mode = 0o644
-			}
-		}
 		tf := e.typeflag
 		if tf == 0 {
 			tf = tar.TypeReg
 		}
-		hdr := &tar.Header{
-			Name:     e.name,
-			Typeflag: tf,
-			Mode:     mode,
-			Size:     int64(len(e.body)),
-			Linkname: e.linkname,
-		}
-		if tf != tar.TypeReg && tf != tar.TypeRegA {
-			hdr.Size = 0
+		var hdr *tar.Header
+		if tf == tar.TypeXGlobalHeader {
+			hdr = &tar.Header{
+				Typeflag:   tf,
+				Format:     tar.FormatPAX,
+				PAXRecords: e.paxRecords,
+			}
+		} else {
+			mode := e.mode
+			if mode == 0 {
+				if tf == tar.TypeDir {
+					mode = 0o755
+				} else {
+					mode = 0o644
+				}
+			}
+			hdr = &tar.Header{
+				Name:       e.name,
+				Typeflag:   tf,
+				Mode:       mode,
+				Size:       int64(len(e.body)),
+				Linkname:   e.linkname,
+				PAXRecords: e.paxRecords,
+			}
+			if len(e.paxRecords) > 0 {
+				hdr.Format = tar.FormatPAX
+			}
+			if tf != tar.TypeReg && tf != tar.TypeRegA {
+				hdr.Size = 0
+			}
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
+			_ = f.Close()
 			t.Fatalf("write tar header %s: %v", e.name, err)
 		}
 		if tf == tar.TypeReg || tf == tar.TypeRegA {
 			if _, err := tw.Write([]byte(e.body)); err != nil {
+				_ = f.Close()
 				t.Fatalf("write tar body %s: %v", e.name, err)
 			}
 		}
@@ -174,6 +190,15 @@ func TestExtractTarGzSecurityRejections(t *testing.T) {
 			},
 			opts: ExtractOptions{StripTopDir: true, MaxTotalBytes: 8},
 		},
+		{
+			name: "PAX global headers counted toward maxEntries",
+			entries: []tarEntry{
+				{typeflag: tar.TypeXGlobalHeader, paxRecords: map[string]string{"comment": "g1"}},
+				{typeflag: tar.TypeXGlobalHeader, paxRecords: map[string]string{"comment": "g2"}},
+				{name: "top/file.txt", body: "ok"},
+			},
+			opts: ExtractOptions{StripTopDir: true, MaxEntries: 2},
+		},
 	}
 
 	for _, tc := range cases {
@@ -181,6 +206,73 @@ func TestExtractTarGzSecurityRejections(t *testing.T) {
 			tgz := makeTarGz(t, tc.entries)
 			dest := filepath.Join(t.TempDir(), "out")
 			if err := ExtractTarGzWithOptions(tgz, dest, tc.opts); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}
+
+func TestExtractTarGzMasksModeAndRejectsChainedSymlinks(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		tgz := makeTarGz(t, []tarEntry{
+			{name: "top/worldwrite.sh", typeflag: tar.TypeReg, mode: 0o777, body: "#!/bin/sh\n"},
+			{name: "top/groupwrite.txt", typeflag: tar.TypeReg, mode: 0o666, body: "hi"},
+			{name: "top/ro.txt", typeflag: tar.TypeReg, mode: 0o444, body: "ro"},
+		})
+		dest := filepath.Join(t.TempDir(), "mode-out")
+		if err := ExtractTarGz(tgz, dest, true); err != nil {
+			t.Fatalf("ExtractTarGz mode test failed: %v", err)
+		}
+		for name, want := range map[string]os.FileMode{
+			"worldwrite.sh":  0o755,
+			"groupwrite.txt": 0o644,
+			"ro.txt":         0o644,
+		} {
+			info, err := os.Stat(filepath.Join(dest, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != want {
+				t.Fatalf("%s perm = %o, want %o", name, got, want)
+			}
+		}
+	}
+
+	if !canCreateSymlink(t) {
+		t.Skip("symlinks not supported in this environment")
+	}
+
+	chainCases := []struct {
+		name    string
+		entries []tarEntry
+	}{
+		{
+			name: "forward chained symlink escape",
+			entries: []tarEntry{
+				{name: "top/a/b/l1", typeflag: tar.TypeSymlink, linkname: "../.."},
+				{name: "top/a/b/l2", typeflag: tar.TypeSymlink, linkname: "l1/.."},
+			},
+		},
+		{
+			name: "dangling symlink traversal",
+			entries: []tarEntry{
+				{name: "top/a/b/d1", typeflag: tar.TypeSymlink, linkname: "missing"},
+				{name: "top/a/b/d2", typeflag: tar.TypeSymlink, linkname: "d1/x"},
+			},
+		},
+		{
+			name: "reverse order chained symlink escape",
+			entries: []tarEntry{
+				{name: "top/a/b/l2", typeflag: tar.TypeSymlink, linkname: "l1/.."},
+				{name: "top/a/b/l1", typeflag: tar.TypeSymlink, linkname: "../.."},
+			},
+		},
+	}
+	for _, tc := range chainCases {
+		t.Run(tc.name, func(t *testing.T) {
+			tgz := makeTarGz(t, tc.entries)
+			dest := filepath.Join(t.TempDir(), "chain-out")
+			if err := ExtractTarGzWithOptions(tgz, dest, ExtractOptions{StripTopDir: true}); err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
 		})

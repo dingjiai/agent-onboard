@@ -602,4 +602,85 @@ func TestRemovePathsElevatedPinsPSModulePathAndEscapesSmartQuotes(t *testing.T) 
 	if !strings.Contains(gotScript, `'C:\O’’''Brien\$(Write-Output PWNED)\dir'`) {
 		t.Fatalf("removePathsElevated must double Unicode smart quotes:\n%s", gotScript)
 	}
+	if !strings.Contains(gotScript, `-not ((Get-Item -LiteralPath $p -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)`) {
+		t.Fatalf("removePathsElevated must gate Remove-Item -Recurse on ReparsePoint:\n%s", gotScript)
+	}
+}
+
+func TestIsProtectedWindowsDirStripsExtendedPrefix(t *testing.T) {
+	for _, protected := range []string{
+		`\\?\D:\Program Files\nodejs`,
+		`\\?\D:\Program Files (x86)\Git`,
+		`\\?\C:\Windows\System32`,
+		`\\?\E:\ProgramData\chocolatey`,
+	} {
+		if !isProtectedWindowsDir(protected) {
+			t.Fatalf("expected %q treated as protected Windows dir", protected)
+		}
+	}
+	for _, unprotected := range []string{
+		`\\?\`,
+		`\\?\D:\Users\alice\tools`,
+	} {
+		if isProtectedWindowsDir(unprotected) {
+			t.Fatalf("expected %q NOT treated as protected Windows dir", unprotected)
+		}
+	}
+}
+
+func TestExternalNpmShimPathsWindowsPreservesUnrelatedSiblings(t *testing.T) {
+	root := t.TempDir()
+	appHome := filepath.Join(root, "app")
+	extNpm := filepath.Join(root, "ext-npm")
+	if err := os.MkdirAll(extNpm, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codexCmd := filepath.Join(extNpm, "codex.cmd")
+	codexPS1 := filepath.Join(extNpm, "codex.ps1")
+	unrelatedExe := filepath.Join(extNpm, "codex.exe")
+	unrelatedStem := filepath.Join(extNpm, "codex")
+	for _, f := range []struct {
+		path string
+		body string
+	}{
+		{codexCmd, "@echo off\n"},
+		{codexPS1, "# ps1\n"},
+		{unrelatedExe, "not-an-npm-shim"},
+		{unrelatedStem, "not-a-posix-shim"},
+	} {
+		if err := os.WriteFile(f.path, []byte(f.body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Setenv("PATH", "")
+	if err := UninstallExternalNpmPackage(context.Background(), appHome, "@openai/codex", "codex", codexCmd, "windows", nil); err != nil {
+		t.Fatalf("UninstallExternalNpmPackage: %v", err)
+	}
+	for _, gone := range []string{codexCmd, codexPS1} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("expected %s removed, err=%v", gone, err)
+		}
+	}
+	for _, kept := range []string{unrelatedExe, unrelatedStem} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatalf("expected unrelated sibling %s preserved, err=%v", kept, err)
+		}
+	}
+
+	// Genuine extensionless npm POSIX shim IS removed alongside .cmd/.ps1.
+	extNpm2 := filepath.Join(root, "ext-npm-posix")
+	if err := os.MkdirAll(extNpm2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codexCmd2 := filepath.Join(extNpm2, "codex.cmd")
+	codexShim2 := filepath.Join(extNpm2, "codex")
+	_ = os.WriteFile(codexCmd2, []byte("@echo off\n"), 0o755)
+	_ = os.WriteFile(codexShim2, []byte("#!/bin/sh\nexec node \"$basedir/node_modules/@openai/codex/bin/codex.js\" \"$@\"\n"), 0o755)
+	if err := UninstallExternalNpmPackage(context.Background(), appHome, "@openai/codex", "codex", codexCmd2, "windows", nil); err != nil {
+		t.Fatalf("UninstallExternalNpmPackage with POSIX shim: %v", err)
+	}
+	if _, err := os.Stat(codexShim2); !os.IsNotExist(err) {
+		t.Fatalf("expected genuine npm POSIX shim %s removed, err=%v", codexShim2, err)
+	}
 }

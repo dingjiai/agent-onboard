@@ -309,6 +309,20 @@ func TestScanMacAppZipSafetyBlocksPathTraversalAndChainedSymlinks(t *testing.T) 
 			},
 		},
 		{
+			name: "duplicate normalized entry",
+			entries: []zipExtraEntry{
+				{name: "ChatGPT.app/Contents/dup.txt", symlink: false, body: "a"},
+				{name: "ChatGPT.app/Contents/./dup.txt", symlink: false, body: "b"},
+			},
+		},
+		{
+			name: "chained symlink hops escaping root without ancestor collision",
+			entries: []zipExtraEntry{
+				{name: "ChatGPT.app/Contents/s1", symlink: true, body: ".."},
+				{name: "ChatGPT.app/Contents/s2", symlink: true, body: "s1/.."},
+			},
+		},
+		{
 			name: "mid-path dotdot folded through symlink",
 			entries: []zipExtraEntry{
 				{name: "ChatGPT.app/Contents/s1", symlink: true, body: ".."},
@@ -539,5 +553,29 @@ func TestInstallAndUninstallMacAppLifecycleAndChatGPTClassicProtection(t *testin
 	}
 	if _, err := os.Stat(wantDest); !os.IsNotExist(err) {
 		t.Fatalf("Codex.app should be removed after uninstall: %v", err)
+	}
+}
+
+func TestDeriveAllowedHostSuffixAndExtractedSymlinkChain(t *testing.T) {
+	if got := DeriveAllowedHostSuffix("https://persistent.oaistatic.com./appcast.xml"); got != "oaistatic.com" {
+		t.Fatalf("trailing dot suffix = %q, want oaistatic.com", got)
+	}
+	if got := DeriveAllowedHostSuffix("https://127.0.0.1:8443/appcast.xml"); got != "127.0.0.1" {
+		t.Fatalf("IP literal suffix = %q, want 127.0.0.1", got)
+	}
+
+	root := t.TempDir()
+	contents := filepath.Join(root, "Contents")
+	if err := os.MkdirAll(contents, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("..", filepath.Join(contents, "s1")); err != nil {
+		t.Skip("symlinks not supported in this environment")
+	}
+	if err := os.Symlink("s1/..", filepath.Join(contents, "s2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyExtractedMacAppSymlinks(root); err == nil {
+		t.Fatal("expected VerifyExtractedMacAppSymlinks to reject chained symlink escape s2 -> s1/..")
 	}
 }

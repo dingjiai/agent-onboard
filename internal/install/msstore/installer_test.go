@@ -4,13 +4,14 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -772,7 +773,7 @@ func TestResolveLatestVersionDisplayCatalogFallbackOnFE3503(t *testing.T) {
 	})
 }
 
-func TestCodexAppElevationServiceStopAndBOMErrorLog(t *testing.T) {
+func TestCodexAppElevationServiceStopAndNoTempErrorLog(t *testing.T) {
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -786,9 +787,7 @@ func TestCodexAppElevationServiceStopAndBOMErrorLog(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	errLogRe := regexp.MustCompile(`Out-File -FilePath '([^']+)'`)
-
-	t.Run("Unelevated codex-app uses ElevatedRunner with service stop/start, -ForceApplicationShutdown, and BOM error log readback", func(t *testing.T) {
+	t.Run("Unelevated codex-app uses ElevatedRunner with service stop/start, -ForceApplicationShutdown, and no Out-File temp log", func(t *testing.T) {
 		var elevatedCmd string
 		var directCalled bool
 		inst := NewCodexAppInstaller(StoreAppInstaller{
@@ -804,10 +803,6 @@ func TestCodexAppElevationServiceStopAndBOMErrorLog(t *testing.T) {
 			},
 			ElevatedRunner: func(_ context.Context, _ string, args []string) (uint32, error) {
 				elevatedCmd = strings.Join(args, " ")
-				if m := errLogRe.FindStringSubmatch(elevatedCmd); len(m) == 2 {
-					payload := append([]byte{0xEF, 0xBB, 0xBF}, []byte("Deployment failed with HRESULT: 0x80073D02, resources in use")...)
-					_ = os.WriteFile(m[1], payload, 0o644)
-				}
 				return 1, nil
 			},
 		})
@@ -822,13 +817,17 @@ func TestCodexAppElevationServiceStopAndBOMErrorLog(t *testing.T) {
 			"Stop-Service -Name 'CodexSandboxService.OpenAI.Codex'",
 			"Start-Service -Name 'CodexSandboxService.OpenAI.Codex'",
 			"-ForceApplicationShutdown",
+			"Write-Error",
 		} {
 			if !strings.Contains(elevatedCmd, want) {
 				t.Fatalf("elevated command missing %q: %s", want, elevatedCmd)
 			}
 		}
-		if !strings.Contains(err.Error(), "0x80073D02") {
-			t.Fatalf("expected BOM-stripped error log HRESULT 0x80073D02 in error, got %v", err)
+		if strings.Contains(elevatedCmd, "Out-File") || strings.Contains(elevatedCmd, "appx-err-") {
+			t.Fatalf("elevated command must not write user-owned temp log file: %s", elevatedCmd)
+		}
+		if !strings.Contains(err.Error(), "1") {
+			t.Fatalf("expected exit code 1 in error, got %v", err)
 		}
 	})
 
@@ -920,7 +919,7 @@ func TestCodexAppShortCircuitCacheReuseAndCorruptSelfHeal(t *testing.T) {
 			t.Fatalf("expected versioned MSIX cache retained at %s, stat err=%v", cachedPath, sErr)
 		}
 
-		// Second attempt: reuses cached MSIX with 0 binary HTTP downloads and removes cache on success.
+		// Second attempt: OpenAI CDN supplies no FileDigest, so cache is NOT blindly reused on Size > 0.
 		inst2 := NewCodexAppInstaller(StoreAppInstaller{
 			AppHome:            appHome,
 			TargetOS:           "windows",
@@ -939,15 +938,15 @@ func TestCodexAppShortCircuitCacheReuseAndCorruptSelfHeal(t *testing.T) {
 		if err != nil || res.Channel != ChannelOpenAICDN {
 			t.Fatalf("second Install failed: res=%+v err=%v", res, err)
 		}
-		if oaiDownloads != 1 {
-			t.Fatalf("expected 0 additional binary downloads on cache hit (total=1), got %d", oaiDownloads)
+		if oaiDownloads != 2 {
+			t.Fatalf("expected re-download when no server digest is present (total=2), got %d", oaiDownloads)
 		}
 		if _, sErr := os.Stat(cachedPath); !os.IsNotExist(sErr) {
 			t.Fatalf("expected cache file removed after successful install, stat err=%v", sErr)
 		}
 	})
 
-	t.Run("Corrupt cached package (0x80073CF0) self-heals at most once and stops on persistent failure", func(t *testing.T) {
+	t.Run("Unverified local cache without digest is never reused before deploy", func(t *testing.T) {
 		oaiDownloads, fe3Hits = 0, 0
 		appHome := t.TempDir()
 		cacheDir := filepath.Join(appHome, "cache", "codex-app")
@@ -979,8 +978,8 @@ func TestCodexAppShortCircuitCacheReuseAndCorruptSelfHeal(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "0x80073CF0") {
 			t.Fatalf("expected persistent 0x80073CF0 error, got %v", err)
 		}
-		if deployCalls != 2 || oaiDownloads != 1 || fe3Hits != 0 {
-			t.Fatalf("expected 2 deploy attempts (cached + 1 redownload), 1 download, 0 FE3 hits; got deploy=%d dl=%d fe3=%d", deployCalls, oaiDownloads, fe3Hits)
+		if deployCalls != 1 || oaiDownloads != 1 || fe3Hits != 0 {
+			t.Fatalf("expected fresh download without reusing unverified cache (deploy=1 dl=1 fe3=0), got deploy=%d dl=%d fe3=%d", deployCalls, oaiDownloads, fe3Hits)
 		}
 		if _, sErr := os.Stat(cachedPath); !os.IsNotExist(sErr) {
 			t.Fatalf("expected corrupt cache file deleted, stat err=%v", sErr)
@@ -1237,10 +1236,6 @@ func TestElevatedAppxPinsPSModulePathAndEscapesSmartQuotes(t *testing.T) {
 		}
 	}
 
-	cacheDir := filepath.Join(t.TempDir(), "O\u2019'Brien")
-	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	var gotScript string
 	inst := NewCodexAppInstaller(StoreAppInstaller{
 		ElevatedRunner: func(_ context.Context, _ string, args []string) (uint32, error) {
@@ -1248,13 +1243,190 @@ func TestElevatedAppxPinsPSModulePathAndEscapesSmartQuotes(t *testing.T) {
 			return 0, nil
 		},
 	})
-	if err := inst.runElevatedAppx(context.Background(), "powershell.exe", cmdStr, cacheDir); err != nil {
+	if err := inst.runElevatedAppx(context.Background(), "powershell.exe", cmdStr); err != nil {
 		t.Fatalf("runElevatedAppx: %v", err)
 	}
 	if !strings.HasPrefix(gotScript, `$env:PSModulePath = [IO.Path]::Combine([Environment]::GetFolderPath('Windows'),'System32\WindowsPowerShell\v1.0\Modules'); `) {
 		t.Fatalf("runElevatedAppx missing PSModulePath pin:\n%s", gotScript)
 	}
+	if strings.Contains(gotScript, "Out-File") || strings.Contains(gotScript, "appx-err-") {
+		t.Fatalf("runElevatedAppx must not emit Out-File temp log:\n%s", gotScript)
+	}
 	if !strings.Contains(gotScript, `O’’''Brien`) {
-		t.Fatalf("runElevatedAppx must double Unicode smart quotes in errLogPath:\n%s", gotScript)
+		t.Fatalf("runElevatedAppx must preserve doubled smart quotes in mainPath:\n%s", gotScript)
+	}
+}
+
+func TestFE3DigestHTTPSPreferenceXMLEscapeAndRedirects(t *testing.T) {
+	payload := []byte("SIGNED_FE3_MSIX_PAYLOAD")
+	sum := sha1.Sum(payload)
+	validDigest := base64.StdEncoding.EncodeToString(sum[:])
+
+	var dlHits int
+	var gotSyncBody, gotInfoBody string
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/fe3":
+			b, _ := io.ReadAll(r.Body)
+			s := string(b)
+			if strings.Contains(s, "GetCookie") {
+				_, _ = w.Write([]byte(`<s:Envelope><s:Body><GetCookieResponse><GetCookieResult><EncryptedData>A&lt;B&gt;&amp;C</EncryptedData></GetCookieResult></GetCookieResponse></s:Body></s:Envelope>`))
+				return
+			}
+			gotSyncBody = s
+		case "/fe3/secured":
+			b, _ := io.ReadAll(r.Body)
+			gotInfoBody = string(b)
+			_, _ = w.Write([]byte(`<s:Envelope><s:Body><GetExtendedUpdateInfo2Response><GetExtendedUpdateInfo2Result><FileLocations>
+<FileLocation><Url>http://evil.example.com/plaintext.msix</Url><FileDigest>` + validDigest + `</FileDigest></FileLocation>
+<FileLocation><Url>https://dl.delivery.mp.microsoft.com/preferred.msix</Url><FileDigest>` + validDigest + `</FileDigest></FileLocation>
+<FileLocation><Url>` + srv.URL + `/cdn/local.msix</Url><FileDigest>` + validDigest + `</FileDigest></FileLocation>
+</FileLocations></GetExtendedUpdateInfo2Result></GetExtendedUpdateInfo2Response></s:Body></s:Envelope>`))
+		case "/cdn/local.msix":
+			dlHits++
+			_, _ = w.Write(payload)
+		case "/redir-ext":
+			http.Redirect(w, r, "https://example.com/pkg.msix", http.StatusFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	inst := NewWindowsTerminalInstaller(StoreAppInstaller{
+		AppHome:     t.TempDir(),
+		TargetOS:    "windows",
+		TargetArch:  "amd64",
+		FE3Endpoint: srv.URL + "/fe3",
+		HTTPClient:  srv.Client(),
+		Runner:      func(context.Context, string, []string, []string) (string, error) { return "", nil },
+	})
+
+	// 1. FE3 prefers https:// over loopback http:// and rejects non-loopback http://.
+	gotURL, gotDigest, err := inst.fetchFE3RevisionURL(context.Background(), fe3Revision{UpdateID: `u<1>&"2"`, RevisionNumber: `3<4>`})
+	if err != nil || gotURL != "https://dl.delivery.mp.microsoft.com/preferred.msix" || gotDigest != validDigest {
+		t.Fatalf("fetchFE3RevisionURL = (%q, %q, %v)", gotURL, gotDigest, err)
+	}
+	if !strings.Contains(gotInfoBody, "u&lt;1&gt;&amp;&#34;2&#34;") || !strings.Contains(gotInfoBody, "3&lt;4&gt;") {
+		t.Fatalf("expected UpdateID/RevisionNumber XML-escaped, got:\n%s", gotInfoBody)
+	}
+
+	// 2. SOAP envelope & SyncUpdates escape `to` and `cookie`.
+	env := fe3SOAPEnvelope("GetCookie", "id", `https://fe3.example.com/?a=1&b=<2>`, `<Body/>`)
+	if !strings.Contains(env, `https://fe3.example.com/?a=1&amp;b=&lt;2&gt;`) {
+		t.Fatalf("expected SOAP To escaped, got:\n%s", env)
+	}
+	_, _ = inst.fetchFE3UpdateRevisions(context.Background(), `tok<1>&2`, `cat-1`)
+	if !strings.Contains(gotSyncBody, `tok&lt;1&gt;&amp;2`) {
+		t.Fatalf("expected SyncUpdates cookie escaped, got:\n%s", gotSyncBody)
+	}
+
+	// 3. Valid FileDigest reuses cached MSIX with 0 downloads; mismatched cache is deleted & re-downloaded.
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cached := filepath.Join(cacheDir, "wt-1.22.10352.0-x64.msix")
+	if err := os.WriteFile(cached, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := inst.downloadAndInstallMSIX(context.Background(), resolvedPackage{URL: srv.URL + "/cdn/local.msix", FileDigest: validDigest}, nil, cacheDir, "1.22.10352.0"); err != nil {
+		t.Fatalf("verified cache reuse failed: %v", err)
+	}
+	if dlHits != 0 {
+		t.Fatalf("expected 0 downloads on verified FileDigest cache hit, got %d", dlHits)
+	}
+	if err := os.WriteFile(cached, []byte("TAMPERED"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := inst.downloadAndInstallMSIX(context.Background(), resolvedPackage{URL: srv.URL + "/cdn/local.msix", FileDigest: validDigest}, nil, cacheDir, "1.22.10352.0"); err != nil {
+		t.Fatalf("tampered cache recovery failed: %v", err)
+	}
+	if dlHits != 1 {
+		t.Fatalf("expected 1 redownload after tampered cache, got %d", dlHits)
+	}
+
+	badDigest := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0xAA}, sha1.Size))
+	if err := inst.downloadAndInstallMSIX(context.Background(), resolvedPackage{URL: srv.URL + "/cdn/local.msix", FileDigest: badDigest}, nil, cacheDir, "1.22.10352.0"); err == nil {
+		t.Fatal("expected FileDigest mismatch error")
+	}
+
+	// 4. Redirect guard blocks loopback -> external and public -> loopback.
+	if _, err := wrapMSStoreHTTPClient(srv.Client(), srv.URL+"/redir-ext").Get(srv.URL + "/redir-ext"); err == nil {
+		t.Fatal("expected loopback -> external redirect rejected")
+	}
+	pubClient := wrapMSStoreHTTPClient(http.DefaultClient, "https://persistent.oaistatic.com/windows-release.json")
+	pubReq, _ := http.NewRequest(http.MethodGet, "https://persistent.oaistatic.com/windows-release.json", nil)
+	loopReq, _ := http.NewRequest(http.MethodGet, "https://127.0.0.1/secret", nil)
+	if err := pubClient.CheckRedirect(loopReq, []*http.Request{pubReq}); err == nil {
+		t.Fatal("expected public -> loopback redirect rejected")
+	}
+
+	// 5. Scoped Microsoft DO HTTP fallback: allowed only on *.dl.delivery.mp.microsoft.com with FileDigest.
+	var fe3Resp string
+	fe3Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(b), "GetCookie") {
+			_, _ = w.Write([]byte(`<s:Envelope><s:Body><GetCookieResponse><GetCookieResult><EncryptedData>A&lt;B&gt;&amp;C</EncryptedData></GetCookieResult></GetCookieResponse></s:Body></s:Envelope>`))
+			return
+		}
+		if r.URL.Path == "/fe3" {
+			gotSyncBody = string(b)
+			return
+		}
+		_, _ = w.Write([]byte(fe3Resp))
+	}))
+	defer fe3Srv.Close()
+	fe3Inst := NewWindowsTerminalInstaller(StoreAppInstaller{
+		AppHome:     t.TempDir(),
+		TargetOS:    "windows",
+		TargetArch:  "amd64",
+		FE3Endpoint: fe3Srv.URL + "/fe3",
+		HTTPClient:  fe3Srv.Client(),
+	})
+
+	// XML-escaped cookie round-trips without double-escaping.
+	cookie, err := fe3Inst.fetchFE3Cookie(context.Background())
+	if err != nil || cookie != "A<B>&C" {
+		t.Fatalf("fetchFE3Cookie = (%q, %v), want %q", cookie, err, "A<B>&C")
+	}
+	_, _ = fe3Inst.fetchFE3UpdateRevisions(context.Background(), cookie, "cat-1")
+	if !strings.Contains(gotSyncBody, `<EncryptedData>A&lt;B&gt;&amp;C</EncryptedData>`) {
+		t.Fatalf("expected single-escaped cookie in SyncUpdates, got:\n%s", gotSyncBody)
+	}
+
+	fe3Resp = `<s:Envelope><s:Body><GetExtendedUpdateInfo2Response><GetExtendedUpdateInfo2Result><FileLocations>
+<FileLocation><Url>http://tlu.dl.delivery.mp.microsoft.com/filestreamingservice/files/pkg.msix</Url><FileDigest>` + validDigest + `</FileDigest></FileLocation>
+</FileLocations></GetExtendedUpdateInfo2Result></GetExtendedUpdateInfo2Response></s:Body></s:Envelope>`
+	if u, d, err := fe3Inst.fetchFE3RevisionURL(context.Background(), fe3Revision{UpdateID: "u1", RevisionNumber: "1"}); err != nil || u != "http://tlu.dl.delivery.mp.microsoft.com/filestreamingservice/files/pkg.msix" || d != validDigest {
+		t.Fatalf("expected Microsoft DO HTTP URL with FileDigest allowed, got (%q, %q, %v)", u, d, err)
+	}
+	fe3Resp = `<s:Envelope><s:Body><GetExtendedUpdateInfo2Response><GetExtendedUpdateInfo2Result><FileLocations>
+<FileLocation><Url>http://tlu.dl.delivery.mp.microsoft.com/filestreamingservice/files/pkg.msix</Url></FileLocation>
+</FileLocations></GetExtendedUpdateInfo2Result></GetExtendedUpdateInfo2Response></s:Body></s:Envelope>`
+	if u, _, err := fe3Inst.fetchFE3RevisionURL(context.Background(), fe3Revision{UpdateID: "u1", RevisionNumber: "1"}); err != nil || u != "" {
+		t.Fatalf("expected Microsoft DO HTTP URL without FileDigest rejected, got (%q, %v)", u, err)
+	}
+	fe3Resp = `<s:Envelope><s:Body><GetExtendedUpdateInfo2Response><GetExtendedUpdateInfo2Result><FileLocations>
+<FileLocation><Url>http://evil.example.com/pkg.msix</Url><FileDigest>` + validDigest + `</FileDigest></FileLocation>
+<FileLocation><Url>http://user@tlu.dl.delivery.mp.microsoft.com/pkg.msix</Url><FileDigest>` + validDigest + `</FileDigest></FileLocation>
+<FileLocation><Url>http://tlu.dl.delivery.mp.microsoft.com:8080/pkg.msix</Url><FileDigest>` + validDigest + `</FileDigest></FileLocation>
+</FileLocations></GetExtendedUpdateInfo2Result></GetExtendedUpdateInfo2Response></s:Body></s:Envelope>`
+	if u, _, err := fe3Inst.fetchFE3RevisionURL(context.Background(), fe3Revision{UpdateID: "u1", RevisionNumber: "1"}); err != nil || u != "" {
+		t.Fatalf("expected non-Microsoft/userinfo/non-80 HTTP URLs rejected, got (%q, %v)", u, err)
+	}
+	fe3Client := wrapMSStoreHTTPClient(http.DefaultClient, "http://tlu.dl.delivery.mp.microsoft.com/files/a")
+	fe3StartReq, _ := http.NewRequest(http.MethodGet, "http://tlu.dl.delivery.mp.microsoft.com/files/a", nil)
+	fe3NextOK, _ := http.NewRequest(http.MethodGet, "http://au.dl.delivery.mp.microsoft.com./files/b", nil)
+	fe3NextBad, _ := http.NewRequest(http.MethodGet, "http://evil.example.com/files/b", nil)
+	if err := fe3Client.CheckRedirect(fe3NextOK, []*http.Request{fe3StartReq}); err != nil {
+		t.Fatalf("expected scoped DO HTTP redirect allowed, got %v", err)
+	}
+	if err := fe3Client.CheckRedirect(fe3NextBad, []*http.Request{fe3StartReq}); err == nil {
+		t.Fatal("expected DO HTTP -> non-Microsoft HTTP redirect rejected")
+	}
+	if err := fe3Inst.downloadAndInstallMSIX(context.Background(), resolvedPackage{URL: "http://tlu.dl.delivery.mp.microsoft.com/files/pkg.msix"}, nil, t.TempDir(), "1.0.0.0"); err == nil {
+		t.Fatal("expected downloadAndInstallMSIX to reject non-HTTPS DO URL without FileDigest")
 	}
 }

@@ -245,3 +245,22 @@ func TestUnixPathFenceRecoversCorruptedMarkersWithoutLosingUserContent(t *testin
 		})
 	}
 }
+
+func TestUnixUserPathStoreSetRejectsControlChars(t *testing.T) {
+	home := t.TempDir()
+	store := unixUserPathStore{HomeDir: home, ShellEnv: "/bin/bash", GOOS: "linux"}
+	for _, bad := range []string{
+		"/opt/ao\n" + unixPathFenceEnd + "\necho pwned\n" + unixPathFenceBegin,
+		"/opt/ao\r/bin",
+		"/opt/ao\x00/bin",
+	} {
+		if err := store.Set(bad); err == nil {
+			t.Fatalf("expected Set(%q) rejected", bad)
+		}
+	}
+	for _, name := range []string{".bashrc", ".profile"} {
+		if _, err := os.Stat(filepath.Join(home, name)); !os.IsNotExist(err) {
+			t.Fatalf("expected %s not created on rejected Set, err=%v", name, err)
+		}
+	}
+}

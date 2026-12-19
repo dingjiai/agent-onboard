@@ -334,7 +334,7 @@ type regUninstallEntry struct {
 }
 
 func isProtectedWindowsDir(path string) bool {
-	clean := filepath.Clean(strings.TrimSpace(path))
+	clean := filepath.Clean(stripExtendedShortPathOutput(strings.TrimSpace(path)))
 	if clean == "" || clean == "." {
 		return false
 	}
@@ -515,7 +515,7 @@ func removePathsElevated(ctx context.Context, paths []string) error {
 	stmts = append(stmts, "$ErrorActionPreference='Stop'")
 	for _, p := range paths {
 		q := cmdutil.QuotePowerShellLiteral(p)
-		stmts = append(stmts, "if (Test-Path -LiteralPath "+q+") { Remove-Item -LiteralPath "+q+" -Recurse -Force }")
+		stmts = append(stmts, "$p = "+q+"; if (Test-Path -LiteralPath $p) { if (-not ((Get-Item -LiteralPath $p -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { Remove-Item -LiteralPath $p -Recurse -Force } }")
 	}
 	psExe := cmdutil.ResolveSystemExe(nil, `WindowsPowerShell\v1.0\powershell.exe`)
 	code, err := RunElevatedWait(ctx, psExe, []string{"-NoProfile", "-NonInteractive", "-Command", cmdutil.PSModulePathPin + strings.Join(stmts, "; ")})

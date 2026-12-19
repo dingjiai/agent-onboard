@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -37,14 +38,38 @@ func NewDiagLogger(logDir string, maxFiles int) (*DiagLogger, error) {
 	if maxFiles <= 0 {
 		maxFiles = DefaultMaxDiagLogFiles
 	}
+	if info, err := os.Lstat(logDir); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return nil, fmt.Errorf("log directory %s is not a regular directory", logDir)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		return nil, err
 	}
 	name := fmt.Sprintf("run-%s-%d.jsonl", diagNowFn().Format("20060102-150405"), os.Getpid())
 	fullPath := filepath.Join(logDir, name)
-	f, err := os.OpenFile(fullPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(fullPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return nil, err
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		info, lErr := os.Lstat(fullPath)
+		if lErr != nil {
+			return nil, lErr
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("diagnostic log path %s is not a regular file", fullPath)
+		}
+		f, err = os.OpenFile(fullPath, os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		if cErr := f.Chmod(0o600); cErr != nil {
+			_ = f.Close()
+			return nil, cErr
+		}
 	}
 	pruneOldDiagLogs(logDir, maxFiles, name)
 	return &DiagLogger{path: fullPath, file: f}, nil
