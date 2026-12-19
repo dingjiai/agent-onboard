@@ -280,7 +280,7 @@ func evaluateAuditFindings(rep *AuditReport, in probeEvalInput) {
 		}
 		rep.Findings = findings
 		rep.AllPassed = false
-		rep.AISummaryText = buildAISummaryText(rep, "")
+		rep.AISummaryText = buildAISummaryText(rep, "", in.apiKey)
 		return
 	}
 
@@ -513,7 +513,7 @@ func evaluateAuditFindings(rep *AuditReport, in probeEvalInput) {
 
 	rep.Findings = findings
 	rep.AllPassed = len(findings) == 0
-	rep.AISummaryText = buildAISummaryText(rep, in.pelicanCurl)
+	rep.AISummaryText = buildAISummaryText(rep, in.pelicanCurl, in.apiKey)
 }
 
 func formatLatencies(vals []int64) string {
@@ -527,7 +527,7 @@ func formatLatencies(vals []int64) string {
 	return "[" + strings.Join(parts, ", ") + "] ms"
 }
 
-func buildAISummaryText(rep *AuditReport, pelicanCurl string) string {
+func buildAISummaryText(rep *AuditReport, pelicanCurl, apiKey string) string {
 	var b strings.Builder
 	passTag := i18n.T("通过", "PASS")
 	failTag := i18n.T("异常", "FAIL")
@@ -549,7 +549,7 @@ func buildAISummaryText(rep *AuditReport, pelicanCurl string) string {
 	fmt.Fprintf(&b, "%s\n", i18n.Tf(
 		"模型：%s | 协议：%s | 鉴权：%s | 端点：%s",
 		"Model: %s | Protocol: %s | Auth: %s | Endpoint: %s",
-		rep.Model, rep.Protocol, rep.AuthMode, rep.Endpoint,
+		redact.ScrubLogText(redact.StripANSI(rep.Model), apiKey), rep.Protocol, rep.AuthMode, rep.Endpoint,
 	))
 	fmt.Fprintf(&b, "%s\n", i18n.Tf(
 		"网络握手：DNS %d ms / TCP %d ms / TLS %d ms（复用=%t）",

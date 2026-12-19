@@ -57,7 +57,7 @@ func TestProfileStoreSaveLoadSummaryAndCanonicalization(t *testing.T) {
 	if err != nil || loaded == nil {
 		t.Fatalf("Load(codex) failed: p=%+v err=%v", loaded, err)
 	}
-	if loaded.AgentID != "codex" || loaded.APIKey != secretKey || loaded.Model != "" || !loaded.AllowInsecureHTTP {
+	if loaded.AgentID != "codex" || loaded.APIKey != secretKey || loaded.Model != "" || loaded.AllowInsecureHTTP {
 		t.Fatalf("unexpected loaded profile: %+v", loaded)
 	}
 
@@ -65,7 +65,7 @@ func TestProfileStoreSaveLoadSummaryAndCanonicalization(t *testing.T) {
 	if err != nil || sum == nil {
 		t.Fatalf("LoadSummary(codex-app) failed: sum=%+v err=%v", sum, err)
 	}
-	if !sum.HasKey || sum.BaseURL != "http://192.168.1.50:8080/v1" || !sum.AllowInsecureHTTP {
+	if !sum.HasKey || sum.BaseURL != "http://192.168.1.50:8080/v1" || sum.AllowInsecureHTTP {
 		t.Fatalf("unexpected summary: %+v", sum)
 	}
 	rawSum, _ := json.Marshal(sum)
@@ -268,5 +268,51 @@ func TestProfileStoreRejectsSymlinksNonRegularAndOversized(t *testing.T) {
 				t.Fatalf("junction target must not receive profile file, stat err=%v", err)
 			}
 		})
+	}
+}
+
+func TestProfileStorePreservesAllowInsecureHTTPFlag(t *testing.T) {
+	appHome := t.TempDir()
+	dir := Dir(appHome)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Explicit "allow_insecure_http": false on public http:// must stay false on Load.
+	rawFalse := `{"agent_id":"codex","base_url":"http://public-relay.example.com/v1","api_key":"sk-public-test","allow_insecure_http":false}`
+	if err := os.WriteFile(filepath.Join(dir, "codex.json"), []byte(rawFalse), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(appHome, "codex")
+	if err != nil || loaded == nil || loaded.AllowInsecureHTTP {
+		t.Fatalf("expected explicit allow_insecure_http=false preserved on Load, got p=%+v err=%v", loaded, err)
+	}
+
+	// Save with AllowInsecureHTTP=false must not coerce to true.
+	if err := Save(appHome, SavedProfile{
+		AgentID:           "codex",
+		BaseURL:           "http://public-relay.example.com/v1",
+		APIKey:            "sk-public-test",
+		AllowInsecureHTTP: false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Load(appHome, "codex")
+	if err != nil || reloaded == nil || reloaded.AllowInsecureHTTP {
+		t.Fatalf("expected Save not to coerce AllowInsecureHTTP=true, got p=%+v err=%v", reloaded, err)
+	}
+
+	// Explicit AllowInsecureHTTP=true must remain true when requested by caller.
+	if err := Save(appHome, SavedProfile{
+		AgentID:           "codex",
+		BaseURL:           "http://public-relay.example.com/v1",
+		APIKey:            "sk-public-test",
+		AllowInsecureHTTP: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	optedIn, err := Load(appHome, "codex")
+	if err != nil || optedIn == nil || !optedIn.AllowInsecureHTTP {
+		t.Fatalf("expected explicit AllowInsecureHTTP=true preserved, got p=%+v err=%v", optedIn, err)
 	}
 }

@@ -360,3 +360,82 @@ func TestCollectEnvSecretsIncludesGeminiFiltersShortAndDedupes(t *testing.T) {
 		t.Fatalf("ScrubLogText leaked secret: %q", scrubbed)
 	}
 }
+
+func TestRedactT305BypassesAndStripANSI(t *testing.T) {
+	// 1. CODEX_API_KEY in DefaultSecretEnvVars / CollectEnvSecrets / ScrubLogText.
+	for _, k := range DefaultSecretEnvVars {
+		t.Setenv(k, "")
+	}
+	const codexEnv = "custom-codex-env-secret-112233"
+	t.Setenv("CODEX_API_KEY", codexEnv)
+	if got := ScrubLogText("codex failed with " + codexEnv); strings.Contains(got, codexEnv) {
+		t.Fatalf("ScrubLogText leaked CODEX_API_KEY: %q", got)
+	}
+
+	// 2. Tightened has/is prefix exemption must NOT exempt hash*/isolat*/issue*.
+	for _, s := range []string{"hash_secret", "hashed_password", "hashed_api_key", "hash_token", "isolated_api_key", "issued_token", "issuer_token", "issue_token"} {
+		if !IsSensitiveKey(s) {
+			t.Fatalf("expected %q to be sensitive", s)
+		}
+	}
+	for _, ns := range []string{"has_api_key", "has_token", "is_secret", "is_configured"} {
+		if IsSensitiveKey(ns) {
+			t.Fatalf("expected %q to stay non-sensitive", ns)
+		}
+	}
+
+	// 3. Escaped newline/return/tab KV boundary.
+	kvCases := []struct {
+		in     string
+		leaked string
+	}{
+		{`line1\n"api_key":"custom-non-sk-123"`, "custom-non-sk-123"},
+		{`line1\n\"api_key\":\"custom-esc-456\"`, "custom-esc-456"},
+		{`line1\rapi_key=custom-plain-789`, "custom-plain-789"},
+		{`line1\t"token":"custom-tab-321"`, "custom-tab-321"},
+		{`line1\n"hash_secret":"custom-hash-654"`, "custom-hash-654"},
+	}
+	for _, tc := range kvCases {
+		got := ScrubText(tc.in)
+		if strings.Contains(got, tc.leaked) {
+			t.Fatalf("ScrubText(%q) leaked %q in %q", tc.in, tc.leaked, got)
+		}
+	}
+
+	// 4. Expanded unambiguous standalone token prefixes.
+	tokens := []string{
+		"gsk_AbCdEfGh12345678",
+		"xai-AbCdEfGh12345678",
+		"hf_AbCdEfGh12345678",
+		"ghp_AbCdEfGh12345678",
+		"github_pat_11ABCDEFG_123456",
+		"AKIAIOSFODNN7EXAMPLE",
+		"ya29.a0AfH6SMBx123456.part2",
+		"nvapi-AbCdEfGh12345678",
+	}
+	for _, tok := range tokens {
+		got := ScrubText("echoed " + tok + " end.")
+		if strings.Contains(got, tok) {
+			t.Fatalf("ScrubText leaked standalone token %q in %q", tok, got)
+		}
+		if strings.HasSuffix(got, "end") {
+			t.Fatalf("ScrubText ate trailing sentence punctuation for %q: %q", tok, got)
+		}
+		if again := ScrubText(got); again != got {
+			t.Fatalf("ScrubText not idempotent for %q: %q vs %q", tok, got, again)
+		}
+	}
+
+	// 5. StripANSI strips CSI, OSC (BEL/ST/unterminated), stray controls, preserves \n \r \t and UTF-8.
+	rawANSI := "你好\x1b[1;31mRED\x1b[0m\x1b]0;title\x07\x1b]52;c;YWJj\x1b\\\x00\x07\x7f\u009b\nline2\tcol\r\x1b]99;unterm"
+	wantANSI := "你好RED\nline2\tcol\r"
+	if got := StripANSI(rawANSI); got != wantANSI {
+		t.Fatalf("StripANSI = %q, want %q", got, wantANSI)
+	}
+	if got := StripANSI("plain 你好\n\t\r"); got != "plain 你好\n\t\r" {
+		t.Fatalf("StripANSI mutated clean text: %q", got)
+	}
+	if got := StripANSI("ok\x1b"); got != "ok" {
+		t.Fatalf("StripANSI trailing ESC = %q, want %q", got, "ok")
+	}
+}

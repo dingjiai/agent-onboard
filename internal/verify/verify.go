@@ -287,7 +287,7 @@ func runVerifyProbe(
 	if parseErr != nil {
 		return nil, parseErr
 	}
-	reply := redact.Redact(strings.TrimSpace(rawReply), apiKey)
+	reply := strings.TrimSpace(strings.ReplaceAll(redact.ScrubLogText(redact.StripANSI(rawReply), apiKey), "\r", ""))
 	if reply == "" {
 		reply = i18n.T("(已收到有效响应)", "(valid response received)")
 	}

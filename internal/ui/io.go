@@ -191,20 +191,24 @@ func (p *Printer) IsTTY() bool {
 	return p != nil && p.IsTTYFunc != nil && p.IsTTYFunc()
 }
 
+func scrubTerminalText(s string, secrets ...string) string {
+	return redact.ScrubLogText(redact.StripANSI(s), secrets...)
+}
+
 func (p *Printer) Printf(format string, args ...any) {
-	s := redact.ScrubLogText(fmt.Sprintf(format, args...), p.Secrets()...)
+	s := scrubTerminalText(fmt.Sprintf(format, args...), p.Secrets()...)
 	fmt.Fprint(p.Out, p.trimJustClearedLeadingNewline(s))
 }
 
 func (p *Printer) Println(args ...any) {
-	s := redact.ScrubLogText(fmt.Sprintln(args...), p.Secrets()...)
+	s := scrubTerminalText(fmt.Sprintln(args...), p.Secrets()...)
 	fmt.Fprint(p.Out, p.trimJustClearedLeadingNewline(s))
 }
 
 func (p *Printer) Banner(title, subtitle string) {
 	secrets := p.Secrets()
-	safeTitle := redact.ScrubLogText(title, secrets...)
-	safeSub := redact.ScrubLogText(subtitle, secrets...)
+	safeTitle := scrubTerminalText(title, secrets...)
+	safeSub := scrubTerminalText(subtitle, secrets...)
 	prefix := "\n"
 	if p.consumeJustCleared() {
 		prefix = ""
@@ -224,7 +228,7 @@ func (p *Printer) Banner(title, subtitle string) {
 }
 
 func (p *Printer) Step(index, total int, title string) {
-	header := fmt.Sprintf("[%d/%d] %s", index, total, redact.ScrubLogText(title, p.Secrets()...))
+	header := fmt.Sprintf("[%d/%d] %s", index, total, scrubTerminalText(title, p.Secrets()...))
 	prefix := "\n"
 	if p.consumeJustCleared() {
 		prefix = ""
@@ -238,7 +242,7 @@ func (p *Printer) Step(index, total int, title string) {
 }
 
 func (p *Printer) emitStatus(level, richPrefix, plainPrefix, msg string) {
-	redacted := p.trimJustClearedLeadingNewline(redact.ScrubLogText(msg, p.Secrets()...))
+	redacted := p.trimJustClearedLeadingNewline(scrubTerminalText(msg, p.Secrets()...))
 	if p.RichStyle() {
 		fmt.Fprintf(p.Out, "  %s %s\n", richPrefix, redacted)
 	} else {

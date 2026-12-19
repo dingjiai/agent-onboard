@@ -3,6 +3,7 @@ package cfgflow
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -54,26 +55,109 @@ type PrepareLoginResult struct {
 
 func (r *Runner) snapshotLiveProfileToVault(w config.Writer, authScope string) (bool, error) {
 	cfg := config.ReadLiveProfile(w)
-	if cfg == nil {
+	if cfg == nil || cfg.FromEnv {
 		return false, nil
 	}
 	if r.UI != nil {
 		r.UI.RegisterSecret(cfg.APIKey)
 	}
 	if err := profile.Save(r.AppHome, profile.SavedProfile{
-		AgentID:           authScope,
-		BaseURL:           cfg.BaseURL,
-		APIKey:            cfg.APIKey,
-		Model:             cfg.Model,
-		OpusModel:         cfg.OpusModel,
-		SonnetModel:       cfg.SonnetModel,
-		HaikuModel:        cfg.HaikuModel,
-		AuthMode:          cfg.AuthMode,
-		AllowInsecureHTTP: strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.BaseURL)), "http://"),
+		AgentID:     authScope,
+		BaseURL:     cfg.BaseURL,
+		APIKey:      cfg.APIKey,
+		Model:       cfg.Model,
+		OpusModel:   cfg.OpusModel,
+		SonnetModel: cfg.SonnetModel,
+		HaikuModel:  cfg.HaikuModel,
+		AuthMode:    cfg.AuthMode,
 	}); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+func capturePreLoginSnapshot(writer config.Writer, scope string, prevManaged []string) (*PreLoginSnapshot, []string, error) {
+	snap := &PreLoginSnapshot{scope: scope, prevManaged: prevManaged}
+	for _, tp := range config.OfficialLoginSnapshotPaths(writer) {
+		raw, existed, err := config.ReadOptional(tp)
+		if err != nil {
+			return nil, nil, err
+		}
+		snap.targets = append(snap.targets, fileSnap{path: tp, data: raw, existed: existed})
+	}
+	// Record target paths (e.g. ~/.claude.json) that did not exist prior to
+	// ApplyPresets so rollback removes newly created orphan files without ever
+	// whole-file overwriting a pre-existing runtime state file.
+	preAbsent := make([]string, 0, len(writer.TargetPaths()))
+	for _, tp := range writer.TargetPaths() {
+		if strings.TrimSpace(tp) == "" {
+			continue
+		}
+		alreadyTracked := false
+		for _, snapT := range snap.targets {
+			if fsutil.SamePath(snapT.path, tp) {
+				alreadyTracked = true
+				break
+			}
+		}
+		if alreadyTracked {
+			continue
+		}
+		if _, sErr := os.Stat(tp); os.IsNotExist(sErr) {
+			preAbsent = append(preAbsent, tp)
+		} else if sErr != nil {
+			return nil, nil, sErr
+		}
+	}
+	return snap, preAbsent, nil
+}
+
+func appendCreatedTargets(snap *PreLoginSnapshot, preAbsent, writtenPaths []string) error {
+	for _, wp := range writtenPaths {
+		for _, absent := range preAbsent {
+			if fsutil.SamePath(wp, absent) {
+				prepared, err := os.ReadFile(wp)
+				if err != nil {
+					return err
+				}
+				snap.targets = append(snap.targets, fileSnap{path: wp, prepared: prepared})
+				break
+			}
+		}
+	}
+	return nil
+}
+
+func restoreSnapshotFiles(snap *PreLoginSnapshot) error {
+	var errs []error
+	for i := len(snap.targets) - 1; i >= 0; i-- {
+		target := snap.targets[i]
+		if target.existed {
+			if err := fsutil.AtomicWriteFile(target.path, target.data, 0o600); err != nil {
+				errs = append(errs, fmt.Errorf(i18n.T("写回 %s 失败：%w", "failed to restore %s: %w"), target.path, err))
+			}
+			continue
+		}
+		if target.prepared != nil {
+			current, exists, err := config.ReadOptional(target.path)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if exists && !bytes.Equal(current, target.prepared) {
+				errs = append(errs, fmt.Errorf(i18n.T("登录期间 %s 已更改，已保留该文件", "%s changed during login; the file was retained"), target.path))
+				continue
+			}
+		}
+		if err := fsutil.RemoveFilePreservingSymlink(target.path); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if strings.EqualFold(filepath.Base(filepath.Dir(target.path)), "cache") {
+			_ = os.Remove(filepath.Dir(target.path))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // InspectAuth reads the current local AuthStatus for adapter without network I/O.
@@ -123,6 +207,10 @@ func (r *Runner) ActivateOfficialAuthWithWorkspace(_ context.Context, adapter ag
 				Fix:   []string{i18n.Tf("请先执行官方账号登录（如 agent-onboard login --agent %s）。", "Run official login first (e.g. `agent-onboard login --agent %s`).", meta.ID)},
 			}
 		}
+		curSnap, preAbsent, snapErr := capturePreLoginSnapshot(writer, scope, nil)
+		if snapErr != nil {
+			return snapErr
+		}
 		saved, sErr := r.snapshotLiveProfileToVault(writer, scope)
 		if sErr != nil {
 			return sErr
@@ -132,15 +220,26 @@ func (r *Runner) ActivateOfficialAuthWithWorkspace(_ context.Context, adapter ag
 		if pErr != nil {
 			return pErr
 		}
+		mutated := false
 		if prepRes != nil {
 			if len(prepRes.WrittenPaths) > 0 {
 				res.CleanedConflict = true
+				mutated = true
 			}
 			res.Warnings = append(res.Warnings, prepRes.Warnings...)
 		}
+		restoreIfMutated := func(cause error) error {
+			if !mutated {
+				return cause
+			}
+			if rbErr := restoreSnapshotFiles(curSnap); rbErr != nil {
+				return errors.Join(cause, rbErr)
+			}
+			return cause
+		}
 		stCfg, stErr := r.loadOrRecoverState()
 		if stErr != nil {
-			return stErr
+			return restoreIfMutated(stErr)
 		}
 		if stCfg != nil {
 			pRes, pErr := writer.ApplyPresets(config.PresetSyncOptions{
@@ -151,16 +250,20 @@ func (r *Runner) ActivateOfficialAuthWithWorkspace(_ context.Context, adapter ag
 				Managed:      stCfg.ScopeManagedPresets(scope),
 			})
 			if pErr != nil {
-				return pErr
+				return restoreIfMutated(pErr)
 			}
 			if pRes != nil && len(pRes.WrittenPaths) > 0 {
+				mutated = true
+				if err := appendCreatedTargets(curSnap, preAbsent, pRes.WrittenPaths); err != nil {
+					return restoreIfMutated(err)
+				}
 				res.PresetsApplied = true
 				res.Warnings = append(res.Warnings, pRes.Warnings...)
 				prevManaged := stCfg.ScopeManagedPresets(scope)
 				stCfg.SetScopeManagedPresets(scope, pRes.ManagedPresets)
 				if !slices.Equal(prevManaged, stCfg.ScopeManagedPresets(scope)) {
 					if saveErr := state.Save(r.AppHome, stCfg); saveErr != nil {
-						return saveErr
+						return restoreIfMutated(saveErr)
 					}
 				}
 			}
@@ -265,13 +368,9 @@ func (r *Runner) PrepareOfficialLoginWithWorkspace(adapter agent.Adapter, worksp
 		if err != nil {
 			return err
 		}
-		curSnap := &PreLoginSnapshot{scope: scope, prevManaged: stSnap.ScopeManagedPresets(scope)}
-		for _, tp := range config.OfficialLoginSnapshotPaths(writer) {
-			raw, existed, err := config.ReadOptional(tp)
-			if err != nil {
-				return err
-			}
-			curSnap.targets = append(curSnap.targets, fileSnap{path: tp, data: raw, existed: existed})
+		curSnap, preAbsent, err := capturePreLoginSnapshot(writer, scope, stSnap.ScopeManagedPresets(scope))
+		if err != nil {
+			return err
 		}
 		out.SavedToVault, err = r.snapshotLiveProfileToVault(writer, scope)
 		if err != nil {
@@ -287,31 +386,16 @@ func (r *Runner) PrepareOfficialLoginWithWorkspace(adapter agent.Adapter, worksp
 			}
 			out.Warnings = append(out.Warnings, prepRes.Warnings...)
 		}
-		if stSnap != nil {
-			// Record target paths (e.g. ~/.claude.json) that did not exist prior to
-			// ApplyPresets so RollbackOfficialLogin removes newly created orphan files
-			// without ever whole-file overwriting a pre-existing runtime state file.
-			preAbsent := make([]string, 0, len(writer.TargetPaths()))
-			for _, tp := range writer.TargetPaths() {
-				if strings.TrimSpace(tp) == "" {
-					continue
-				}
-				alreadyTracked := false
-				for _, snapT := range curSnap.targets {
-					if fsutil.SamePath(snapT.path, tp) {
-						alreadyTracked = true
-						break
-					}
-				}
-				if alreadyTracked {
-					continue
-				}
-				if _, sErr := os.Stat(tp); os.IsNotExist(sErr) {
-					preAbsent = append(preAbsent, tp)
-				} else if sErr != nil {
-					return sErr
-				}
+		restoreIfMutated := func(cause error) error {
+			if out.Snapshot == nil {
+				return cause
 			}
+			if rbErr := restoreSnapshotFiles(curSnap); rbErr != nil {
+				return errors.Join(cause, rbErr)
+			}
+			return cause
+		}
+		if stSnap != nil {
 			pRes, pErr := writer.ApplyPresets(config.PresetSyncOptions{
 				TargetOS:     r.targetOS(),
 				Locale:       i18n.Current(),
@@ -320,29 +404,20 @@ func (r *Runner) PrepareOfficialLoginWithWorkspace(adapter agent.Adapter, worksp
 				Managed:      stSnap.ScopeManagedPresets(scope),
 			})
 			if pErr != nil {
-				return pErr
+				return restoreIfMutated(pErr)
 			}
 			if pRes != nil && len(pRes.WrittenPaths) > 0 {
-				for _, wp := range pRes.WrittenPaths {
-					for _, absent := range preAbsent {
-						if fsutil.SamePath(wp, absent) {
-							prepared, err := os.ReadFile(wp)
-							if err != nil {
-								return err
-							}
-							curSnap.targets = append(curSnap.targets, fileSnap{path: wp, prepared: prepared})
-							break
-						}
-					}
-				}
 				out.PresetsApplied = true
 				out.Warnings = append(out.Warnings, pRes.Warnings...)
 				if out.Snapshot == nil {
 					out.Snapshot = curSnap
 				}
+				if err := appendCreatedTargets(curSnap, preAbsent, pRes.WrittenPaths); err != nil {
+					return restoreIfMutated(err)
+				}
 				stSnap.SetScopeManagedPresets(scope, pRes.ManagedPresets)
 				if saveErr := state.Save(r.AppHome, stSnap); saveErr != nil {
-					return saveErr
+					return restoreIfMutated(saveErr)
 				}
 			}
 		}
@@ -358,28 +433,8 @@ func (r *Runner) RollbackOfficialLogin(adapter agent.Adapter, snap *PreLoginSnap
 		return nil
 	}
 	return r.withLock(func() error {
-		for _, target := range snap.targets {
-			if target.existed {
-				if err := fsutil.AtomicWriteFile(target.path, target.data, 0o600); err != nil {
-					return fmt.Errorf(i18n.T("写回 %s 失败：%w", "failed to restore %s: %w"), target.path, err)
-				}
-				continue
-			}
-			if target.prepared != nil {
-				current, exists, err := config.ReadOptional(target.path)
-				if err != nil {
-					return err
-				}
-				if exists && !bytes.Equal(current, target.prepared) {
-					return fmt.Errorf(i18n.T("登录期间 %s 已更改，已保留该文件", "%s changed during login; the file was retained"), target.path)
-				}
-			}
-			if err := fsutil.RemoveFilePreservingSymlink(target.path); err != nil {
-				return err
-			}
-			if strings.EqualFold(filepath.Base(filepath.Dir(target.path)), "cache") {
-				_ = os.Remove(filepath.Dir(target.path))
-			}
+		if err := restoreSnapshotFiles(snap); err != nil {
+			return err
 		}
 		st, err := state.LoadReadOnly(r.AppHome, r.Version)
 		if err != nil {

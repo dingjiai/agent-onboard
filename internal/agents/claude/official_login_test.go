@@ -197,7 +197,8 @@ func TestClaudeCloudRoutingSwitchesAndCustomHeadersCleanup(t *testing.T) {
 	}
 
 	// Write must strip all 7 CLAUDE_CODE_USE_* switches, CLAUDE_CODE_SKIP_*_AUTH (sorted), apiKeyHelper/apiBaseUrl,
-	// and stale secondary model keys while preserving feature switches, ANTHROPIC_CUSTOM_HEADERS, and T4 advanced fields.
+	// stale secondary model keys, and ANTHROPIC_CUSTOM_HEADERS (origin changed from default official -> relay)
+	// while preserving feature switches and T4 advanced fields.
 	writeRes, err := w.Write(config.WriteOptions{
 		BaseURL: "https://relay.example.com",
 		APIKey:  "sk-ant-relay-key",
@@ -223,6 +224,9 @@ func TestClaudeCloudRoutingSwitchesAndCustomHeadersCleanup(t *testing.T) {
 			t.Fatalf("expected warning mentioning %s, got %v", topKey, writeRes.Warnings)
 		}
 	}
+	if !strings.Contains(joinedWarnings, "ANTHROPIC_CUSTOM_HEADERS") || strings.Contains(joinedWarnings, "X-Org: acme") {
+		t.Fatalf("expected warning mentioning ANTHROPIC_CUSTOM_HEADERS without leaking value, got %v", writeRes.Warnings)
+	}
 	raw, _ := os.ReadFile(settingsPath)
 	obj, _ := config.ParseJSONObject(raw, settingsFileName)
 	for _, topKey := range claudeTopConflictKeys {
@@ -240,6 +244,7 @@ func TestClaudeCloudRoutingSwitchesAndCustomHeadersCleanup(t *testing.T) {
 	for _, k := range append(append([]string(nil), claudeCloudRoutingEnvKeys...),
 		"CLAUDE_CODE_SKIP_BEDROCK_AUTH", "CLAUDE_CODE_SKIP_VERTEX_AUTH",
 		"CLAUDE_CODE_SUBAGENT_MODEL", "ANTHROPIC_SMALL_FAST_MODEL",
+		"ANTHROPIC_CUSTOM_HEADERS",
 	) {
 		if _, exists := env[k]; exists {
 			t.Fatalf("Write must clear %s, got %v", k, env)
@@ -250,11 +255,39 @@ func TestClaudeCloudRoutingSwitchesAndCustomHeadersCleanup(t *testing.T) {
 		"CLAUDE_CODE_SKIP_PROMPT_HISTORY",
 		"ANTHROPIC_DEFAULT_OPUS_MODEL_NAME",
 		"ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION",
-		"ANTHROPIC_CUSTOM_HEADERS",
 	} {
 		if _, exists := env[preservedEnv]; !exists {
 			t.Fatalf("Write must preserve %s, got %v", preservedEnv, env)
 		}
+	}
+
+	// Same-origin Write preserves ANTHROPIC_CUSTOM_HEADERS; cross-origin Provider A -> Provider B clears it.
+	if err := os.WriteFile(settingsPath, []byte(`{"env":{"ANTHROPIC_BASE_URL":"https://relay-a.example.com","ANTHROPIC_CUSTOM_HEADERS":"Authorization: Bearer old-a"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sameRes, err := w.Write(config.WriteOptions{BaseURL: "https://relay-a.example.com/v1", APIKey: "sk-a-2", Model: "claude-sonnet-4-5"})
+	if err != nil {
+		t.Fatalf("same-origin Write failed: %v", err)
+	}
+	rawSame, _ := os.ReadFile(settingsPath)
+	objSame, _ := config.ParseJSONObject(rawSame, settingsFileName)
+	envSame, _ := objSame["env"].(map[string]any)
+	if envSame["ANTHROPIC_CUSTOM_HEADERS"] != "Authorization: Bearer old-a" || strings.Contains(strings.Join(sameRes.Warnings, "\n"), "ANTHROPIC_CUSTOM_HEADERS") {
+		t.Fatalf("same-origin Write must preserve ANTHROPIC_CUSTOM_HEADERS without warning, got env=%v warnings=%v", envSame, sameRes.Warnings)
+	}
+	diffRes, err := w.Write(config.WriteOptions{BaseURL: "https://relay-b.example.com", APIKey: "sk-b", Model: "claude-sonnet-4-5"})
+	if err != nil {
+		t.Fatalf("cross-origin Write failed: %v", err)
+	}
+	rawDiff, _ := os.ReadFile(settingsPath)
+	objDiff, _ := config.ParseJSONObject(rawDiff, settingsFileName)
+	envDiff, _ := objDiff["env"].(map[string]any)
+	if _, exists := envDiff["ANTHROPIC_CUSTOM_HEADERS"]; exists {
+		t.Fatalf("cross-origin Write must clear ANTHROPIC_CUSTOM_HEADERS, got %v", envDiff)
+	}
+	diffWarn := strings.Join(diffRes.Warnings, "\n")
+	if !strings.Contains(diffWarn, "ANTHROPIC_CUSTOM_HEADERS") || strings.Contains(diffWarn, "old-a") {
+		t.Fatalf("cross-origin Write must warn about ANTHROPIC_CUSTOM_HEADERS without leaking value, got %v", diffRes.Warnings)
 	}
 
 	// Direct PrepareOfficialLogin (without Write running first) must clean all 7 CLAUDE_CODE_USE_*,

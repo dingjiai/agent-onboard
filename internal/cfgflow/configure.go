@@ -143,7 +143,7 @@ func resolveEffectiveAuthMode(meta agent.Meta, explicit, baseURL string, saved *
 
 func (r *Runner) loadReusableProfile(adapter agent.Adapter, w config.Writer) (*config.CurrentConfig, bool) {
 	if live := config.ReadLiveProfile(w); live != nil {
-		return live, strings.HasPrefix(strings.ToLower(strings.TrimSpace(live.BaseURL)), "http://")
+		return live, false
 	}
 	if adapter != nil {
 		if prof, err := profile.Load(r.AppHome, agent.AuthScope(adapter)); err == nil && prof != nil {
@@ -468,7 +468,7 @@ func (r *Runner) commitOfflineConfiguration(
 		AgentID: scope, BaseURL: effectiveBaseURL,
 		APIKey: strings.TrimSpace(writeOpts.APIKey), Model: strings.TrimSpace(writeOpts.Model),
 		OpusModel: strings.TrimSpace(writeOpts.OpusModel), SonnetModel: strings.TrimSpace(writeOpts.SonnetModel), HaikuModel: strings.TrimSpace(writeOpts.HaikuModel),
-		AuthMode: writeOpts.AuthMode, AllowInsecureHTTP: strings.HasPrefix(strings.ToLower(effectiveBaseURL), "http://"),
+		AuthMode: writeOpts.AuthMode,
 	}); err != nil {
 		return nil, fmt.Errorf(i18n.T("配置已写入，但保存密钥保险箱失败：%w", "config written, but failed to save profile vault: %w"), err)
 	}

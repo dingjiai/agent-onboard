@@ -590,18 +590,25 @@ func buildGatewayModelEntry(existingDoc map[string]any, modelID string) map[stri
 	return entry
 }
 
-func (w *AntigravityWriter) resolveKeyAndURL() (apiKey, baseURL string, err error) {
-	apiKey, baseURL, _, err = readManagedEnvFile(w.envPath())
+func (w *AntigravityWriter) resolveKeyAndURL() (apiKey, baseURL string, fromEnv bool, err error) {
+	fileKey, fileBase, _, err := readManagedEnvFile(w.envPath())
 	if err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
-	if strings.TrimSpace(apiKey) == "" {
-		apiKey = w.lookupEnv(envKeyAPIKey)
+	fileKey, fileBase = strings.TrimSpace(fileKey), strings.TrimSpace(fileBase)
+	baseURL = fileBase
+	if fileKey != "" {
+		apiKey = fileKey
+	} else if fileBase == "" || config.SameOrigin(fileBase, DefaultBaseURL) {
+		if envKey := strings.TrimSpace(w.lookupEnv(envKeyAPIKey)); envKey != "" {
+			apiKey = envKey
+			fromEnv = true
+		}
 	}
-	if strings.TrimSpace(baseURL) == "" {
-		baseURL = w.lookupEnv(envKeyBaseURL)
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(w.lookupEnv(envKeyBaseURL))
 	}
-	return strings.TrimSpace(apiKey), strings.TrimSpace(baseURL), nil
+	return apiKey, baseURL, fromEnv, nil
 }
 
 // ReadLiveProfile returns the active API key profile or (nil, nil) when not in API Key mode.
@@ -628,7 +635,7 @@ func (w *AntigravityWriter) ReadLiveProfile() (*config.CurrentConfig, error) {
 	if !strings.EqualFold(strings.TrimSpace(provider), providerValueGemini) {
 		return nil, nil
 	}
-	apiKey, baseURL, err := w.resolveKeyAndURL()
+	apiKey, baseURL, fromEnv, err := w.resolveKeyAndURL()
 	if err != nil || apiKey == "" {
 		return nil, err
 	}
@@ -636,7 +643,7 @@ func (w *AntigravityWriter) ReadLiveProfile() (*config.CurrentConfig, error) {
 		baseURL = DefaultBaseURL
 	}
 	model, _ := settings["model"].(string)
-	return &config.CurrentConfig{BaseURL: baseURL, APIKey: apiKey, Model: strings.TrimSpace(model), AuthMode: config.AuthModeXAPIKey}, nil
+	return &config.CurrentConfig{BaseURL: baseURL, APIKey: apiKey, Model: strings.TrimSpace(model), AuthMode: config.AuthModeXAPIKey, FromEnv: fromEnv}, nil
 }
 
 // ReadCurrent returns the active API Key config for `verify`, or a structured *ui.UserError.
@@ -710,7 +717,7 @@ func (w *AntigravityWriter) InspectAuth() (config.AuthStatus, error) {
 	model, _ := settings["model"].(string)
 	model = strings.TrimSpace(model)
 	if legacyGemini {
-		apiKey, baseURL, rErr := w.resolveKeyAndURL()
+		apiKey, baseURL, _, rErr := w.resolveKeyAndURL()
 		if rErr != nil {
 			return config.AuthStatus{}, rErr
 		}

@@ -36,44 +36,189 @@ BIN_DIR="${APP_HOME}/bin"
 BIN_PATH="${BIN_DIR}/agent-onboard"
 
 is_safe_url() {
-  case "$1" in
-    https://*) return 0 ;;
-    http://127.0.0.1|http://127.0.0.1:*|http://127.0.0.1/*|http://localhost|http://localhost:*|http://localhost/*|http://\[::1\]|http://\[::1\]:*|http://\[::1\]/*)
-      [ "$ALLOW_LOCAL_HTTP" = "1" ] && return 0 ;;
+  _u="$1"
+  _u_allow="${2:-$ALLOW_LOCAL_HTTP}"
+  case "$_u" in
+    ""|*[[:space:]]*|*[[:cntrl:]]*) return 1 ;;
   esac
-  return 1
+  case "$_u" in
+    https://*)
+      _u_scheme='https'
+      _u_rest="${_u#https://}"
+      ;;
+    http://*)
+      [ "$_u_allow" = "1" ] || return 1
+      _u_scheme='http'
+      _u_rest="${_u#http://}"
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+  _u_auth="${_u_rest%%[/?#]*}"
+  case "$_u_auth" in
+    ""|*@*|*\\*) return 1 ;;
+  esac
+  _u_host=""
+  _u_port=""
+  case "$_u_auth" in
+    \[*\]:*)
+      _u_host="${_u_auth%%\]:*}]"
+      _u_port="${_u_auth#*\]:}"
+      ;;
+    \[*\])
+      _u_host="$_u_auth"
+      ;;
+    \[*)
+      return 1
+      ;;
+    *:*)
+      _u_host="${_u_auth%%:*}"
+      _u_port="${_u_auth#*:}"
+      ;;
+    *)
+      _u_host="$_u_auth"
+      ;;
+  esac
+  [ -n "$_u_host" ] || return 1
+  if [ -n "$_u_port" ]; then
+    case "$_u_port" in
+      0*|*[!0-9]*) return 1 ;;
+    esac
+    [ "${#_u_port}" -le 5 ] && [ "$_u_port" -le 65535 ] || return 1
+  elif [ "$_u_auth" != "$_u_host" ]; then
+    return 1
+  fi
+  if [ "$_u_scheme" = "http" ]; then
+    case "$_u_host" in
+      127.0.0.1|localhost|\[::1\]) return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
+  case "$_u_host" in
+    \[*\])
+      _u_inner="${_u_host#\[}"
+      _u_inner="${_u_inner%\]}"
+      case "$_u_inner" in
+        ""|*\[*|*\]*|*[!0-9A-Fa-f:.]*) return 1 ;;
+      esac
+      ;;
+    *)
+      case "$_u_host" in
+        *\[*|*\]*|*:*) return 1 ;;
+      esac
+      ;;
+  esac
+  return 0
+}
+
+is_stable_semver() {
+  printf '%s\n' "$1" | LC_ALL=C awk '/^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/{ok=1} END{exit !(NR==1 && ok)}'
+}
+
+check_not_downgrade() {
+  _c_remote="$1"
+  _c_inst="$2"
+  # Returns 0 if remote >= installed, 1 if downgrade, 2 if installed is not valid SemVer 2.0.0.
+  LC_ALL=C awk -v r="$_c_remote" -v i="$_c_inst" '
+    function cmp_num(a, b) {
+      if (length(a) < length(b)) return -1
+      if (length(a) > length(b)) return 1
+      if (a < b) return -1
+      if (a > b) return 1
+      return 0
+    }
+    function valid_pre(s,    parts, n, k, id) {
+      if (s == "") return 1
+      n = split(s, parts, ".")
+      for (k = 1; k <= n; k++) {
+        id = parts[k]
+        if (id == "" || id !~ /^[0-9A-Za-z-]+$/) return 0
+        if (id ~ /^[0-9]+$/ && length(id) > 1 && substr(id, 1, 1) == "0") return 0
+      }
+      return 1
+    }
+    function valid_bld(s,    parts, n, k, id) {
+      if (s == "") return 1
+      n = split(s, parts, ".")
+      for (k = 1; k <= n; k++) {
+        id = parts[k]
+        if (id == "" || id !~ /^[0-9A-Za-z-]+$/) return 0
+      }
+      return 1
+    }
+    BEGIN {
+      if (i !~ /^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/) exit 2
+      sub(/^v/, "", r)
+      sub(/^v/, "", i)
+      bld = ""
+      p = index(i, "+")
+      if (p > 0) { bld = substr(i, p + 1); i = substr(i, 1, p - 1) }
+      pre = ""
+      p = index(i, "-")
+      if (p > 0) { pre = substr(i, p + 1); i = substr(i, 1, p - 1) }
+      if (!valid_pre(pre) || !valid_bld(bld)) exit 2
+      split(r, ra, ".")
+      split(i, ia, ".")
+      for (k = 1; k <= 3; k++) {
+        c = cmp_num(ra[k], ia[k])
+        if (c < 0) exit 1
+        if (c > 0) exit 0
+      }
+      # remote is strictly stable (no prerelease), so equal M.m.p is always >= installed.
+      exit 0
+    }
+  '
 }
 
 ALLOW_LOCAL_HTTP=0
-CUSTOM_MIRROR=$(printf '%s' "${AGENT_ONBOARD_MIRROR:-}" | sed 's:/*$::')
+RAW_MIRROR="${AGENT_ONBOARD_MIRROR:-}"
+case "$RAW_MIRROR" in
+  *[[:space:]]*|*[[:cntrl:]]*) err "Rejected insecure AGENT_ONBOARD_MIRROR '$RAW_MIRROR' (https:// required)." ;;
+esac
+CUSTOM_MIRROR=$(printf '%s' "$RAW_MIRROR" | sed 's:/*$::')
 if [ -n "$CUSTOM_MIRROR" ]; then
-  ALLOW_LOCAL_HTTP=1
-  is_safe_url "$CUSTOM_MIRROR" || err "Rejected insecure AGENT_ONBOARD_MIRROR '$CUSTOM_MIRROR' (https:// required)."
-  case "$CUSTOM_MIRROR" in https://*) ALLOW_LOCAL_HTTP=0 ;; esac
-  MANIFEST_URLS="${CUSTOM_MIRROR}/manifest.json"
+  if is_safe_url "$CUSTOM_MIRROR" 0; then
+    ALLOW_LOCAL_HTTP=0
+  elif is_safe_url "$CUSTOM_MIRROR" 1; then
+    ALLOW_LOCAL_HTTP=1
+  else
+    err "Rejected insecure AGENT_ONBOARD_MIRROR '$CUSTOM_MIRROR' (https:// required)."
+  fi
+fi
+
+if command -v curl >/dev/null 2>&1; then
+  DL_TOOL='curl'
+elif command -v wget >/dev/null 2>&1; then
+  if wget --help 2>&1 | grep -q -- '--https-only'; then
+    DL_TOOL='wget'
+  elif [ "$ALLOW_LOCAL_HTTP" != "1" ]; then
+    err "wget lacks --https-only support (e.g., BusyBox wget). Please install curl to enforce HTTPS redirects and retry."
+  else
+    DL_TOOL='wget-local-only'
+  fi
 else
-  MANIFEST_URLS="${PRIMARY_BASE}/manifest.json https://github.com/${REPO}/releases/latest/download/manifest.json"
+  err "Neither curl nor wget is installed."
 fi
 
 http_get() {
   is_safe_url "$1" || return 1
-  if command -v curl >/dev/null 2>&1; then
+  if [ "$DL_TOOL" = "curl" ]; then
     case "$1" in
-      https://*) curl -fsSL --connect-timeout 15 --max-time 120 --proto '=https' --proto-redir '=https' -o "$2" "$1" ;;
-      *)         curl -fsSL --connect-timeout 15 --max-time 120 -o "$2" "$1" ;;
-    esac
-  elif command -v wget >/dev/null 2>&1; then
-    case "$1" in
-      https://*)
-        if wget --help 2>&1 | grep -q -- '--https-only'; then
-          wget -q --https-only --timeout=30 -O "$2" "$1"
-        else
-          wget -q --timeout=30 -O "$2" "$1"
-        fi ;;
-      *) wget -q --timeout=30 -O "$2" "$1" ;;
+      https://*) curl -g -fsSL --connect-timeout 15 --max-time 120 --proto '=https' --proto-redir '=https' -o "$2" -- "$1" ;;
+      *)         curl -g -fsSL --connect-timeout 15 --max-time 120 --proto '=http,https' --proto-redir '=https' -o "$2" -- "$1" ;;
     esac
   else
-    err "Neither curl nor wget is installed."
+    case "$1" in
+      https://*)
+        if [ "$DL_TOOL" = "wget" ]; then
+          wget -q --https-only --timeout=30 -O "$2" -- "$1"
+        else
+          printf 'Error: wget lacks --https-only support; refusing https:// fetch. Please install curl.\n' >&2
+          return 1
+        fi ;;
+      *) wget -q --timeout=30 -O "$2" -- "$1" ;;
+    esac
   fi
 }
 
@@ -98,9 +243,13 @@ trap cleanup EXIT INT TERM
 say "Installing agent-onboard CLI (${PLATFORM})..."
 MANIFEST_FILE="${TMP_DIR}/manifest.json"
 MANIFEST_OK=0
-for murl in $MANIFEST_URLS; do
-  http_get "$murl" "$MANIFEST_FILE" 2>/dev/null && { MANIFEST_OK=1; break; }
-done
+if [ -n "$CUSTOM_MIRROR" ]; then
+  http_get "${CUSTOM_MIRROR}/manifest.json" "$MANIFEST_FILE" 2>/dev/null && MANIFEST_OK=1
+else
+  for murl in "${PRIMARY_BASE}/manifest.json" "https://github.com/${REPO}/releases/latest/download/manifest.json"; do
+    http_get "$murl" "$MANIFEST_FILE" 2>/dev/null && { MANIFEST_OK=1; break; }
+  done
+fi
 [ "$MANIFEST_OK" = "1" ] || err "Failed to fetch manifest.json from all sources."
 
 if command -v python3 >/dev/null 2>&1; then
@@ -109,13 +258,15 @@ import json, sys
 try:
     with open(sys.argv[1], 'r', encoding='utf-8') as f:
         d = json.load(f)
-    ver = d.get('version') or ''
+    ver = d.get('version') if d.get('version') is not None else ''
     t = (d.get('artifacts') or {}).get(sys.argv[2]) or {}
-    url = t.get('url') or ''
-    sha = (t.get('sha256') or '').lower()
+    url = t.get('url') if t.get('url') is not None else ''
+    sha = t.get('sha256') if t.get('sha256') is not None else ''
+    if not all(isinstance(x, str) and '\n' not in x and '\r' not in x for x in (ver, url, sha)):
+        raise ValueError('invalid manifest field')
     print(ver)
     print(url)
-    print(sha)
+    print(sha.lower())
 except Exception:
     print('')
     print('')
@@ -124,7 +275,10 @@ PYEOF
   )
 elif command -v jq >/dev/null 2>&1; then
   PARSED=$(jq -r --arg p "$PLATFORM" '
-    [(.version // ""), (.artifacts[$p].url // ""), ((.artifacts[$p].sha256 // "") | ascii_downcase)] | join("\n")
+    (.version // "") as $v | (.artifacts[$p].url // "") as $u | (.artifacts[$p].sha256 // "") as $s |
+    if ([$v, $u, $s] | all(type == "string" and (contains("\n") | not) and (contains("\r") | not)))
+    then [$v, $u, ($s | ascii_downcase)] | join("\n")
+    else "\n\n" end
   ' "$MANIFEST_FILE" 2>/dev/null || printf '\n\n\n')
 else
   PARSED=$(awk -v plat="$PLATFORM" '
@@ -173,12 +327,35 @@ else
     END { printf "%s\n%s\n%s\n", ver, url, sha }
   ' "$MANIFEST_FILE")
 fi
+LINE_COUNT=$(printf '%s\n' "$PARSED" | wc -l | tr -d '[:space:]')
+[ "$LINE_COUNT" -eq 3 ] || err "Malformed manifest.json response (unexpected field count)."
 VERSION=$(printf '%s\n' "$PARSED" | sed -n '1p')
 ART_URL=$(printf '%s\n' "$PARSED" | sed -n '2p')
 EXPECTED_SHA=$(printf '%s\n' "$PARSED" | sed -n '3p')
 
+is_stable_semver "$VERSION" || err "Refusing invalid or non-stable manifest version '${VERSION}' (expected vMAJOR.MINOR.PATCH)."
 [ -n "$ART_URL" ] || err "No download URL found for ${PLATFORM} in manifest.json."
 [ "${#EXPECTED_SHA}" -eq 64 ] && [ -z "$(printf '%s' "$EXPECTED_SHA" | tr -d '0-9a-f')" ] || err "Invalid SHA-256 digest '${EXPECTED_SHA}' for ${PLATFORM}."
+
+if [ -f "$BIN_PATH" ] && [ -x "$BIN_PATH" ]; then
+  INSTALLED_VER=""
+  if INSTALLED_OUT=$("$BIN_PATH" --version 2>/dev/null); then
+    INSTALLED_VER=$(printf '%s\n' "$INSTALLED_OUT" | LC_ALL=C awk '/^agent-onboard[ \t]+[^ \t(]+/{sub(/\(.*/, "", $2); print $2; exit}')
+  fi
+  if [ -n "$INSTALLED_VER" ]; then
+    case "$INSTALLED_VER" in
+      dev|*-dev) ;;
+      *)
+        CMP_RC=0
+        check_not_downgrade "$VERSION" "$INSTALLED_VER" || CMP_RC=$?
+        if [ "$CMP_RC" -eq 1 ]; then
+          err "Refusing to downgrade installed agent-onboard (${INSTALLED_VER}) to older manifest version '${VERSION}'."
+        elif [ "$CMP_RC" -ne 0 ]; then
+          err "Installed agent-onboard reported unrecognized version '${INSTALLED_VER}'; refusing overwrite."
+        fi ;;
+    esac
+  fi
+fi
 
 mkdir -p "$BIN_DIR"
 PART_FILE="${BIN_DIR}/.agent-onboard.$$.part"

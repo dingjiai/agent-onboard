@@ -41,15 +41,21 @@ func CommitFiles(files []StagedWrite) (*WriteResult, error) {
 		applied      []appliedWrite
 		writtenPaths []string
 	)
-	rollbackApplied := func() {
+	rollbackApplied := func() error {
+		var errs []error
 		for i := len(applied) - 1; i >= 0; i-- {
 			item := applied[i]
 			if item.origExisted {
-				_ = writeAtomicFn(item.path, item.origData, 0o600)
+				if rbErr := writeAtomicFn(item.path, item.origData, 0o600); rbErr != nil {
+					errs = append(errs, fmt.Errorf(i18n.T("回滚恢复 %s 失败：%w", "failed to roll back %s: %w"), item.path, rbErr))
+				}
 			} else {
-				_ = fsutil.RemoveFilePreservingSymlink(item.path)
+				if rbErr := fsutil.RemoveFilePreservingSymlink(item.path); rbErr != nil {
+					errs = append(errs, fmt.Errorf(i18n.T("回滚删除 %s 失败：%w", "failed to remove %s during rollback: %w"), item.path, rbErr))
+				}
 			}
 		}
+		return errors.Join(errs...)
 	}
 
 	for _, f := range files {
@@ -59,8 +65,11 @@ func CommitFiles(files []StagedWrite) (*WriteResult, error) {
 		if f.Delete {
 			if f.OrigExisted {
 				if err := fsutil.RemoveFilePreservingSymlink(f.TargetPath); err != nil {
-					rollbackApplied()
-					return nil, fmt.Errorf(i18n.T("移除配置文件 %s 失败：%w", "failed to remove config file %s: %w"), f.TargetPath, err)
+					baseErr := fmt.Errorf(i18n.T("移除配置文件 %s 失败：%w", "failed to remove config file %s: %w"), f.TargetPath, err)
+					if rbErr := rollbackApplied(); rbErr != nil {
+						return nil, errors.Join(baseErr, rbErr)
+					}
+					return nil, baseErr
 				}
 				applied = append(applied, appliedWrite{
 					path:        f.TargetPath,
@@ -72,8 +81,11 @@ func CommitFiles(files []StagedWrite) (*WriteResult, error) {
 			continue
 		}
 		if err := writeAtomicFn(f.TargetPath, f.NewData, 0o600); err != nil {
-			rollbackApplied()
-			return nil, fmt.Errorf(i18n.T("写入配置文件 %s 失败：%w", "failed to write config file %s: %w"), f.TargetPath, err)
+			baseErr := fmt.Errorf(i18n.T("写入配置文件 %s 失败：%w", "failed to write config file %s: %w"), f.TargetPath, err)
+			if rbErr := rollbackApplied(); rbErr != nil {
+				return nil, errors.Join(baseErr, rbErr)
+			}
+			return nil, baseErr
 		}
 		applied = append(applied, appliedWrite{
 			path:        f.TargetPath,

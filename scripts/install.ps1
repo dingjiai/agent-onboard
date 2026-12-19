@@ -41,7 +41,7 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
 
     function Test-LoopbackHttpUrl {
         param([string]$Url)
-        if (-not $Url) { return $false }
+        if (-not $Url -or ($Url -match '[\s\x00-\x1f\x7f]')) { return $false }
         if ($Url -notmatch '^http://(127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?(/|$)') {
             return $false
         }
@@ -50,6 +50,160 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
             if ($p -lt 1 -or $p -gt 65535) { return $false }
         }
         return $true
+    }
+
+    function Test-SafeHttpsUrl {
+        param([string]$Url)
+        if (-not $Url -or ($Url -match '[\s\x00-\x1f\x7f]')) { return $false }
+        if ($Url -notmatch '^https://([^/?#\\]+)(?:[/?#]|$)') { return $false }
+        $auth = $Matches[1]
+        if (-not $auth -or ($auth -match '[@\\]') -or ($auth -match ':$')) { return $false }
+        if ($auth -match '^\[([^\]]+)\](?::([1-9][0-9]{0,4}))?$') {
+            if ($Matches[2] -and ([int]$Matches[2] -gt 65535)) { return $false }
+            return ($Matches[1] -match '^[0-9A-Fa-f:.]+$')
+        }
+        if ($auth -match '^[^:\[\]\s]+(?::([1-9][0-9]{0,4}))?$') {
+            if ($Matches[1] -and ([int]$Matches[1] -gt 65535)) { return $false }
+            return $true
+        }
+        return $false
+    }
+
+    function Invoke-WebRequestSafe {
+        param(
+            [Parameter(Mandatory = $true)][string]$Uri,
+            [Parameter(Mandatory = $true)][int]$TimeoutSec,
+            [Parameter(Mandatory = $true)][bool]$AllowLocalHttp,
+            [string]$OutFile = '',
+            [switch]$NoProxy
+        )
+        $maxHops = 10
+        $initialHttps = ($Uri -match '^https://')
+        $curUrl = $Uri
+        for ($hop = 0; $hop -le $maxHops; $hop++) {
+            if ($initialHttps) {
+                if (-not (Test-SafeHttpsUrl $curUrl)) {
+                    throw "Blocked insecure HTTPS->HTTP redirect downgrade ($Uri -> $curUrl)."
+                }
+            } elseif (-not (Test-SafeHttpsUrl $curUrl) -and -not ($AllowLocalHttp -and (Test-LoopbackHttpUrl $curUrl))) {
+                throw "Blocked insecure redirect target ($Uri -> $curUrl)."
+            }
+
+            $reqParams = @{
+                Uri                = $curUrl
+                TimeoutSec         = $TimeoutSec
+                MaximumRedirection = 0
+                ErrorAction        = 'SilentlyContinue'
+                ErrorVariable      = 'iwrErr'
+            }
+            if ($PSVersionTable.PSVersion.Major -lt 6) { $reqParams['UseBasicParsing'] = $true }
+            if ($NoProxy) { $reqParams['NoProxy'] = $true }
+            if ($OutFile) {
+                $reqParams['OutFile'] = $OutFile
+                $reqParams['PassThru'] = $true
+            }
+
+            $iwrErr = $null
+            $resp = $null
+            $caughtErr = $null
+            try {
+                $resp = Invoke-WebRequest @reqParams
+            } catch {
+                $caughtErr = $_
+            }
+
+            $statusCode = 0
+            $headersObj = $null
+            if ($null -ne $resp) {
+                $scRaw = Get-Prop $resp 'StatusCode'
+                if ($null -ne $scRaw) { try { $statusCode = [int]$scRaw } catch { $statusCode = 0 } }
+                $headersObj = Get-Prop $resp 'Headers'
+            } else {
+                $errRecord = if ($null -ne $caughtErr) { $caughtErr } elseif ($iwrErr -and $iwrErr.Count -gt 0) { $iwrErr[0] } else { $null }
+                if ($null -ne $errRecord) {
+                    $er = Get-Prop (Get-Prop $errRecord 'Exception') 'Response'
+                    if ($null -ne $er) {
+                        $scRaw = Get-Prop $er 'StatusCode'
+                        if ($null -ne $scRaw) { try { $statusCode = [int]$scRaw } catch { $statusCode = 0 } }
+                        $headersObj = Get-Prop $er 'Headers'
+                    } else {
+                        throw $errRecord
+                    }
+                }
+            }
+
+            if ($statusCode -in @(301, 302, 303, 307, 308)) {
+                if ($OutFile -and (Test-Path -LiteralPath $OutFile)) {
+                    Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+                }
+                if ($hop -ge $maxHops) {
+                    throw "Too many redirects (exceeded $maxHops hops) for $Uri."
+                }
+                $rawLoc = $null
+                if ($null -ne $headersObj) {
+                    try { $rawLoc = $headersObj['Location'] } catch { $rawLoc = $null }
+                    if (-not $rawLoc) {
+                        $locProp = Get-Prop $headersObj 'Location'
+                        if ($null -ne $locProp) { $rawLoc = $locProp }
+                    }
+                }
+                if ($rawLoc -is [array]) {
+                    $rawLoc = if ($rawLoc.Count -gt 0) { $rawLoc[0] } else { $null }
+                }
+                $locStr = if ($null -ne $rawLoc) { "$rawLoc" -replace '^\s+|\s+$', '' } else { '' }
+                if (-not $locStr -or ($locStr -match '[\s\x00-\x1f\x7f]')) {
+                    throw "Invalid redirect Location header from $curUrl."
+                }
+                $nextUrl = ''
+                if ($locStr -match '^[A-Za-z][A-Za-z0-9+.-]*:') {
+                    $nextUrl = $locStr
+                } elseif ($curUrl -match '^(https?)://([^/?#]+)(.*)$') {
+                    $bScheme = $Matches[1]
+                    $bAuth = $Matches[2]
+                    $bRest = $Matches[3]
+                    $bOrigin = "${bScheme}://${bAuth}"
+                    if ($locStr -match '^//') {
+                        $nextUrl = "${bScheme}:$locStr"
+                    } elseif ($locStr -match '^/') {
+                        $nextUrl = "$bOrigin$locStr"
+                    } elseif ($locStr -match '^\?') {
+                        $bPath = $bRest -replace '[?#].*$', ''
+                        if (-not $bPath) { $bPath = '/' }
+                        $nextUrl = "$bOrigin$bPath$locStr"
+                    } else {
+                        $bPath = $bRest -replace '[?#].*$', ''
+                        if (-not $bPath) { $bPath = '/' }
+                        $bDir = if ($bPath -match '^(.*/)') { $Matches[1] } else { '/' }
+                        $lPath = $locStr -replace '[?#].*$', ''
+                        $lTail = $locStr.Substring($lPath.Length)
+                        $normSegs = @()
+                        foreach ($seg in @("$bDir$lPath" -split '/')) {
+                            if ($seg -eq '' -or $seg -eq '.') { continue }
+                            if ($seg -eq '..') {
+                                if ($normSegs.Count -le 1) { $normSegs = @() } else { $normSegs = @($normSegs[0..($normSegs.Count - 2)]) }
+                            } else {
+                                $normSegs += $seg
+                            }
+                        }
+                        $joined = '/' + ($normSegs -join '/')
+                        if ($lPath.EndsWith('/') -and -not $joined.EndsWith('/')) { $joined += '/' }
+                        $nextUrl = "$bOrigin$joined$lTail"
+                    }
+                }
+                if (-not $nextUrl) {
+                    throw "Invalid redirect Location '$locStr' from $curUrl."
+                }
+                $curUrl = $nextUrl
+                continue
+            }
+
+            if ($null -ne $caughtErr) { throw $caughtErr }
+            if ($null -eq $resp) {
+                if ($iwrErr -and $iwrErr.Count -gt 0) { throw $iwrErr[0] }
+                throw "Empty HTTP response from $curUrl."
+            }
+            return $resp
+        }
     }
 
     function Assert-SafeResponseUri {
@@ -72,12 +226,12 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         }
         if (-not $finalUri) { return }
         if ($RequestedUrl -match '^https://') {
-            if ($finalUri -notmatch '^https://') {
+            if ($finalUri -notmatch '^https://' -or $finalUri -match '^https://[^/?#]*[@\\]') {
                 throw "Blocked insecure HTTPS->HTTP redirect downgrade ($RequestedUrl -> $finalUri)."
             }
             return
         }
-        if ($finalUri -match '^https://') { return }
+        if ($finalUri -match '^https://' -and $finalUri -notmatch '^https://[^/?#]*[@\\]') { return }
         if ($AllowLocalHttp -and (Test-LoopbackHttpUrl $finalUri)) { return }
         throw "Blocked insecure redirect target ($RequestedUrl -> $finalUri)."
     }
@@ -359,7 +513,7 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         if ($Url -match '^https://') {
             $curlArgs += @('--proto', '=https', '--proto-redir', '=https')
         } else {
-            $curlArgs += @('--proto', '=http,https', '--proto-redir', '=http,https')
+            $curlArgs += @('--proto', '=http,https', '--proto-redir', '=https')
         }
         if ($OutFile) {
             $curlArgs += @('-o', $OutFile)
@@ -467,7 +621,7 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         $allowed = @()
         $rejected = @()
         foreach ($u in $rawUrls) {
-            $isHttps = ($u -match '^https://')
+            $isHttps = (Test-SafeHttpsUrl $u)
             $isAllowedLocal = ($AllowLocalHttp -and (Test-LoopbackHttpUrl $u))
             if ($isHttps -or $isAllowedLocal) { $allowed += $u } else { $rejected += $u }
         }
@@ -507,11 +661,9 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
                                 $null = Invoke-CurlDirect -CurlPath $NetState['CurlExe'] -Url $url -MaxTime $TimeoutSec -OutFile $OutFileName
                                 $inNetCall = $false
                             } else {
-                                $dlParams = @{ Uri = $url; OutFile = $OutFileName; PassThru = $true; TimeoutSec = $TimeoutSec }
-                                if ($PSVersionTable.PSVersion.Major -lt 6) { $dlParams['UseBasicParsing'] = $true }
-                                if ($NetState['DirectMode'] -eq 'noproxy') { $dlParams['NoProxy'] = $true }
+                                $noProxyFlag = ($NetState['DirectMode'] -eq 'noproxy')
                                 $inNetCall = $true
-                                $dlResp = Invoke-WebRequest @dlParams
+                                $dlResp = Invoke-WebRequestSafe -Uri $url -TimeoutSec $TimeoutSec -AllowLocalHttp $AllowLocalHttp -OutFile $OutFileName -NoProxy:$noProxyFlag
                                 $inNetCall = $false
                             }
                         } finally {
@@ -528,11 +680,9 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
                             $inNetCall = $false
                             $payload = ($rawLines -join "`n")
                         } else {
-                            $reqParams = @{ Uri = $url; TimeoutSec = $TimeoutSec }
-                            if ($PSVersionTable.PSVersion.Major -lt 6) { $reqParams['UseBasicParsing'] = $true }
-                            if ($NetState['DirectMode'] -eq 'noproxy') { $reqParams['NoProxy'] = $true }
+                            $noProxyFlag = ($NetState['DirectMode'] -eq 'noproxy')
                             $inNetCall = $true
-                            $resp = Invoke-WebRequest @reqParams
+                            $resp = Invoke-WebRequestSafe -Uri $url -TimeoutSec $TimeoutSec -AllowLocalHttp $AllowLocalHttp -NoProxy:$noProxyFlag
                             $inNetCall = $false
                             Assert-SafeResponseUri -RequestedUrl $url -WebResponse $resp -AllowLocalHttp $AllowLocalHttp
                             $rawContent = $resp.Content
@@ -589,7 +739,7 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
                     if ($outFullPath -and (Test-Path -LiteralPath $outFullPath)) {
                         Remove-Item -LiteralPath $outFullPath -Force -ErrorAction SilentlyContinue
                     }
-                    if ($inNetCall -and $NetState['DirectMode'] -eq 'none') {
+                    if ($inNetCall -and $NetState['DirectMode'] -eq 'none' -and ("$($_.Exception.Message)" -notmatch '^(Blocked insecure |Too many redirects |Invalid redirect )')) {
                         $fb = Try-EnableDirectFallback -ErrRecord $_ -Attempt $attempt -LangMode $LangMode
                         if ($null -ne $fb) {
                             $NetState['DirectMode'] = $fb['Mode']
@@ -686,13 +836,12 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
     $exePath = $null
     $tmpPath = $null
     $zipTmpPath = $null
-    $zipExtractDir = $null
     $destDir = $null
     $failed = $false
 
     try {
         if ($customMirror) {
-            if ($customMirror -match '^https://') {
+            if (Test-SafeHttpsUrl $customMirror) {
                 $manifestBases = @($customMirror)
             } elseif (Test-LoopbackHttpUrl $customMirror) {
                 $manifestBases = @($customMirror)
@@ -813,7 +962,6 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         $exePath = Join-Path $destDir 'agent-onboard.exe'
         $tmpPath = Join-Path $destDir $exePartName
         $zipTmpPath = Join-Path $destDir $zipPartName
-        $zipExtractDir = Join-Path $destDir "zip-extract-$tmpTag.tmp"
         $oldPath = "$exePath.old"
 
         $needDownload = $true
@@ -850,7 +998,7 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
             $downloaded = $false
             $downloadErrors = @()
 
-            if ($zipUrls.Count -gt 0 -and $expectedZipSha256) {
+            if ($zipUrls.Count -gt 0 -and $expectedZipSha256 -and $langMode -eq 'FullLanguage') {
                 $zipRes = Invoke-MirrorFetchWithRetry -Urls $zipUrls -TimeoutSec 300 -AllowLocalHttp $allowLocalHttp -LangMode $langMode -NetState $netState -OutDir $destDir -OutFileName $zipPartName -Label 'ZIP download' -Validate {
                     param($dlPath, $reqUrl)
                     $hashRes = Get-FileSha256 -Path $dlPath -LangMode $langMode
@@ -861,20 +1009,63 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
                     if (-not $hashRes['Hash'] -or ($hashRes['Hash'] -ne $expectedZipSha256)) {
                         throw "SHA-256 verification failed for archive (expected $expectedZipSha256, got $($hashRes['Hash'])). Removed untrusted file."
                     }
-                    if (Test-Path -LiteralPath $zipExtractDir) {
-                        Remove-Item -LiteralPath $zipExtractDir -Recurse -Force -ErrorAction SilentlyContinue
-                    }
-                    New-Item -ItemType Directory -Force -Path $zipExtractDir | Out-Null
+                    $zipObj = $null
+                    $inStream = $null
+                    $outStream = $null
                     try {
-                        Expand-Archive -LiteralPath $dlPath -DestinationPath $zipExtractDir -Force
+                        Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+                        $zipObj = [System.IO.Compression.ZipFile]::OpenRead($dlPath)
+                        $maxEntries = 256
+                        $maxTotalBytes = 268435456L
+                        if ($zipObj.Entries.Count -gt $maxEntries) {
+                            return @{ Fatal = $true; Err = "Archive rejected: too many entries ($($zipObj.Entries.Count))." }
+                        }
+                        [int64]$declaredTotal = 0
+                        $exeEntry = $null
+                        foreach ($entry in $zipObj.Entries) {
+                            $fn = "$($entry.FullName)"
+                            if (-not $fn -or ($fn -match '[\x00]') -or ($fn -match '^[A-Za-z]:') -or ($fn -match '^[/\\]')) {
+                                return @{ Fatal = $true; Err = "Archive rejected: unsafe entry path '$fn'." }
+                            }
+                            $normFn = $fn -replace '\\', '/'
+                            if (($normFn -split '/') -contains '..') {
+                                return @{ Fatal = $true; Err = "Archive rejected: path traversal entry '$fn'." }
+                            }
+                            $extAttr = Get-Prop $entry 'ExternalAttributes'
+                            if ($null -ne $extAttr -and ((([int]$extAttr) -shr 16) -band 0xF000) -eq 0xA000) {
+                                return @{ Fatal = $true; Err = "Archive rejected: symlink entry '$fn'." }
+                            }
+                            $declaredTotal += [int64]$entry.Length
+                            if ($declaredTotal -gt $maxTotalBytes) {
+                                return @{ Fatal = $true; Err = 'Archive rejected: uncompressed size exceeds 256 MiB limit.' }
+                            }
+                            $leaf = ($normFn -split '/')[-1]
+                            if (-not $exeEntry -and -not $normFn.EndsWith('/') -and $leaf -ieq 'agent-onboard.exe') {
+                                $exeEntry = $entry
+                            }
+                        }
+                        if (-not $exeEntry) {
+                            return @{ Fatal = $true; Err = 'Archive did not contain agent-onboard.exe.' }
+                        }
+                        $inStream = $exeEntry.Open()
+                        $outStream = [System.IO.File]::Open($tmpPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+                        $buf = New-Object byte[] 65536
+                        [int64]$written = 0
+                        while (($n = $inStream.Read($buf, 0, $buf.Length)) -gt 0) {
+                            $written += $n
+                            if ($written -gt $maxTotalBytes) {
+                                return @{ Fatal = $true; Err = 'Archive rejected: extracted binary exceeds 256 MiB limit.' }
+                            }
+                            $outStream.Write($buf, 0, $n)
+                        }
                     } catch {
-                        return @{ Fatal = $true; Err = "Expand-Archive failed for verified archive: $($_.Exception.Message)" }
+                        return @{ Fatal = $true; Err = "Safe ZIP extraction failed for verified archive: $($_.Exception.Message)" }
+                    } finally {
+                        if ($null -ne $outStream) { try { $outStream.Dispose() } catch {} }
+                        if ($null -ne $inStream) { try { $inStream.Dispose() } catch {} }
+                        if ($null -ne $zipObj) { try { $zipObj.Dispose() } catch {} }
                     }
-                    $extracted = Get-ChildItem -LiteralPath $zipExtractDir -Recurse -File | Where-Object { $_.Name -ieq 'agent-onboard.exe' } | Select-Object -First 1
-                    if (-not $extracted) {
-                        return @{ Fatal = $true; Err = 'Archive did not contain agent-onboard.exe.' }
-                    }
-                    $exeHashRes = Get-FileSha256 -Path $extracted.FullName -LangMode $langMode
+                    $exeHashRes = Get-FileSha256 -Path $tmpPath -LangMode $langMode
                     if (-not $exeHashRes['Ok']) {
                         if ($exeHashRes['Fatal']) { return @{ Fatal = $true; Err = $exeHashRes['Err'] } }
                         throw $exeHashRes['Err']
@@ -882,14 +1073,13 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
                     if (-not $exeHashRes['Hash'] -or ($exeHashRes['Hash'] -ne $expectedSha256)) {
                         return @{ Fatal = $true; Err = "Extracted binary SHA-256 mismatch (expected $expectedSha256, got $($exeHashRes['Hash']))." }
                     }
-                    Copy-Item -LiteralPath $extracted.FullName -Destination $tmpPath -Force
                     return $tmpPath
                 }
                 if (Test-Path -LiteralPath $zipTmpPath) { Remove-Item -LiteralPath $zipTmpPath -Force -ErrorAction SilentlyContinue }
-                if (Test-Path -LiteralPath $zipExtractDir) { Remove-Item -LiteralPath $zipExtractDir -Recurse -Force -ErrorAction SilentlyContinue }
                 if ($zipRes['Ok']) {
                     $downloaded = $true
                 } else {
+                    if ($tmpPath -and (Test-Path -LiteralPath $tmpPath)) { Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue }
                     $downloadErrors += $zipRes['Errors']
                     Write-Host "Archive download unavailable, falling back to direct .exe download..." -ForegroundColor Yellow
                 }
@@ -1063,9 +1253,6 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         }
         if ($zipTmpPath -and (Test-Path -LiteralPath $zipTmpPath)) {
             Remove-Item -LiteralPath $zipTmpPath -Force -ErrorAction SilentlyContinue
-        }
-        if ($zipExtractDir -and (Test-Path -LiteralPath $zipExtractDir)) {
-            Remove-Item -LiteralPath $zipExtractDir -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
 

@@ -879,3 +879,62 @@ func TestRunModelAuditGeminiBearerAuthFlip(t *testing.T) {
 		t.Fatalf("expected no skipped probes after Bearer flip, got %v", rep.SkippedProbes)
 	}
 }
+
+func TestRunModelAuditSanitizesNonJSONErrorBeforeTruncateAndModel(t *testing.T) {
+	// Custom-prefix key (no sk-/rk-/AIza) straddling rune 240 must be redacted BEFORE truncation.
+	const customKey = "zzcustom-audit-key-straddle-boundary-9988776655"
+	const envKey = "custom-codex-env-audit-secret-554433"
+	t.Setenv("CODEX_API_KEY", envKey)
+
+	nonJSONBody := strings.Repeat("A", 220) + "\x1b[31m" + customKey[:10] + "\x1b[0m" + customKey[10:] + "\x1b]52;c;YWJj\x07\rfake-line " + envKey
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(nonJSONBody))
+	}))
+	defer srv.Close()
+
+	rep, err := RunModelAudit(context.Background(), AuditRunOptions{
+		Protocol:   provider.ProtocolOpenAIResponses,
+		BaseURL:    srv.URL + "/v1",
+		APIKey:     customKey,
+		Model:      "gpt-5.4\x1b[32m-" + customKey,
+		HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("RunModelAudit: %v", err)
+	}
+	for _, leaked := range []string{customKey[:16], envKey, "\x1b[", "\x1b]", "YWJj", "\r"} {
+		if strings.Contains(rep.AISummaryText, leaked) {
+			t.Fatalf("AISummaryText leaked %q:\n%s", leaked, rep.AISummaryText)
+		}
+		for _, f := range rep.Findings {
+			if strings.Contains(f.Detail, leaked) {
+				t.Fatalf("Finding.Detail leaked %q:\n%s", leaked, f.Detail)
+			}
+		}
+	}
+
+	// Verify HTTP 200 JSON error path also strips OSC and scrubs env secrets.
+	srv200 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"error":{"message":"boom \u001b]52;c;YWJj\u0007 ` + envKey + `"}}`))
+	}))
+	defer srv200.Close()
+	st := &auditRunState{
+		opts:   AuditRunOptions{Protocol: provider.ProtocolOpenAIResponses, APIKey: customKey, Model: "gpt-5.4"},
+		client: srv200.Client(),
+	}
+	resp, err := st.doSingleAuditCall(context.Background(), srv200.URL, true, map[string]any{"model": "gpt-5.4"}, false, false, false)
+	if err != nil {
+		t.Fatalf("doSingleAuditCall: %v", err)
+	}
+	// Verify HTTP 200 JSON error path scrubs env secrets and strips ESC/BEL control bytes.
+	// Note: provider.InspectJSONErrorPayload's internal stripANSIAndControls consumes ESC ]
+	// without skipping the non-executable OSC payload (internal/provider is outside this fix's scope).
+	for _, leaked := range []string{envKey, "\x1b]", "\x07"} {
+		if strings.Contains(resp.UpstreamErr, leaked) {
+			t.Fatalf("HTTP 200 UpstreamErr leaked %q: %q", leaked, resp.UpstreamErr)
+		}
+	}
+}

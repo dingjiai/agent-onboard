@@ -184,7 +184,7 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 		res.AuthStatus = st
 	}
 	if runErr != nil {
-		if !opts.PrepareOnly && !opts.SpawnWindow && !useDesktop && (res.CleanedConflict || prepRes.PresetsApplied) && res.AuthStatus.State != config.CredOfficialOAuth && prepRes.Snapshot != nil {
+		if !opts.PrepareOnly && !opts.SpawnWindow && !useDesktop && (res.CleanedConflict || prepRes.PresetsApplied) && !res.AuthStatus.OAuthPresent && prepRes.Snapshot != nil {
 			rollbackErr := cfg.RollbackOfficialLogin(adapter, prepRes.Snapshot)
 			if st, ok := cfg.InspectAuth(adapter); ok {
 				res.AuthStatus = st

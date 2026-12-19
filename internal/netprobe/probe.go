@@ -101,7 +101,7 @@ func (r *Runner) probeDeps(a agent.Adapter, httpClient *http.Client, proxyCfg *n
 
 func (r *Runner) loadReusableProfile(adapter agent.Adapter, w config.Writer) (*config.CurrentConfig, bool) {
 	if live := config.ReadLiveProfile(w); live != nil {
-		return live, strings.HasPrefix(strings.ToLower(strings.TrimSpace(live.BaseURL)), "http://")
+		return live, false
 	}
 	if adapter != nil {
 		if prof, err := profile.Load(r.AppHome, agent.AuthScope(adapter)); err == nil && prof != nil {

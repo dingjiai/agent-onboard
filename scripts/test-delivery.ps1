@@ -903,7 +903,7 @@ $($fnMap['Invoke-CurlDirect'])
     $curlLogLines = [System.IO.File]::ReadAllLines($mockCurlLog)
     if ($curlLogLines.Count -ne 2 -or
         $curlLogLines[0] -notmatch '-g\b.*--proto =https --proto-redir =https -- https://get\.dingjiai\.com/manifest\.json' -or
-        $curlLogLines[1] -notmatch '-g\b.*--proto =http,https --proto-redir =http,https -- http://\[::1\]:18999/manifest\.json') {
+        $curlLogLines[1] -notmatch '-g\b.*--proto =http,https --proto-redir =https -- http://\[::1\]:18999/manifest\.json') {
         throw "Invoke-CurlDirect missing required -g / --proto-redir / -- flags: $($curlLogLines -join ' | ')"
     }
 
@@ -1153,7 +1153,8 @@ try {
         'install.sh',
         'index.html'
     )) {
-        [System.IO.File]::WriteAllText((Join-Path $r2Dist $fn), "dummy-$fn")
+        $content = if ($fn -eq 'manifest.json') { '{"version":"v0.2.0"}' } else { "dummy-$fn" }
+        [System.IO.File]::WriteAllText((Join-Path $r2Dist $fn), $content)
     }
     $awsCounterFile = Join-Path $tmpDir 'aws-flaky.once'
     $awsLogFile = Join-Path $tmpDir 'aws-calls.log'
@@ -1161,12 +1162,20 @@ try {
     $mockAwsBody = @"
 @echo off
 echo %*>> "$awsLogFile"
-if not exist "$awsCounterFile" (
-  echo 1> "$awsCounterFile"
-  echo simulated transient 503 SlowDown 1>&2
-  exit /b 1
-)
+if "%~1"=="s3api" if "%~2"=="head-object" goto head_missing
+if "%~1"=="s3" if "%~2"=="cp" if "%~3"=="s3://agent-onboard-dist/manifest.json" goto live_missing
+if not exist "$awsCounterFile" goto flaky_once
 exit /b 0
+:head_missing
+echo An error occurred (404) when calling the HeadObject operation: Not Found 1>&2
+exit /b 1
+:live_missing
+echo fatal error: An error occurred (404) when calling the HeadObject operation: Key "manifest.json" does not exist 1>&2
+exit /b 1
+:flaky_once
+echo 1> "$awsCounterFile"
+echo simulated transient 503 SlowDown 1>&2
+exit /b 1
 "@
     [System.IO.File]::WriteAllText($mockAwsCmd, $mockAwsBody, [System.Text.Encoding]::ASCII)
 
@@ -1193,13 +1202,13 @@ exit /b 0
     & $publishR2Path -Mode promote-channel -Version 'v0.2.0' -DistDir $r2Dist -AwsCliPath $mockAwsCmd -MaxAttempts 3 -BaseDelayMs 20
 
     $awsCalls = [System.IO.File]::ReadAllLines($awsLogFile)
-    # 6 versioned files (+1 retry on first file = 7 calls) + 1 live manifest read + 4 channel pointers = 12 calls
-    if ($awsCalls.Count -ne 12) {
-        throw "Expected 12 aws s3 cp invocations (10 uploads + 1 retry + 1 live manifest check), got $($awsCalls.Count)."
+    # 6 head-object checks + 6 versioned uploads (+1 retry = 7) + 1 live manifest read + 4 channel pointers = 18 calls
+    if ($awsCalls.Count -ne 18) {
+        throw "Expected 18 aws invocations (6 head-object + 10 uploads + 1 retry + 1 live manifest check), got $($awsCalls.Count)."
     }
     # Last promoted pointer must be manifest.json (after install.ps1, install.sh, and index.html)
-    if ($awsCalls[11] -notmatch 's3://agent-onboard-dist/manifest\.json') {
-        throw "Expected manifest.json to be promoted last, got: $($awsCalls[11])"
+    if ($awsCalls[-1] -notmatch 's3://agent-onboard-dist/manifest\.json') {
+        throw "Expected manifest.json to be promoted last, got: $($awsCalls[-1])"
     }
 
     # Anti-downgrade guard: if live R2 manifest is v0.2.5, promoting v0.2.0 must fail with zero uploads

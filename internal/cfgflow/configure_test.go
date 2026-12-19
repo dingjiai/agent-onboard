@@ -52,6 +52,10 @@ func TestConfigureDirectOfflineVerbatimAndProfileVault(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(appHome, "profiles", "codex.json")); err != nil {
 		t.Fatalf("expected 0600 profile vault written: %v", err)
 	}
+	prof, err := profile.Load(appHome, "codex")
+	if err != nil || prof == nil || prof.AllowInsecureHTTP {
+		t.Fatalf("offline save of http:// must not force AllowInsecureHTTP=true, got prof=%+v err=%v", prof, err)
+	}
 }
 
 func TestActivateOfficialAuthSnapshotsAuthJSONAndRollbackRestoresAuthJSON(t *testing.T) {
@@ -756,4 +760,122 @@ func TestAntigravityAuthModeAndPrepareWarningsWithoutWrittenPaths(t *testing.T) 
 	if prep2.CleanedConflict || len(prep2.Warnings) == 0 || !strings.Contains(prep2.Warnings[0], "admin_settings.json") {
 		t.Fatalf("expected PrepareOfficialLogin warnings propagated when WrittenPaths is empty, got %+v", prep2)
 	}
+}
+
+func TestSnapshotSkipsPureEnvAndStateSaveFailureRestoresConfigs(t *testing.T) {
+	// 1. Pure OS env key must NOT be auto-snapshotted into profiles/<scope>.json.
+	t.Setenv("OPENAI_API_KEY", "sk-pure-env-do-not-persist")
+	t.Setenv("CODEX_API_KEY", "")
+	t.Setenv("OPENAI_BASE_URL", "")
+	appHomeEnv := t.TempDir()
+	codexEnvHome := filepath.Join(t.TempDir(), "codex")
+	rEnv := &Runner{
+		Version:    "0.2.0-test",
+		UI:         ui.NewPrinter(nil, nil, nil),
+		AppHome:    appHomeEnv,
+		AgentHomes: map[string]string{"codex": codexEnvHome},
+		TargetOS:   "windows",
+	}
+	prepEnv, err := rEnv.PrepareOfficialLogin(codex.New())
+	if err != nil {
+		t.Fatalf("PrepareOfficialLogin(env): %v", err)
+	}
+	if prepEnv.SavedToVault {
+		t.Fatalf("pure OS env key must not be snapshotted to vault, got %+v", prepEnv)
+	}
+	if prof, pErr := profile.Load(appHomeEnv, "codex"); pErr != nil || prof != nil {
+		t.Fatalf("expected no vault profile created from pure OS env, got prof=%+v err=%v", prof, pErr)
+	}
+
+	// 2. PrepareOfficialLoginWithWorkspace restores live config if state.Save fails.
+	t.Setenv("OPENAI_API_KEY", "")
+	appHomePrep := t.TempDir()
+	claudePrepHome := filepath.Join(t.TempDir(), "claude-prep")
+	t.Setenv("CLAUDE_CONFIG_DIR", claudePrepHome)
+	if err := os.MkdirAll(claudePrepHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	settingsPrep := filepath.Join(claudePrepHome, "settings.json")
+	origSettings := `{"env":{"ANTHROPIC_BASE_URL":"https://relay.example.com","ANTHROPIC_AUTH_TOKEN":"sk-keep-on-state-fail"}}` + "\n"
+	if err := os.WriteFile(settingsPrep, []byte(origSettings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	breakStatePath := filepath.Join(appHomePrep, "state.json")
+	rPrep := &Runner{
+		Version:    "0.2.0-test",
+		UI:         ui.NewPrinter(nil, nil, nil),
+		Registry:   agent.NewRegistry(claude.New()),
+		AppHome:    appHomePrep,
+		AgentHomes: map[string]string{"claude-cli": claudePrepHome},
+		TargetOS:   "windows",
+		ConfigWriterFn: func(home string) config.Writer {
+			cw := claude.NewClaudeWriter(home)
+			cw.StatePath = filepath.Join(home, ".claude.json")
+			return &stateFailOnApplyWriter{Writer: cw, statePath: breakStatePath}
+		},
+	}
+	if _, err := rPrep.PrepareOfficialLoginWithWorkspace(claude.New(), ""); err == nil {
+		t.Fatal("expected PrepareOfficialLoginWithWorkspace to fail when state.Save fails")
+	}
+	gotPrep, _ := os.ReadFile(settingsPrep)
+	if string(gotPrep) != origSettings {
+		t.Fatalf("expected settings.json restored on state.Save failure:\ngot:  %s\nwant: %s", string(gotPrep), origSettings)
+	}
+	if _, err := os.Stat(filepath.Join(claudePrepHome, ".claude.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected newly created .claude.json removed on state.Save failure, err=%v", err)
+	}
+
+	// 3. ActivateOfficialAuthWithWorkspace also restores live config if state.Save fails.
+	appHomeAct := t.TempDir()
+	claudeActHome := filepath.Join(t.TempDir(), "claude-act")
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeActHome)
+	if err := os.MkdirAll(claudeActHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeActHome, ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"oat-live"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settingsAct := filepath.Join(claudeActHome, "settings.json")
+	if err := os.WriteFile(settingsAct, []byte(origSettings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	actStatePath := filepath.Join(appHomeAct, "state.json")
+	rAct := &Runner{
+		Version:    "0.2.0-test",
+		UI:         ui.NewPrinter(nil, nil, nil),
+		Registry:   agent.NewRegistry(claude.New()),
+		AppHome:    appHomeAct,
+		AgentHomes: map[string]string{"claude-cli": claudeActHome},
+		TargetOS:   "windows",
+		ConfigWriterFn: func(home string) config.Writer {
+			cw := claude.NewClaudeWriter(home)
+			cw.StatePath = filepath.Join(home, ".claude.json")
+			return &stateFailOnApplyWriter{Writer: cw, statePath: actStatePath}
+		},
+	}
+	if _, err := rAct.ActivateOfficialAuthWithWorkspace(context.Background(), claude.New(), ""); err == nil {
+		t.Fatal("expected ActivateOfficialAuthWithWorkspace to fail when state.Save fails")
+	}
+	gotAct, _ := os.ReadFile(settingsAct)
+	if string(gotAct) != origSettings {
+		t.Fatalf("expected settings.json restored on ActivateOfficialAuth state.Save failure:\ngot:  %s\nwant: %s", string(gotAct), origSettings)
+	}
+	if _, err := os.Stat(filepath.Join(claudeActHome, ".claude.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected newly created .claude.json removed on ActivateOfficialAuth state.Save failure, err=%v", err)
+	}
+}
+
+type stateFailOnApplyWriter struct {
+	config.Writer
+	statePath string
+}
+
+func (w *stateFailOnApplyWriter) ApplyPresets(opts config.PresetSyncOptions) (*config.WriteResult, error) {
+	res, err := w.Writer.ApplyPresets(opts)
+	if err != nil {
+		return nil, err
+	}
+	_ = os.Remove(w.statePath)
+	_ = os.Mkdir(w.statePath, 0o700)
+	return res, nil
 }

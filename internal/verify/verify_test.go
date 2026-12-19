@@ -384,3 +384,33 @@ func TestProbeGeminiGenerateContentWithAuthFallback(t *testing.T) {
 		t.Fatalf("Bearer->x-goog-api-key probe = (%+v, %v)", res2, err)
 	}
 }
+
+func TestProbeReplyTextStripsANSIAndScrubsSecrets(t *testing.T) {
+	const envKey = "custom-codex-reply-env-secret-9988"
+	const gskTok = "gsk_EchoedRelayToken123456"
+	const splitKey = "sk-split-secret-123456"
+	t.Setenv("CODEX_API_KEY", envKey)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		payload, _ := json.Marshal(map[string]any{
+			"id":          "resp_ansi",
+			"object":      "response",
+			"output_text": "\x1b[32m你好\x1b[0m\x1b]52;c;YWJj\x07\nline2\r " + envKey + " " + gskTok + " sk-\x1b[0msplit-secret-123456",
+		})
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	res, err := ProbeResponses(context.Background(), srv.Client(), srv.URL+"/v1", splitKey, "gpt-5.4-codex")
+	if err != nil {
+		t.Fatalf("ProbeResponses: %v", err)
+	}
+	for _, leaked := range []string{"\x1b[", "\x1b]", "YWJj", "\r", envKey, gskTok, splitKey} {
+		if strings.Contains(res.ReplyText, leaked) {
+			t.Fatalf("ReplyText leaked %q: %q", leaked, res.ReplyText)
+		}
+	}
+	if !strings.Contains(res.ReplyText, "你好\nline2") {
+		t.Fatalf("ReplyText damaged legitimate multiline UTF-8 reply: %q", res.ReplyText)
+	}
+}

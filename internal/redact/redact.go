@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/dingjiai/agent-onboard/internal/i18n"
@@ -23,6 +24,7 @@ const (
 	EmptySecretPlaceholderEN = "(empty)"
 	MaxSanitizedRequestIDLen = 128
 	keyPreFilter             = `[A-Za-z0-9_-]*(?:key|secret|passwd|password|pwd|token|credential|session[_-]?id|cookie|authorization)[A-Za-z0-9_-]*`
+	kvLeftBoundary           = `(?:^|\\[nrt]|[^A-Za-z0-9_\\-])`
 )
 
 // Placeholder returns the localized redaction placeholder for the active UI locale.
@@ -42,20 +44,20 @@ func IsRedactedPlaceholder(s string) bool {
 }
 
 var (
-	reSKOrRKToken        = regexp.MustCompile(`\b(?:sk|rk)-[A-Za-z0-9_-]{8,}`)
+	reSKOrRKToken        = regexp.MustCompile(`\b(?:sk-|rk-|xai-|nvapi-|gsk_|hf_|ghp_|github_pat_)[A-Za-z0-9_-]{8,}|\bAKIA[0-9A-Z]{16}\b|\bya29\.[0-9A-Za-z_-]{8,}(?:\.[0-9A-Za-z_-]+)*`)
 	reGoogleAPIKey       = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`)
 	reStandaloneJWT      = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)
 	reAuthScheme         = regexp.MustCompile(`(?i)\b((?:Bearer|Basic)\s+)(\[已脱敏\]|\[REDACTED\]|[A-Za-z0-9._~+/=-]+)`)
-	reHeaderDigest       = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:proxy[_-])?authorization\s*[:=]\s*Digest\s+)([^\r\n;]+)`)
-	reHeaderAuth         = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:\\"|["'])?(?:proxy[_-])?authorization(?:\\"|["'])?\s*[:=]\s*(?:\\"|["'])?(?:(?:Bearer|Basic|Token|Api-?Key|Key|NTLM|Digest|Negotiate)\s+)?)(\[已脱敏\]|\[REDACTED\]|[^\s"'` + "`" + `\\,;&)}{]+)`)
-	reCookieHeader       = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:set[_-])?cookie\s*:\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n"'` + "`" + `\\]+)`)
+	reHeaderDigest       = regexp.MustCompile(`(?i)(` + kvLeftBoundary + `(?:proxy[_-])?authorization\s*[:=]\s*Digest\s+)([^\r\n;]+)`)
+	reHeaderAuth         = regexp.MustCompile(`(?i)(` + kvLeftBoundary + `(?:\\"|["'])?(?:proxy[_-])?authorization(?:\\"|["'])?\s*[:=]\s*(?:\\"|["'])?(?:(?:Bearer|Basic|Token|Api-?Key|Key|NTLM|Digest|Negotiate)\s+)?)(\[已脱敏\]|\[REDACTED\]|[^\s"'` + "`" + `\\,;&)}{]+)`)
+	reCookieHeader       = regexp.MustCompile(`(?i)(` + kvLeftBoundary + `(?:set[_-])?cookie\s*:\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n"'` + "`" + `\\]+)`)
 	reQueryParam         = regexp.MustCompile(`(?i)([?&])(` + keyPreFilter + `)(=)([^&\s#"'` + "`" + `\\]+)`)
-	reEscapedKV          = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:\\")?)(` + keyPreFilter + `)((?:\\")?\s*[:=]\s*\\")((?:[^"\\\r\n]|\\.)+)(\\")`)
-	reTripleDoubleKV     = regexp.MustCompile(`(?is)((?:^|[^A-Za-z0-9_\\-])["']?)(` + keyPreFilter + `)(["']?\s*[:=]\s*""")((?:[^"]|"(?:[^"]|"[^"]))+)(""")`)
-	reTripleSingleKV     = regexp.MustCompile(`(?is)((?:^|[^A-Za-z0-9_\\-])["']?)(` + keyPreFilter + `)(["']?\s*[:=]\s*''')((?:[^']|'(?:[^']|'[^']))+)(''')`)
-	reDoubleKV           = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])["']?)(` + keyPreFilter + `)(["']?\s*[:=]\s*")((?:[^"\\\r\n]|\\.)+)(")`)
-	reSingleKV           = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])["']?)(` + keyPreFilter + `)(["']?\s*[:=]\s*')([^'\r\n]+)(')`)
-	rePlainKV            = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_\\-])(` + keyPreFilter + `)(\s*[:=]\s*)(\[已脱敏\]|\[REDACTED\]|[^\s"'` + "`" + `\\,;&)}{]+)`)
+	reEscapedKV          = regexp.MustCompile(`(?i)(` + kvLeftBoundary + `(?:\\")?)(` + keyPreFilter + `)((?:\\")?\s*[:=]\s*\\")((?:[^"\\\r\n]|\\.)+)(\\")`)
+	reTripleDoubleKV     = regexp.MustCompile(`(?is)(` + kvLeftBoundary + `["']?)(` + keyPreFilter + `)(["']?\s*[:=]\s*""")((?:[^"]|"(?:[^"]|"[^"]))+)(""")`)
+	reTripleSingleKV     = regexp.MustCompile(`(?is)(` + kvLeftBoundary + `["']?)(` + keyPreFilter + `)(["']?\s*[:=]\s*''')((?:[^']|'(?:[^']|'[^']))+)(''')`)
+	reDoubleKV           = regexp.MustCompile(`(?i)(` + kvLeftBoundary + `["']?)(` + keyPreFilter + `)(["']?\s*[:=]\s*")((?:[^"\\\r\n]|\\.)+)(")`)
+	reSingleKV           = regexp.MustCompile(`(?i)(` + kvLeftBoundary + `["']?)(` + keyPreFilter + `)(["']?\s*[:=]\s*')([^'\r\n]+)(')`)
+	rePlainKV            = regexp.MustCompile(`(?i)(` + kvLeftBoundary + `)(` + keyPreFilter + `)(\s*[:=]\s*)(\[已脱敏\]|\[REDACTED\]|[^\s"'` + "`" + `\\,;&)}{]+)`)
 	reURIToken           = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s"'` + "`" + `<>()（）{}，。]+`)
 	reURLUserinfo        = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)([^\s"'` + "`" + `<>,;/]+)@([A-Za-z0-9.\[\]:-]+)`)
 	reURLUserinfoColon   = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)([^/\s"'` + "`" + `<>,;:]+:[^\s"'` + "`" + `<>,;]+)@([A-Za-z0-9.\[\]-]+:[0-9]{1,5}|\[[0-9a-fA-F:]+\](?::[0-9]{1,5})?|(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+|localhost\b)`)
@@ -71,6 +73,7 @@ const MinRegisteredSecretLen = 6
 // collected for exact-match redaction in logs and JSON output.
 var DefaultSecretEnvVars = []string{
 	"AGENT_ONBOARD_API_KEY",
+	"CODEX_API_KEY",
 	"OPENAI_API_KEY",
 	"ANTHROPIC_API_KEY",
 	"ANTHROPIC_AUTH_TOKEN",
@@ -99,6 +102,69 @@ func CollectEnvSecrets(explicit ...string) []string {
 		add(os.Getenv(envKey))
 	}
 	return all
+}
+
+// StripANSI removes ANSI CSI/OSC escape sequences and non-whitespace control
+// characters (preserving \n, \r, \t) while leaving normal UTF-8 text intact.
+func StripANSI(s string) string {
+	needsStrip := false
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if (b < 0x20 && b != '\n' && b != '\r' && b != '\t') || b == 0x7f || b == 0xc2 {
+			needsStrip = true
+			break
+		}
+	}
+	if !needsStrip {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			if i+1 >= len(s) {
+				break
+			}
+			switch s[i+1] {
+			case '[': // CSI: ESC [ [0-?]* [ -/]* [@-~]
+				j := i + 2
+				for j < len(s) && s[j] >= 0x30 && s[j] <= 0x3f {
+					j++
+				}
+				for j < len(s) && s[j] >= 0x20 && s[j] <= 0x2f {
+					j++
+				}
+				if j < len(s) && s[j] >= 0x40 && s[j] <= 0x7e {
+					i = j + 1
+				} else {
+					i += 2
+				}
+			case ']': // OSC: ESC ] ... (BEL | ST)
+				j := i + 2
+				for j < len(s) && s[j] != 0x07 && s[j] != 0x1b {
+					j++
+				}
+				if j < len(s) && s[j] == 0x07 {
+					i = j + 1
+				} else if j+1 < len(s) && s[j] == 0x1b && s[j+1] == '\\' {
+					i = j + 2
+				} else {
+					i = j
+				}
+			default:
+				i += 2
+			}
+			continue
+		}
+		r, w := utf8.DecodeRuneInString(s[i:])
+		if r != '\n' && r != '\r' && r != '\t' && unicode.IsControl(r) {
+			i += w
+			continue
+		}
+		b.WriteString(s[i : i+w])
+		i += w
+	}
+	return b.String()
 }
 
 // ScrubLogText scrubs known secrets (including DefaultSecretEnvVars), URL/proxy
@@ -191,7 +257,8 @@ func IsSensitiveKey(key string) bool {
 		return false
 	}
 	norm := strings.NewReplacer("_", "", "-", "").Replace(raw)
-	if (strings.HasPrefix(norm, "has") || strings.HasPrefix(norm, "is")) && norm != "issuertoken" && norm != "issuetoken" {
+	if (strings.HasPrefix(norm, "has") && !strings.HasPrefix(norm, "hash")) ||
+		(strings.HasPrefix(norm, "is") && !strings.HasPrefix(norm, "isolat") && !strings.HasPrefix(norm, "issue")) {
 		return false
 	}
 	switch norm {

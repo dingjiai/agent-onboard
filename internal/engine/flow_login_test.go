@@ -318,6 +318,47 @@ func TestRunOfficialLoginRollsBackAPIKeyOnSyncFailure(t *testing.T) {
 		strings.Contains(err.Error(), "已自动恢复") || strings.Contains(err.Error(), "restored automatically") || strings.Contains(err.Error(), "sk-ant-keep-me-on-cancel") {
 		t.Fatalf("expected login and rollback failures without success message or credentials, got %v", err)
 	}
+
+	// Fresh OAuth written before non-zero exit + unrelated env var causing CredConflict must NOT be rolled back!
+	engConflict := newLoginTestEngine(t)
+	t.Setenv("OPENAI_API_KEY", "sk-residual-parent-env")
+	engConflict.DetectOpts.LookToolFn = func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+		if name == "codex" {
+			return `C:\managed\codex.cmd`, "0.2.0", true
+		}
+		return "", "", false
+	}
+	codexW := codex.NewCodexWriter(engConflict.AgentHomes["codex"])
+	if _, err := codexW.Write(config.WriteOptions{
+		BaseURL:  "https://relay.example.com/v1",
+		APIKey:   "sk-relay-pre-login",
+		Model:    "gpt-5.4",
+		TargetOS: "windows",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	freshAuth := `{"auth_mode":"chatgpt","tokens":{"access_token":"tok-fresh-oauth"}}`
+	exitErr := errors.New("exit status 1")
+	engConflict.LoginExecFn = func(_ context.Context, _ string, _, _ []string) error {
+		if wErr := os.WriteFile(filepath.Join(engConflict.AgentHomes["codex"], "auth.json"), []byte(freshAuth), 0o600); wErr != nil {
+			return wErr
+		}
+		return exitErr
+	}
+	resConflict, errConflict := engConflict.RunOfficialLogin(context.Background(), OfficialLoginOptions{
+		AgentID:          "codex",
+		SkipNetworkProbe: true,
+	})
+	if !errors.Is(errConflict, exitErr) {
+		t.Fatalf("expected raw exitErr when OAuthPresent=true (no rollback), got %v", errConflict)
+	}
+	if resConflict == nil || resConflict.AuthStatus.State != config.CredConflict || !resConflict.AuthStatus.OAuthPresent {
+		t.Fatalf("expected CredConflict with OAuthPresent=true, got %+v", resConflict)
+	}
+	gotAuth, _ := os.ReadFile(filepath.Join(engConflict.AgentHomes["codex"], "auth.json"))
+	if string(gotAuth) != freshAuth {
+		t.Fatalf("fresh OAuth auth.json must not be wiped on CredConflict + non-zero exit, got %s", string(gotAuth))
+	}
 }
 
 func TestRunLoginCLINonTTYGuard(t *testing.T) {
@@ -426,8 +467,8 @@ func TestActivateOfficialAndSavedAPIKeySymmetricSwitchWithEmptyModelAndHTTP(t *t
 		t.Fatalf("unexpected ActivateOfficialAuth result: %+v", swOff)
 	}
 	prof, err := profile.Load(eng.AppHome, "codex")
-	if err != nil || prof == nil || prof.APIKey != "custom-lan-token-12345" || prof.Model != "" || !prof.AllowInsecureHTTP {
-		t.Fatalf("expected vault snapshot with empty model & AllowInsecureHTTP=true, got prof=%+v err=%v", prof, err)
+	if err != nil || prof == nil || prof.APIKey != "custom-lan-token-12345" || prof.Model != "" || prof.AllowInsecureHTTP {
+		t.Fatalf("expected vault snapshot with empty model & AllowInsecureHTTP=false, got prof=%+v err=%v", prof, err)
 	}
 	// auth.json must be byte-for-byte untouched.
 	gotAuth, _ := os.ReadFile(filepath.Join(codexHome, "auth.json"))

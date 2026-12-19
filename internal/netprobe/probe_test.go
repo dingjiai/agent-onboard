@@ -747,3 +747,70 @@ func TestRenderTestConfigResultAuthLabel(t *testing.T) {
 		})
 	}
 }
+
+func TestSavedPublicHTTPProfileDoesNotBypassInsecureHTTPBlock(t *testing.T) {
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect}
+	var hits atomic.Int32
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			hits.Add(1)
+			return nil, errors.New("unexpected outbound request")
+		}),
+	}
+
+	// 1. Live config.toml carrying public http:// must trigger insecure_http_required.
+	appHomeLive := t.TempDir()
+	codexHomeLive := filepath.Join(t.TempDir(), "codex")
+	if err := os.MkdirAll(codexHomeLive, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgTOML := "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"http://public-relay.example.com/v1\"\nexperimental_bearer_token = \"sk-public-live\"\nrequires_openai_auth = false\n"
+	if err := os.WriteFile(filepath.Join(codexHomeLive, "config.toml"), []byte(cfgTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rLive := &Runner{
+		UI:            ui.NewPrinter(nil, nil, nil),
+		AppHome:       appHomeLive,
+		AgentHomes:    map[string]string{"codex": codexHomeLive},
+		TargetOS:      "windows",
+		HTTPClient:    client,
+		ProxyOverride: &direct,
+	}
+	_, err := rLive.TestConfigDirect(context.Background(), codex.New(), DirectConfigureOptions{Agent: "codex"})
+	var ue *ui.UserError
+	if !errors.As(err, &ue) || ue.Code != "insecure_http_required" {
+		t.Fatalf("live public http:// profile must fail with insecure_http_required, got %v", err)
+	}
+
+	// 2. Vault-only profile with explicit "allow_insecure_http": false must also fail with insecure_http_required.
+	appHomeVault := t.TempDir()
+	if err := profile.Save(appHomeVault, profile.SavedProfile{
+		AgentID:           "codex",
+		BaseURL:           "http://public-relay.example.com/v1",
+		APIKey:            "sk-public-vault",
+		AllowInsecureHTTP: false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rVault := &Runner{
+		UI:            ui.NewPrinter(nil, nil, nil),
+		AppHome:       appHomeVault,
+		AgentHomes:    map[string]string{"codex": filepath.Join(t.TempDir(), "codex")},
+		TargetOS:      "windows",
+		HTTPClient:    client,
+		ProxyOverride: &direct,
+	}
+	_, err = rVault.TestConfigDirect(context.Background(), codex.New(), DirectConfigureOptions{Agent: "codex"})
+	if !errors.As(err, &ue) || ue.Code != "insecure_http_required" {
+		t.Fatalf("vault public http:// profile must fail with insecure_http_required, got %v", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("expected zero outbound HTTP requests, got %d", hits.Load())
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return fn(req)
+}

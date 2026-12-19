@@ -43,15 +43,23 @@ $stableTagRegex = '\Av(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\z'
 
 function Compare-StableTag {
     param([string]$A, [string]$B)
-    if ($A -notmatch $stableTagRegex) { return $null }
+    if ($A -cnotmatch $stableTagRegex) { return $null }
     $aParts = @([int64]$Matches[1], [int64]$Matches[2], [int64]$Matches[3])
-    if ($B -notmatch $stableTagRegex) { return $null }
+    if ($B -cnotmatch $stableTagRegex) { return $null }
     $bParts = @([int64]$Matches[1], [int64]$Matches[2], [int64]$Matches[3])
     for ($i = 0; $i -lt 3; $i++) {
         if ($aParts[$i] -lt $bParts[$i]) { return -1 }
         if ($aParts[$i] -gt $bParts[$i]) { return 1 }
     }
     return 0
+}
+
+function Test-R2ObjectMissingError {
+    param([string]$ErrorText)
+    if ([string]::IsNullOrWhiteSpace($ErrorText)) { return $false }
+    # Match explicit AWS CLI / S3 / R2 missing-object responses only; fail closed on
+    # generic errors (e.g., command not found, auth/5xx/network failures, NoSuchBucket).
+    return ($ErrorText -match '(?i)(?:\bNoSuchKey\b|\(404\)|HTTP Status Code:\s*404|Key\s+"[^"]*"\s+does not exist|when calling the (?:Head|Get)Object operation:\s*Not Found)')
 }
 
 $secretNames = @(
@@ -198,6 +206,37 @@ function Invoke-R2UploadWithRetry {
     throw "R2 upload failed for '$Key' after $MaxAttempts attempt(s) (last exit $lastExit): $lastErr"
 }
 
+function Assert-R2ObjectAbsent {
+    param([Parameter(Mandatory = $true)][string]$Key)
+
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $outLines = @()
+    $headExit = -1
+    $headErr = ''
+    try {
+        $outLines = & $AwsCliPath s3api head-object `
+            --bucket $bucket `
+            --key $Key `
+            --endpoint-url $endpoint 2>&1
+        $headExit = $LASTEXITCODE
+        $headErr = if ($null -ne $outLines) { ($outLines | ForEach-Object { "$_" }) -join "`n" } else { '' }
+    } catch {
+        $headExit = 1
+        $headErr = if ($_.Exception -and $_.Exception.Message) { $_.Exception.Message } else { "$_" }
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+
+    if ($headExit -eq 0) {
+        throw "Refusing to overwrite existing R2 object 's3://$bucket/$Key'. Published versioned release objects are immutable; cut a new version tag instead."
+    }
+    if (Test-R2ObjectMissingError -ErrorText $headErr) {
+        return
+    }
+    throw "Failed to verify remote absence of 's3://$bucket/$Key' before upload (exit $headExit): $headErr"
+}
+
 function Get-ReleaseArtifactNames {
     param([Parameter(Mandatory = $true)][string]$Arch)
     switch ($Arch) {
@@ -284,6 +323,22 @@ foreach ($item in $uploadPlan) {
     }
 }
 
+$localManifestPath = Join-Path $distAbs 'manifest.json'
+$localManifestRaw = [System.IO.File]::ReadAllText($localManifestPath, [System.Text.Encoding]::UTF8)
+try {
+    $localManifestObj = $localManifestRaw | ConvertFrom-Json
+} catch {
+    throw "Failed to parse local manifest '$localManifestPath' as JSON: $($_.Exception.Message)"
+}
+$localManifestVer = if ($null -ne $localManifestObj -and $localManifestObj.PSObject.Properties['version'] -and ($localManifestObj.version -is [string])) {
+    $localManifestObj.version
+} else {
+    ''
+}
+if ($localManifestVer -cne $ver) {
+    throw "Local manifest version mismatch in '$localManifestPath': expected '$ver', got '$localManifestVer'."
+}
+
 $origAwsKeyId = [System.Environment]::GetEnvironmentVariable('AWS_ACCESS_KEY_ID', 'Process')
 $origAwsSecret = [System.Environment]::GetEnvironmentVariable('AWS_SECRET_ACCESS_KEY', 'Process')
 $origAwsRegion = [System.Environment]::GetEnvironmentVariable('AWS_DEFAULT_REGION', 'Process')
@@ -293,29 +348,57 @@ try {
     $env:AWS_SECRET_ACCESS_KEY = $values['R2_SECRET_ACCESS_KEY']
     $env:AWS_DEFAULT_REGION = 'auto'
 
-    if ($Mode -eq 'promote-channel') {
-        # Anti-downgrade guard: if live /manifest.json already points to a newer stable version, refuse overwrite.
+    if ($Mode -eq 'upload-versioned') {
+        # Refuse overwriting any existing immutable versioned object before uploading anything.
+        foreach ($item in $uploadPlan) {
+            Assert-R2ObjectAbsent -Key $item['Key']
+        }
+    } elseif ($Mode -eq 'promote-channel') {
+        # Anti-downgrade/overwrite guard: fail closed on fetch/parse errors and non-stable live versions.
         $liveTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("ao-r2-live-manifest-" + [System.Guid]::NewGuid().ToString('N') + '.json')
         try {
             $prevEap = $ErrorActionPreference
             $ErrorActionPreference = 'Continue'
+            $fetchOut = @()
+            $fetchExit = -1
+            $fetchErr = ''
             try {
-                $null = & $AwsCliPath s3 cp "s3://$bucket/manifest.json" $liveTmp --endpoint-url $endpoint 2>&1
+                $fetchOut = & $AwsCliPath s3 cp "s3://$bucket/manifest.json" $liveTmp --endpoint-url $endpoint 2>&1
                 $fetchExit = $LASTEXITCODE
+                $fetchErr = if ($null -ne $fetchOut) { ($fetchOut | ForEach-Object { "$_" }) -join "`n" } else { '' }
             } catch {
                 $fetchExit = 1
+                $fetchErr = if ($_.Exception -and $_.Exception.Message) { $_.Exception.Message } else { "$_" }
             } finally {
                 $ErrorActionPreference = $prevEap
             }
-            if ($fetchExit -eq 0 -and (Test-Path -LiteralPath $liveTmp)) {
-                $liveObj = [System.IO.File]::ReadAllText($liveTmp, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
-                $liveVer = if ($liveObj -and $liveObj.PSObject.Properties['version'] -and $null -ne $liveObj.version) { "$($liveObj.version)".Trim() } else { '' }
-                if ($liveVer -match $stableTagRegex) {
-                    $cmp = Compare-StableTag -A $ver -B $liveVer
-                    if ($null -ne $cmp -and $cmp -lt 0) {
-                        throw "Refusing R2 channel downgrade: target version '$ver' is older than live manifest version '$liveVer'."
-                    }
+            if ($fetchExit -eq 0) {
+                if (-not (Test-Path -LiteralPath $liveTmp)) {
+                    throw "Refusing R2 channel promotion: live manifest download reported success but output file is missing."
                 }
+                try {
+                    $liveObj = [System.IO.File]::ReadAllText($liveTmp, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+                } catch {
+                    throw "Refusing R2 channel promotion: failed to parse live manifest.json as JSON: $($_.Exception.Message)"
+                }
+                $liveVer = if ($null -ne $liveObj -and $liveObj.PSObject.Properties['version'] -and ($liveObj.version -is [string])) { $liveObj.version } else { '' }
+                if ($liveVer -cnotmatch $stableTagRegex) {
+                    throw "Refusing R2 channel promotion: live manifest version '$liveVer' is not a valid stable SemVer tag vX.Y.Z."
+                }
+                $cmp = Compare-StableTag -A $ver -B $liveVer
+                if ($null -eq $cmp) {
+                    throw "Refusing R2 channel promotion: failed to compare target version '$ver' against live version '$liveVer'."
+                }
+                if ($cmp -lt 0) {
+                    throw "Refusing R2 channel downgrade: target version '$ver' is older than live manifest version '$liveVer'."
+                }
+                if ($cmp -eq 0) {
+                    throw "Refusing R2 channel overwrite: target version '$ver' is already live in manifest.json. Cut a new version tag instead."
+                }
+            } elseif (Test-R2ObjectMissingError -ErrorText $fetchErr) {
+                Write-Host "Live R2 manifest.json does not exist yet (first publish); proceeding with promotion of '$ver'."
+            } else {
+                throw "Refusing R2 channel promotion: failed to fetch live manifest.json (exit $fetchExit): $fetchErr"
             }
         } finally {
             if (Test-Path -LiteralPath $liveTmp) {

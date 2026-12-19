@@ -342,4 +342,85 @@ func TestClaudeInspectAuthStates(t *testing.T) {
 			t.Fatalf("benign switches must not trigger CredConflict, got (%+v, %v)", st, err)
 		}
 	})
+
+	t.Run("custom_base_url_never_binds_env_or_primary_api_key_and_pure_env_sets_from_env", func(t *testing.T) {
+		dir := t.TempDir()
+		w := NewClaudeWriter(dir)
+		w.StatePath = filepath.Join(dir, stateFileName)
+		if err := os.WriteFile(filepath.Join(dir, settingsFileName), []byte(`{"env":{"ANTHROPIC_BASE_URL":"https://relay.example.com"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(w.StatePath, []byte(`{"primaryApiKey":"sk-primary-official"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w.LookupEnv = func(k string) string {
+			if k == "ANTHROPIC_API_KEY" || k == "ANTHROPIC_AUTH_TOKEN" {
+				return "sk-env-official"
+			}
+			return ""
+		}
+		if live, err := w.ReadLiveProfile(); err != nil || live != nil {
+			t.Fatalf("custom settings ANTHROPIC_BASE_URL must not bind env/primaryApiKey, got live=%+v err=%v", live, err)
+		}
+
+		// Non-canonical official hostnames (custom port, userinfo, plaintext http://) must be rejected;
+		// canonical https://api.anthropic.com/v1 still matches SameOrigin (with FromEnv=true for env key).
+		for _, tc := range []struct {
+			url     string
+			wantNil bool
+		}{
+			{"https://api.anthropic.com:8443/v1", true},
+			{"https://user@api.anthropic.com/v1", true},
+			{"http://api.anthropic.com", true},
+			{"https://api.anthropic.com/v1", false},
+		} {
+			d := t.TempDir()
+			wc := NewClaudeWriter(d)
+			wc.StatePath = filepath.Join(d, stateFileName)
+			if err := os.WriteFile(filepath.Join(d, settingsFileName), []byte(`{"env":{"ANTHROPIC_BASE_URL":"`+tc.url+`"}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			wc.LookupEnv = func(k string) string {
+				if k == "ANTHROPIC_API_KEY" {
+					return "sk-env-official"
+				}
+				return ""
+			}
+			got, err := wc.ReadLiveProfile()
+			if err != nil || (got == nil) != tc.wantNil || (!tc.wantNil && !got.FromEnv) {
+				t.Fatalf("ANTHROPIC_BASE_URL=%q: got (%+v, %v), wantNil=%v", tc.url, got, err, tc.wantNil)
+			}
+		}
+
+		// Custom env ANTHROPIC_BASE_URL must not bind .claude.json primaryApiKey either.
+		dir2 := t.TempDir()
+		w2 := NewClaudeWriter(dir2)
+		w2.StatePath = filepath.Join(dir2, stateFileName)
+		if err := os.WriteFile(w2.StatePath, []byte(`{"primaryApiKey":"sk-primary-official"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w2.LookupEnv = func(k string) string {
+			if k == "ANTHROPIC_BASE_URL" {
+				return "https://relay.example.com"
+			}
+			return ""
+		}
+		if live2, err := w2.ReadLiveProfile(); err != nil || live2 != nil {
+			t.Fatalf("custom env ANTHROPIC_BASE_URL must not bind primaryApiKey, got live=%+v err=%v", live2, err)
+		}
+
+		// Pure OS env key sets FromEnv=true so vault snapshot skips it.
+		wEnv := NewClaudeWriter(t.TempDir())
+		wEnv.StatePath = filepath.Join(wEnv.Home, stateFileName)
+		wEnv.LookupEnv = func(k string) string {
+			if k == "ANTHROPIC_AUTH_TOKEN" {
+				return "sk-pure-env"
+			}
+			return ""
+		}
+		liveEnv, err := wEnv.ReadLiveProfile()
+		if err != nil || liveEnv == nil || liveEnv.APIKey != "sk-pure-env" || !liveEnv.FromEnv {
+			t.Fatalf("expected pure OS env profile with FromEnv=true, got live=%+v err=%v", liveEnv, err)
+		}
+	})
 }

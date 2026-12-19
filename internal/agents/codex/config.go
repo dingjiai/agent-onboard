@@ -313,6 +313,7 @@ type codexReadOnlyState struct {
 	rawProvider      string
 	baseURL          string
 	effectiveKey     string
+	keyFromEnv       bool
 	authJSONKey      string
 	authJSONMode     string
 	authJSONErr      error
@@ -425,19 +426,28 @@ func (w *CodexWriter) resolveReadOnlyState() (codexReadOnlyState, error) {
 		hasTopCustom ||
 		bearerToken != ""
 
+	hasFileCustomBase := isCustomProvider ||
+		(secBaseURL != "" && !config.SameOrigin(secBaseURL, defaultOpenAIBaseURL) && !config.SameOrigin(secBaseURL, "https://chatgpt.com")) ||
+		(topBase != "" && !config.SameOrigin(topBase, defaultOpenAIBaseURL) && !config.SameOrigin(topBase, "https://chatgpt.com"))
+
 	switch {
 	case bearerToken != "":
 		st.effectiveKey = bearerToken
 	case envKeyVal != "":
 		st.effectiveKey = envKeyVal
+		st.keyFromEnv = true
 	case isCustomProvider && envKeyName != "":
 		// Custom provider explicitly declares env_key which is unset; do not fall through to auth.json or global keys.
 	case st.authJSONKey != "":
+		// Legacy contract: keep auth.json OPENAI_API_KEY alongside custom provider snapshottable
+		// on official-login switch (locked by cfgflow/configure_test.go and codex/auth_inspect_test.go).
 		st.effectiveKey = st.authJSONKey
-	case envCodexKey != "":
+	case !hasFileCustomBase && envCodexKey != "":
 		st.effectiveKey = envCodexKey
-	case envOpenAIKey != "":
+		st.keyFromEnv = true
+	case !hasFileCustomBase && envOpenAIKey != "":
 		st.effectiveKey = envOpenAIKey
+		st.keyFromEnv = true
 	}
 
 	return st, nil
@@ -462,6 +472,7 @@ func (w *CodexWriter) ReadLiveProfile() (*config.CurrentConfig, error) {
 		Model:   st.model,
 		BaseURL: baseURL,
 		APIKey:  st.effectiveKey,
+		FromEnv: st.keyFromEnv,
 	}, nil
 }
 

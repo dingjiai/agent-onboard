@@ -152,9 +152,6 @@ func Save(appHome string, p SavedProfile) error {
 	if p.BaseURL == "" || p.APIKey == "" {
 		return errors.New(i18n.T("保存密钥保险箱失败：BaseURL 和 APIKey 均不能为空", "cannot save profile: BaseURL and APIKey must both be non-empty"))
 	}
-	if strings.HasPrefix(strings.ToLower(p.BaseURL), "http://") {
-		p.AllowInsecureHTTP = true
-	}
 	if p.UpdatedAt.IsZero() {
 		p.UpdatedAt = time.Now().UTC()
 	} else {
@@ -244,9 +241,6 @@ func Load(appHome, agentID string) (*SavedProfile, error) {
 	p.AuthMode = config.AuthMode(strings.ToLower(strings.TrimSpace(string(p.AuthMode))))
 	if p.BaseURL == "" || p.APIKey == "" {
 		return nil, nil
-	}
-	if strings.HasPrefix(strings.ToLower(p.BaseURL), "http://") {
-		p.AllowInsecureHTTP = true
 	}
 	return &p, nil
 }

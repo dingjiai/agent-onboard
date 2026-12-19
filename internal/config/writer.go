@@ -99,6 +99,8 @@ type CurrentConfig struct {
 	HaikuModel  string
 	AuthMode    AuthMode
 	GitBashPath string
+	// FromEnv is true when APIKey was resolved solely from OS environment variables rather than on-disk config.
+	FromEnv bool
 }
 
 type CredentialState string

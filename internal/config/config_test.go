@@ -114,6 +114,27 @@ func TestCommitFilesAtomicRollbackOnWriteFailure(t *testing.T) {
 	if string(afterRollback) != "model = \"v1\"\n" {
 		t.Fatalf("expected config.toml rolled back to v1, got %q", string(afterRollback))
 	}
+
+	// Inject fault on second file AND rollback of first file -> both errors joined via errors.Join.
+	triggerErr := errors.New("disk full on second")
+	rollbackErr := errors.New("rollback io failed")
+	writeAtomicFn = func(path string, data []byte, mode os.FileMode) error {
+		if path == authPath {
+			return triggerErr
+		}
+		if path == cfgPath && string(data) == "model = \"v1\"\n" {
+			return rollbackErr
+		}
+		return prevWriter(path, data, mode)
+	}
+	_, err = CommitFiles([]StagedWrite{
+		{TargetPath: cfgPath, OrigData: []byte("model = \"v1\"\n"), OrigExisted: true, NewData: []byte("model = \"v2\"\n")},
+		{TargetPath: authPath, OrigData: []byte("{\"OPENAI_API_KEY\":\"k1\"}\n"), OrigExisted: true, NewData: []byte("{\"OPENAI_API_KEY\":\"k2\"}\n")},
+	})
+	writeAtomicFn = prevWriter
+	if !errors.Is(err, triggerErr) || !errors.Is(err, rollbackErr) {
+		t.Fatalf("expected both trigger and rollback errors joined, got %v", err)
+	}
 }
 
 func TestSyncPresetsDottedWorkspacePath(t *testing.T) {

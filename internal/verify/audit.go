@@ -782,8 +782,12 @@ func (s *auditRunState) doSingleAuditCall(ctx context.Context, endpoint string, 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		rawErrBody, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
 		out.LatencyMs = time.Since(start).Milliseconds()
-		if _, out.UpstreamErr = provider.InspectJSONErrorPayload(rawErrBody, s.opts.APIKey); out.UpstreamErr == "" {
-			out.UpstreamErr = truncateRunes(string(rawErrBody), 240)
+		secrets := redact.CollectEnvSecrets(s.opts.APIKey)
+		if _, out.UpstreamErr = provider.InspectJSONErrorPayload(rawErrBody, secrets...); out.UpstreamErr == "" {
+			clean := strings.Join(strings.Fields(redact.ScrubLogText(redact.StripANSI(string(rawErrBody)), secrets...)), " ")
+			out.UpstreamErr = truncateRunes(clean, 240)
+		} else {
+			out.UpstreamErr = redact.ScrubLogText(redact.StripANSI(out.UpstreamErr), secrets...)
 		}
 		out.QuotaExhausted = provider.IsQuotaLikelyError(resp.StatusCode, out.UpstreamErr)
 		if (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == 529) && !out.QuotaExhausted {
@@ -822,8 +826,9 @@ func (s *auditRunState) doSingleAuditCall(ctx context.Context, endpoint string, 
 	if readErr != nil {
 		return out, provider.SanitizeTransportError(readErr, s.opts.APIKey)
 	}
-	if hasErr, errMsg := provider.InspectJSONErrorPayload(rawBody, s.opts.APIKey); hasErr {
-		out.UpstreamErr = errMsg
+	secrets := redact.CollectEnvSecrets(s.opts.APIKey)
+	if hasErr, errMsg := provider.InspectJSONErrorPayload(rawBody, secrets...); hasErr {
+		out.UpstreamErr = redact.ScrubLogText(redact.StripANSI(errMsg), secrets...)
 		out.QuotaExhausted = provider.IsQuotaLikelyError(resp.StatusCode, errMsg)
 		out.AuthFailed = !out.QuotaExhausted && provider.IsAuthFailureMessage(strings.ToLower(errMsg))
 		return out, nil

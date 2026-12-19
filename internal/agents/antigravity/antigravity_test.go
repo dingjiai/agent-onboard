@@ -638,5 +638,46 @@ func TestAntigravityGatewayResolutionAuthModesModelsMigrationAndConflicts(t *tes
 		if len(repRes.Warnings) < 2 {
 			t.Fatalf("expected corrupt backup + admin_settings warnings, got %v", repRes.Warnings)
 		}
+
+		// Legacy modelProvider="gemini" with custom GOOGLE_GEMINI_BASE_URL must not bind OS env GEMINI_API_KEY;
+		// without custom file base URL, pure env GEMINI_API_KEY returns FromEnv=true.
+		legDir := t.TempDir()
+		wl := NewWriter(legDir)
+		_ = os.MkdirAll(filepath.Dir(wl.settingsPath()), 0o700)
+		_ = os.WriteFile(wl.settingsPath(), []byte(`{"modelProvider":"gemini"}`), 0o600)
+		_ = os.WriteFile(wl.envPath(), []byte("export GOOGLE_GEMINI_BASE_URL=\"https://relay.example.com\"\n"), 0o600)
+		restoreHooks := SetTestHooks(
+			func(string) bool { return false },
+			func(k string) (string, bool) {
+				if k == envKeyAPIKey {
+					return "AIzaEnvOnlySecret012345", true
+				}
+				return "", false
+			},
+		)
+		defer restoreHooks()
+		if lp, err := wl.ReadLiveProfile(); err != nil || lp != nil {
+			t.Fatalf("legacy custom GOOGLE_GEMINI_BASE_URL must not bind OS env GEMINI_API_KEY, got (%+v, %v)", lp, err)
+		}
+		for _, tc := range []struct {
+			url     string
+			wantNil bool
+		}{
+			{"https://generativelanguage.googleapis.com:8443/v1beta", true},
+			{"https://user@generativelanguage.googleapis.com/v1beta", true},
+			{"http://generativelanguage.googleapis.com/v1beta", true},
+			{"https://generativelanguage.googleapis.com/v1beta", false},
+		} {
+			_ = os.WriteFile(wl.envPath(), []byte("export GOOGLE_GEMINI_BASE_URL=\""+tc.url+"\"\n"), 0o600)
+			got, err := wl.ReadLiveProfile()
+			if err != nil || (got == nil) != tc.wantNil || (!tc.wantNil && !got.FromEnv) {
+				t.Fatalf("GOOGLE_GEMINI_BASE_URL=%q: got (%+v, %v), wantNil=%v", tc.url, got, err, tc.wantNil)
+			}
+		}
+		_ = os.Remove(wl.envPath())
+		lpEnv, err := wl.ReadLiveProfile()
+		if err != nil || lpEnv == nil || lpEnv.APIKey != "AIzaEnvOnlySecret012345" || !lpEnv.FromEnv {
+			t.Fatalf("expected legacy pure env GEMINI_API_KEY with FromEnv=true, got (%+v, %v)", lpEnv, err)
+		}
 	})
 }

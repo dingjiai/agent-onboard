@@ -289,8 +289,19 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		warnings = append(warnings, warn)
 		settingsObj = map[string]any{}
 	}
+	prevBaseURL, _ := readStringMapPath(settingsObj, []string{"env", "ANTHROPIC_BASE_URL"})
+	if prevBaseURL == "" {
+		prevBaseURL = defaultAnthropicBaseURL
+	}
 	if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_BASE_URL"}, opts.BaseURL); err != nil {
 		return nil, err
+	}
+	// Drop inherited custom headers on origin change (including unset/official -> relay) so Provider A auth headers never leak to Provider B.
+	if !config.SameOrigin(prevBaseURL, opts.BaseURL) && config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_CUSTOM_HEADERS"}) {
+		warnings = append(warnings, i18n.T(
+			"已自动清理 settings.json 中旧接口地址的 ANTHROPIC_CUSTOM_HEADERS，避免将旧提供商请求头发送到新地址。",
+			"Removed stale ANTHROPIC_CUSTOM_HEADERS from settings.json on Base URL origin change to prevent forwarding old provider headers to the new endpoint.",
+		))
 	}
 
 	effectiveAuthMode := opts.AuthMode
@@ -634,6 +645,7 @@ type claudeReadOnlyState struct {
 	settingsHasAPIKey      bool
 	baseURL                string
 	apiKey                 string
+	keyFromEnv             bool
 	model                  string
 	opusModel              string
 	sonnetModel            string
@@ -761,14 +773,18 @@ func (w *ClaudeWriter) resolveReadOnlyState() (claudeReadOnlyState, error) {
 		st.model = w.lookupEnv("ANTHROPIC_MODEL")
 	}
 	if st.apiKey == "" {
+		allowEnvKey := !st.settingsHasBaseURL || config.SameOrigin(st.baseURL, defaultAnthropicBaseURL)
+		allowPrimaryKey := !st.fileOAuth && statePrimaryKey != "" && (st.baseURL == "" || config.SameOrigin(st.baseURL, defaultAnthropicBaseURL))
 		switch {
-		case envAPIKey != "":
+		case allowEnvKey && envAPIKey != "":
 			st.apiKey = envAPIKey
 			st.authMode = config.AuthModeXAPIKey
-		case envAuthToken != "":
+			st.keyFromEnv = true
+		case allowEnvKey && envAuthToken != "":
 			st.apiKey = envAuthToken
 			st.authMode = config.AuthModeBearer
-		case !st.fileOAuth && statePrimaryKey != "":
+			st.keyFromEnv = true
+		case allowPrimaryKey:
 			st.apiKey = statePrimaryKey
 			st.authMode = config.AuthModeXAPIKey
 		}
@@ -804,6 +820,7 @@ func (w *ClaudeWriter) ReadLiveProfile() (*config.CurrentConfig, error) {
 		HaikuModel:  st.haikuModel,
 		AuthMode:    st.authMode,
 		GitBashPath: st.gitBashPath,
+		FromEnv:     st.keyFromEnv,
 	}, nil
 }
 

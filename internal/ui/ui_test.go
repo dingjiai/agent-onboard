@@ -454,3 +454,31 @@ func TestPromptKeyRawAndLineFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestPrinterStripsUntrustedANSIWhileKeepingRichStyling(t *testing.T) {
+	var out, errOut bytes.Buffer
+	rich := true
+	p := NewPrinter(strings.NewReader(""), &out, &errOut)
+	p.ForceRichStyle = &rich
+
+	p.Info("\x1b[31mSPOOF\x1b[0m\x1b]52;c;YWJj\x07 sk-\x1b[0mproj-abcdef123456")
+	p.CardRows([]CardRow{{
+		Label:   "Reply",
+		Value:   "\x1b[32mOK\x1b[0m\x1b]0;EvilTitle\x07",
+		Status:  StatusOK,
+		Subtext: "\x1b[33mmodel\x1b[0m",
+	}})
+	p.Println("raw\x1b[2J\x1b]52;c;ZZZ\x1b\\done")
+
+	got := out.String()
+	for _, leaked := range []string{"\x1b[31m", "\x1b[32m", "\x1b[33m", "\x1b[2J", "\x1b]", "YWJj", "EvilTitle", "ZZZ", "sk-proj-abcdef123456"} {
+		if strings.Contains(got, leaked) {
+			t.Fatalf("Printer leaked untrusted escape/secret %q in:\n%q", leaked, got)
+		}
+	}
+	for _, want := range []string{ansiCyan + "•" + ansiReset, ansiBoldGrn + "✓" + ansiReset, ansiBoldWht + "OK" + ansiReset, "SPOOF", "rawdone"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("Printer lost intentional styling or text %q in:\n%q", want, got)
+		}
+	}
+}

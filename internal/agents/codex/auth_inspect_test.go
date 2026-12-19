@@ -395,4 +395,63 @@ func TestCodexInspectAuthStates(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("custom_base_url_never_binds_os_env_keys_and_pure_env_sets_from_env", func(t *testing.T) {
+		dir := t.TempDir()
+		toml := "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://relay.example.com/v1\"\n"
+		if err := os.WriteFile(filepath.Join(dir, configFileName), []byte(toml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := NewCodexWriter(dir)
+		w.LookupEnv = func(k string) string {
+			if k == "OPENAI_API_KEY" || k == "CODEX_API_KEY" {
+				return "sk-official-env-secret"
+			}
+			return ""
+		}
+		if live, err := w.ReadLiveProfile(); err != nil || live != nil {
+			t.Fatalf("custom base_url must not bind OS env keys, got live=%+v err=%v", live, err)
+		}
+
+		// Non-canonical official hostnames (custom port, userinfo, plaintext http://) must also be rejected;
+		// canonical https://api.openai.com/v1 still matches SameOrigin (with FromEnv=true).
+		for _, tc := range []struct {
+			url     string
+			wantNil bool
+		}{
+			{"https://api.openai.com:8443/v1", true},
+			{"https://user@api.openai.com/v1", true},
+			{"http://api.openai.com/v1", true},
+			{"https://api.openai.com/v1", false},
+		} {
+			d := t.TempDir()
+			if err := os.WriteFile(filepath.Join(d, configFileName), []byte("openai_base_url = \""+tc.url+"\"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			wc := NewCodexWriter(d)
+			wc.LookupEnv = func(k string) string {
+				if k == "OPENAI_API_KEY" {
+					return "sk-official-env-secret"
+				}
+				return ""
+			}
+			got, err := wc.ReadLiveProfile()
+			if err != nil || (got == nil) != tc.wantNil || (!tc.wantNil && !got.FromEnv) {
+				t.Fatalf("openai_base_url=%q: got (%+v, %v), wantNil=%v", tc.url, got, err, tc.wantNil)
+			}
+		}
+
+		// Pure OS env (no custom base_url on disk) returns FromEnv=true so vault snapshot skips it.
+		wEnv := NewCodexWriter(t.TempDir())
+		wEnv.LookupEnv = func(k string) string {
+			if k == "OPENAI_API_KEY" {
+				return "sk-pure-env"
+			}
+			return ""
+		}
+		liveEnv, err := wEnv.ReadLiveProfile()
+		if err != nil || liveEnv == nil || liveEnv.APIKey != "sk-pure-env" || !liveEnv.FromEnv {
+			t.Fatalf("expected pure OS env profile with FromEnv=true, got live=%+v err=%v", liveEnv, err)
+		}
+	})
 }

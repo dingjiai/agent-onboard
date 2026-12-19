@@ -9,7 +9,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/dingjiai/agent-onboard/internal/i18n"
-	"github.com/dingjiai/agent-onboard/internal/redact"
 	"golang.org/x/term"
 )
 
@@ -186,7 +185,7 @@ func (p *Printer) badgeText(badge string, kind StatusKind) string {
 }
 
 func (p *Printer) CardStart(title string) {
-	safeTitle := redact.ScrubLogText(title, p.Secrets()...)
+	safeTitle := scrubTerminalText(title, p.Secrets()...)
 	prefix := "\n"
 	if p.consumeJustCleared() {
 		prefix = ""
@@ -200,7 +199,7 @@ func (p *Printer) CardStart(title string) {
 }
 
 func (p *Printer) CardLine(msg string) {
-	safe := redact.ScrubLogText(msg, p.Secrets()...)
+	safe := scrubTerminalText(msg, p.Secrets()...)
 	if safe == "" {
 		fmt.Fprintln(p.Out)
 		return
@@ -209,7 +208,7 @@ func (p *Printer) CardLine(msg string) {
 }
 
 func (p *Printer) CardMuted(msg string) {
-	safe := redact.ScrubLogText(msg, p.Secrets()...)
+	safe := scrubTerminalText(msg, p.Secrets()...)
 	if p.RichStyle() {
 		fmt.Fprintf(p.Out, "  %s\n", ansiDim+safe+ansiReset)
 	} else {
@@ -227,9 +226,9 @@ func (p *Printer) CardRows(rows []CardRow) {
 		maxLabel = max(maxLabel, displayWidth(r.Label))
 	}
 	for _, r := range rows {
-		safeLabel := redact.ScrubLogText(r.Label, secrets...)
-		safeVal := redact.ScrubLogText(r.Value, secrets...)
-		safeSub := redact.ScrubLogText(r.Subtext, secrets...)
+		safeLabel := scrubTerminalText(r.Label, secrets...)
+		safeVal := scrubTerminalText(r.Value, secrets...)
+		safeSub := scrubTerminalText(r.Subtext, secrets...)
 		paddedLabel := padRightDisplay(safeLabel, maxLabel)
 		icon := p.statusIcon(r.Status)
 
@@ -273,8 +272,8 @@ func (p *Printer) MenuWithOverview(title, subtitle string, overview []string, it
 
 func (p *Printer) menuWithHeader(title, subtitle, sep string, overview []string, items []MenuItem) {
 	secrets := p.Secrets()
-	safeTitle := redact.ScrubLogText(title, secrets...)
-	safeSub := redact.ScrubLogText(strings.TrimSpace(subtitle), secrets...)
+	safeTitle := scrubTerminalText(title, secrets...)
+	safeSub := scrubTerminalText(strings.TrimSpace(subtitle), secrets...)
 	prefix := "\n"
 	if p.consumeJustCleared() {
 		prefix = ""
@@ -293,7 +292,7 @@ func (p *Printer) menuWithHeader(title, subtitle, sep string, overview []string,
 		}
 	}
 	for _, line := range overview {
-		safeLine := redact.ScrubLogText(line, secrets...)
+		safeLine := scrubTerminalText(line, secrets...)
 		if p.RichStyle() {
 			fmt.Fprintf(p.Out, "  %s\n", ansiDim+"| "+safeLine+ansiReset)
 		} else {
@@ -316,8 +315,8 @@ func (p *Printer) MenuItems(items []MenuItem) {
 			fmt.Fprintln(p.Out)
 		}
 
-		rawKey := "[" + redact.ScrubLogText(it.Key, secrets...) + "]"
-		rawTitle := padRightDisplay(redact.ScrubLogText(it.Title, secrets...), maxTitle)
+		rawKey := "[" + scrubTerminalText(it.Key, secrets...) + "]"
+		rawTitle := padRightDisplay(scrubTerminalText(it.Title, secrets...), maxTitle)
 		keyPart, titlePart := rawKey, rawTitle
 
 		tier := it.Tier
@@ -338,14 +337,14 @@ func (p *Printer) MenuItems(items []MenuItem) {
 			}
 		}
 		var extras []string
-		if badge := redact.ScrubLogText(it.Badge, secrets...); badge != "" {
+		if badge := scrubTerminalText(it.Badge, secrets...); badge != "" {
 			badgeStatus := it.BadgeStatus
 			if tier == MenuTierMuted {
 				badgeStatus = StatusMuted
 			}
 			extras = append(extras, p.badgeText(badge, badgeStatus))
 		}
-		if desc := redact.ScrubLogText(it.Desc, secrets...); desc != "" {
+		if desc := scrubTerminalText(it.Desc, secrets...); desc != "" {
 			if p.RichStyle() {
 				desc = ansiDim + desc + ansiReset
 			}
@@ -360,7 +359,7 @@ func (p *Printer) MenuItems(items []MenuItem) {
 }
 
 func (p *Printer) Muted(msg string) {
-	redacted := p.trimJustClearedLeadingNewline(redact.ScrubLogText(msg, p.Secrets()...))
+	redacted := p.trimJustClearedLeadingNewline(scrubTerminalText(msg, p.Secrets()...))
 	if p.RichStyle() {
 		fmt.Fprintf(p.Out, "  %s\n", ansiDim+redacted+ansiReset)
 	} else {
