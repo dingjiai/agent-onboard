@@ -1028,8 +1028,12 @@ func wrapAppxErr(err error, code uint32, detail string) error {
 	return &localDeployError{err: fmt.Errorf(i18n.T("Add-AppxPackage 失败（退出码 %d）", "Add-AppxPackage failed (exit code %d)"), code)}
 }
 
+func wrapAppxScript(innerCmd string) string {
+	return cmdutil.PSModulePathPin + "$ProgressPreference='SilentlyContinue'; try { " + innerCmd + " } catch { [Console]::Error.WriteLine(($_ | Out-String).Trim()); exit 1 }"
+}
+
 func (c *StoreAppInstaller) runDirectAppx(ctx context.Context, psExe, innerCmd string) error {
-	out, err := c.runner()(ctx, psExe, []string{"-NoProfile", "-NonInteractive", "-Command", innerCmd}, nil)
+	out, err := c.runner()(ctx, psExe, []string{"-NoProfile", "-NonInteractive", "-Command", wrapAppxScript(innerCmd)}, nil)
 	if err != nil {
 		return wrapAppxErr(err, 0, out)
 	}
@@ -1038,8 +1042,7 @@ func (c *StoreAppInstaller) runDirectAppx(ctx context.Context, psExe, innerCmd s
 
 func (c *StoreAppInstaller) runElevatedAppx(ctx context.Context, psExe, innerCmd string) error {
 	// Never pass a pre-created user-owned temp log path to elevated Out-File -Force (OTS UAC junction clobber).
-	wrappedCmd := cmdutil.PSModulePathPin + "try { " + innerCmd + " } catch { Write-Error ($_ | Out-String); exit 1 }"
-	code, out, runErr := c.runElevatedPowerShell(ctx, psExe, []string{"-NoProfile", "-NonInteractive", "-Command", wrappedCmd})
+	code, out, runErr := c.runElevatedPowerShell(ctx, psExe, []string{"-NoProfile", "-NonInteractive", "-Command", wrapAppxScript(innerCmd)})
 	if errors.Is(runErr, install.ErrElevationCanceled) {
 		return &localDeployError{err: install.ErrElevationCanceled}
 	}

@@ -3,6 +3,7 @@ package codex
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
@@ -129,5 +130,19 @@ func TestCodexCLIAndAppHaveSeparatePresetManifestsAndDiskReflection(t *testing.T
 	}
 	if gotVals["project_doc_fallback_filenames"] != "CLAUDE.md, CURSOR.md" {
 		t.Fatalf("expected reflected fallbacks='CLAUDE.md, CURSOR.md', got %q", gotVals["project_doc_fallback_filenames"])
+	}
+}
+
+func TestCodexAppManualGuideHasNoBulletPrefix(t *testing.T) {
+	for _, goos := range []string{"windows", "darwin"} {
+		guide := CodexAppManualGuideForOS(goos)
+		if len(guide) == 0 {
+			t.Fatalf("CodexAppManualGuideForOS(%q) returned empty slice", goos)
+		}
+		for i, line := range guide {
+			if strings.HasPrefix(strings.TrimSpace(line), "•") {
+				t.Fatalf("CodexAppManualGuideForOS(%q)[%d] has redundant bullet prefix: %q", goos, i, line)
+			}
+		}
 	}
 }

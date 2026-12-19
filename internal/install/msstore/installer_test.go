@@ -817,7 +817,7 @@ func TestCodexAppElevationServiceStopAndNoTempErrorLog(t *testing.T) {
 			"Stop-Service -Name 'CodexSandboxService.OpenAI.Codex'",
 			"Start-Service -Name 'CodexSandboxService.OpenAI.Codex'",
 			"-ForceApplicationShutdown",
-			"Write-Error",
+			"[Console]::Error.WriteLine",
 		} {
 			if !strings.Contains(elevatedCmd, want) {
 				t.Fatalf("elevated command missing %q: %s", want, elevatedCmd)
@@ -1254,6 +1254,24 @@ func TestElevatedAppxPinsPSModulePathAndEscapesSmartQuotes(t *testing.T) {
 	}
 	if !strings.Contains(gotScript, `O’’''Brien`) {
 		t.Fatalf("runElevatedAppx must preserve doubled smart quotes in mainPath:\n%s", gotScript)
+	}
+	if !strings.Contains(gotScript, "[Console]::Error.WriteLine") || !strings.Contains(gotScript, "$ProgressPreference='SilentlyContinue'") {
+		t.Fatalf("runElevatedAppx must suppress progress and emit error to stderr:\n%s", gotScript)
+	}
+
+	var gotDirectScript string
+	directInst := NewCodexAppInstaller(StoreAppInstaller{
+		Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+			gotDirectScript = args[len(args)-1]
+			return "HRESULT 0x80073CF3", errors.New("exit status 1")
+		},
+	})
+	dErr := directInst.runDirectAppx(context.Background(), "powershell.exe", cmdStr)
+	if dErr == nil || !strings.Contains(dErr.Error(), "0x80073CF3") {
+		t.Fatalf("runDirectAppx error = %v, want detail containing 0x80073CF3", dErr)
+	}
+	if gotDirectScript != gotScript {
+		t.Fatalf("runDirectAppx and runElevatedAppx must share wrapAppxScript:\ndirect=%s\nelevated=%s", gotDirectScript, gotScript)
 	}
 }
 

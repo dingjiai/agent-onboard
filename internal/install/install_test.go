@@ -1744,8 +1744,15 @@ func TestNodeInstallerVerifyBeforePathAndNoMutationOnProbeFail(t *testing.T) {
 			},
 		}
 
-		if err := inst.Install(context.Background()); err == nil {
+		err := inst.Install(context.Background())
+		if err == nil {
 			t.Fatalf("expected error when atomic directory swap fails")
+		}
+		if runtime.GOOS == "windows" {
+			var ue *ui.UserError
+			if !errors.As(err, &ue) || (!strings.Contains(ue.Title, "安装托管 Node.js 失败") && !strings.Contains(ue.Title, "Failed to install managed Node.js")) {
+				t.Fatalf("expected fresh-install error title, got err=%v", err)
+			}
 		}
 		zipPath := filepath.Join(appHome, "cache", "node-v22.14.0-win-x64.zip")
 		if _, err := os.Stat(zipPath); !os.IsNotExist(err) {
@@ -1753,6 +1760,21 @@ func TestNodeInstallerVerifyBeforePathAndNoMutationOnProbeFail(t *testing.T) {
 		}
 		if st.Runtimes["node"] != nil {
 			t.Fatalf("expected state unmutated on atomic swap failure, got rt=%+v", st.Runtimes["node"])
+		}
+
+		// When managed Node.js directory already exists, swap failure should report "update".
+		if mkErr := os.MkdirAll(filepath.Join(appHome, "runtimes", "node"), 0o755); mkErr != nil {
+			t.Fatalf("mkdir existing runtime dir: %v", mkErr)
+		}
+		updErr := inst.Install(context.Background())
+		if updErr == nil {
+			t.Fatalf("expected error when atomic directory swap fails on update")
+		}
+		if runtime.GOOS == "windows" {
+			var ue *ui.UserError
+			if !errors.As(updErr, &ue) || (!strings.Contains(ue.Title, "更新托管 Node.js 失败") && !strings.Contains(ue.Title, "Failed to update managed Node.js")) {
+				t.Fatalf("expected update error title, got err=%v", updErr)
+			}
 		}
 	})
 }
