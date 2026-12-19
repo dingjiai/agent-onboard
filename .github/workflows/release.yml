@@ -748,4 +748,9 @@ jobs:
             echo "Edge verification failed: expected ${base}/beta HTTP 404, got ${beta_code}." >&2
             exit 1
           fi
-          echo "Verified live Cloudflare Worker edge routes (${base}/manifest.json OK, /beta=404)."
+          ps_ctype="$(curl -fsS --proto =https --proto-redir =https -A 'WindowsPowerShell/5.1' -o /dev/null -w '%{content_type}' --max-time 15 "${base}/")"
+          if [[ "${ps_ctype}" != text/plain* ]]; then
+            echo "Edge verification failed: expected text/plain for PowerShell UA on ${base}/, got '${ps_ctype}'." >&2
+            exit 1
+          fi
+          echo "Verified live Cloudflare Worker edge routes (${base}/manifest.json OK, /beta=404, PowerShell UA=${ps_ctype})."

@@ -139,11 +139,9 @@ export function resolveRoute(pathname, userAgent = "", accept = "") {
     };
   }
 
-  if (cleanPath === "index.html") {
-    return { key: "index.html", contentType: "text/html; charset=utf-8", vary: false, immutable: false };
-  }
-
-  if (cleanPath === "") {
+  // Cloudflare's zone rule may rewrite "/" -> "/index.html" before the Worker runs,
+  // so both paths must share UA routing (with vary: true -> private, no-store).
+  if (cleanPath === "" || cleanPath === "index.html") {
     return isCli
       ? { key: "install.ps1", contentType: "text/plain; charset=utf-8", vary: true, immutable: false }
       : { key: "index.html", contentType: "text/html; charset=utf-8", vary: true, immutable: false };
