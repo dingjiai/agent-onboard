@@ -787,7 +787,7 @@ func TestCodexAppElevationServiceStopAndNoTempErrorLog(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	t.Run("Unelevated codex-app uses ElevatedRunner with service stop/start, -ForceApplicationShutdown, and no Out-File temp log", func(t *testing.T) {
+	t.Run("Unelevated codex-app uses ElevatedRunner with service stop/start, -ForceApplicationShutdown, and no temp error log", func(t *testing.T) {
 		var elevatedCmd string
 		var directCalled bool
 		inst := NewCodexAppInstaller(StoreAppInstaller{
