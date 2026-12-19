@@ -254,3 +254,39 @@ func TestSweepStaleDirSkipsSymlinksAndManagedBinSymlinkEscape(t *testing.T) {
 		}
 	})
 }
+
+func TestCleanupStaleOldBinariesCleansNpmCacheAndAgentStaging(t *testing.T) {
+	appHome := t.TempDir()
+	npmCache := filepath.Join(appHome, "cache", "npm-cache", "pkg")
+	emptyNpmrc := filepath.Join(appHome, "cache", "empty.npmrc")
+	agentLive := filepath.Join(appHome, "agents", "codex-cli", "npm", "bin")
+	agentStage := filepath.Join(appHome, "agents", "codex-cli", "npm.staging", "tmp")
+	for _, dir := range []string{npmCache, agentLive, agentStage} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{
+		filepath.Join(npmCache, "big.tgz"),
+		emptyNpmrc,
+		filepath.Join(agentLive, "codex"),
+		filepath.Join(agentStage, "partial"),
+	} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	CleanupStaleOldBinaries(appHome, "")
+
+	for _, gone := range []string{filepath.Join(appHome, "cache", "npm-cache"), filepath.Join(appHome, "agents", "codex-cli", "npm.staging")} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("expected stale path %q removed, stat err=%v", gone, err)
+		}
+	}
+	for _, kept := range []string{emptyNpmrc, filepath.Join(agentLive, "codex")} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatalf("expected %q preserved, stat err=%v", kept, err)
+		}
+	}
+}

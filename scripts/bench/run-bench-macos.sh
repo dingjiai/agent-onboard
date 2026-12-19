@@ -73,7 +73,11 @@ ORIG_HOME="${HOME:-}"
 ORIG_PATH="${PATH:-}"
 
 # Capture real host fingerprint BEFORE running anything so we can assert ZERO host mutation at exit.
+HOST_FP_BEFORE_FILE="$ARTIFACTS_DIR/host-fp-before.txt"
+HOST_FP_AFTER_FILE="$ARTIFACTS_DIR/host-fp-after.txt"
+HOST_FP_DIFF_FILE="$ARTIFACTS_DIR/host-fp.diff"
 host_fingerprint() {
+  local snap_file="${1:-}"
   local out=""
   local p=""
   for p in \
@@ -112,10 +116,13 @@ $p:$(stat -f '%m:%z:%p' "$p" 2>/dev/null || echo exists)"
 $p:ABSENT"
     fi
   done
+  if [ -n "$snap_file" ]; then
+    printf '%s\n' "$out" > "$snap_file"
+  fi
   printf '%s' "$out" | shasum -a 256 | awk '{print $1}'
 }
 
-HOST_FP_BEFORE="$(host_fingerprint)"
+HOST_FP_BEFORE="$(host_fingerprint "$HOST_FP_BEFORE_FILE")"
 
 # Strictly isolated temporary root (canonicalized via pwd -P to avoid /tmp -> /private/tmp drift).
 # Created before any build/bootstrap step so temporary Go toolchains/caches are always cleaned up on exit.
@@ -353,6 +360,7 @@ json_escape() {
 }
 
 config_fingerprint() {
+  local snap_file="${1:-}"
   local out=""
   local p=""
   local chunk=""
@@ -365,7 +373,26 @@ config_fingerprint() {
       fi
     fi
   done
+  if [ -n "$snap_file" ]; then
+    printf '%s' "$out" > "$snap_file"
+  fi
   printf '%s' "$out" | shasum -a 256 | awk '{print $1}'
+}
+
+app_dir_mb() {
+  if [ -d "$APP_DIR" ]; then
+    du -sk "$APP_DIR" 2>/dev/null | awk '{printf "%.2f", $1/1024}'
+  else
+    printf '0'
+  fi
+}
+
+zshrc_fingerprint() {
+  if [ -f "$HOME/.zshrc" ]; then
+    shasum -a 256 "$HOME/.zshrc" 2>/dev/null | awk '{print $1}'
+  else
+    printf 'ABSENT'
+  fi
 }
 
 reset_app_state() {
@@ -380,6 +407,7 @@ reset_app_state() {
 record_result() {
   local case_id="$1" suite="$2" round="$3" dim="$4" target="$5" mirror="$6" netprof="$7"
   local status="$8" dur_ms="$9" exit_code="${10}" summary="${11}" err_snip="${12}" art="${13}" leak_ok="${14}"
+  local disk_delta_mb="${15:-0}" cfg_diff="${16:-}" path_diff="${17:-}"
   TOTAL_CNT=$((TOTAL_CNT + 1))
   case "$status" in
     PASS) PASS_CNT=$((PASS_CNT + 1)) ;;
@@ -394,10 +422,10 @@ record_result() {
     cache_mb="$(du -sm "$APP_DIR/cache/npm-cache" 2>/dev/null | awk '{print $1}')"
     cache_mb="${cache_mb:-0}"
   fi
-  printf '{"timestamp":"%s","platform":"macos-darwin","furnace":"macos-%s","case_id":"%s","suite":"%s","round":%s,"dimension":"%s","target":"%s","mirror":"%s","network_profile":"%s","status":"%s","duration_ms":%s,"exit_code":%s,"disk_delta_mb":0,"npm_cache_mb":%s,"config_diff":"","path_diff":"","leak_check_pass":%s,"summary":"%s","error_snippet":"%s","artifact_path":"%s"}\n' \
+  printf '{"timestamp":"%s","platform":"macos-darwin","furnace":"macos-%s","case_id":"%s","suite":"%s","round":%s,"dimension":"%s","target":"%s","mirror":"%s","network_profile":"%s","status":"%s","duration_ms":%s,"exit_code":%s,"disk_delta_mb":%s,"npm_cache_mb":%s,"config_diff":"%s","path_diff":"%s","leak_check_pass":%s,"summary":"%s","error_snippet":"%s","artifact_path":"%s"}\n' \
     "$ts" "$GOARCH_TARGET" "$(json_escape "$case_id")" "$(json_escape "$suite")" "$round" "$(json_escape "$dim")" \
     "$(json_escape "$target")" "$(json_escape "$mirror")" "$(json_escape "$netprof")" \
-    "$status" "$dur_ms" "$exit_code" "$cache_mb" "$leak_ok" \
+    "$status" "$dur_ms" "$exit_code" "$disk_delta_mb" "$cache_mb" "$(json_escape "$cfg_diff")" "$(json_escape "$path_diff")" "$leak_ok" \
     "$(json_escape "$summary")" "$(json_escape "$err_snip")" "$(json_escape "$art")" \
     >> "$RESULTS_FILE"
   echo "  [$status] [macos-$GOARCH_TARGET] $case_id (${dur_ms}ms) $summary"
@@ -417,15 +445,29 @@ check_secret_leak() {
 run_case() {
   local case_id="$1" dim="$2" target="$3" mirror="$4" netprof="$5" round="$6" zero_cfg="$7" expect_zero="$8"
   shift 8
-  local fp_before fp_after t0 t1 dur rc=0 status="PASS" err_snip="" art="" leak_ok="true"
+  local fp_before fp_after disk_before disk_after disk_delta path_before path_after cfg_diff="" path_diff=""
+  local t0 t1 dur rc=0 status="PASS" err_snip="" art="" leak_ok="true"
   local tmp_log="$ISOLATED_ROOT/last.log"
-  fp_before="$(config_fingerprint)"
+  local cfg_before_file="$ISOLATED_ROOT/cfg-before.txt"
+  local cfg_after_file="$ISOLATED_ROOT/cfg-after.txt"
+  fp_before="$(config_fingerprint "$cfg_before_file")"
+  disk_before="$(app_dir_mb)"
+  path_before="$(zshrc_fingerprint)"
   t0="$(now_ms)"
   "$@" >"$tmp_log" 2>&1
   rc=$?
   t1="$(now_ms)"
   dur=$((t1 - t0))
-  fp_after="$(config_fingerprint)"
+  fp_after="$(config_fingerprint "$cfg_after_file")"
+  disk_after="$(app_dir_mb)"
+  disk_delta="$(awk -v a="$disk_after" -v b="$disk_before" 'BEGIN{printf "%.2f", a-b}')"
+  path_after="$(zshrc_fingerprint)"
+  if [ "$fp_before" != "$fp_after" ]; then
+    cfg_diff="$(diff -u "$cfg_before_file" "$cfg_after_file" 2>/dev/null | grep -E '^[+-][^+-]' | head -n 6 | tr '\n' ';' || printf 'changed')"
+  fi
+  if [ "$path_before" != "$path_after" ]; then
+    path_diff="zshrc:$path_before->$path_after"
+  fi
 
   if [ "$expect_zero" = "1" ] && [ "$rc" -ne 0 ]; then
     status="FAIL"
@@ -451,7 +493,7 @@ run_case() {
     cp "$tmp_log" "$art" 2>/dev/null || true
   fi
 
-  record_result "$case_id" "macos" "$round" "$dim" "$target" "$mirror" "$netprof" "$status" "$dur" "$rc" "exit=$rc" "$err_snip" "$art" "$leak_ok"
+  record_result "$case_id" "macos" "$round" "$dim" "$target" "$mirror" "$netprof" "$status" "$dur" "$rc" "exit=$rc" "$err_snip" "$art" "$leak_ok" "$disk_delta" "$cfg_diff" "$path_diff"
 }
 
 # Start local macOS Mock API on an ephemeral loopback port (avoids host port conflicts)
@@ -774,15 +816,41 @@ while [ "$round" -le "$MIRROR_ROUNDS" ]; do
   for nh in $NODE_HOSTS; do
     reset_app_state 0
     block_list=""
-    for h in $NODE_HOSTS; do
+    for h in $NODE_HOSTS $NPM_HOSTS; do
       [ "$h" = "$nh" ] && continue
       block_list="${block_list:+$block_list,}$h"
     done
     start_proxy -block-hosts "$block_list"
-    run_case "mac-r${round}-node-${nh}" "mirror-node" "node+codex-cli" "$nh" "single-mirror" "$round" 1 1 \
-      env HTTP_PROXY="http://$PROXY_ADDR" HTTPS_PROXY="http://$PROXY_ADDR" "$HELPER" run-timeout -sec 240 -- "$EXE" install --target codex-cli
+    node_before_mb="$(app_dir_mb)"
+    node_t0="$(now_ms)"
+    node_log="$ARTIFACTS_DIR/mac-r${round}-node-${nh}.log"
+    node_cfg_before_file="$ISOLATED_ROOT/cfg-before.txt"
+    node_cfg_after_file="$ISOLATED_ROOT/cfg-after.txt"
+    node_fp_before="$(config_fingerprint "$node_cfg_before_file")"
+    env HTTP_PROXY="http://$PROXY_ADDR" HTTPS_PROXY="http://$PROXY_ADDR" "$HELPER" run-timeout -sec 240 -- "$EXE" install --target codex-cli >"$node_log" 2>&1
+    node_rc=$?
+    node_dur=$(( $(now_ms) - node_t0 ))
+    node_fp_after="$(config_fingerprint "$node_cfg_after_file")"
+    node_cfg_diff=""
+    if [ "$node_fp_before" != "$node_fp_after" ]; then
+      node_cfg_diff="$(diff -u "$node_cfg_before_file" "$node_cfg_after_file" 2>/dev/null | grep -E '^[+-][^+-]' | head -n 6 | tr '\n' ';' || printf 'changed')"
+    fi
+    node_after_mb="$(app_dir_mb)"
+    node_delta="$(awk -v a="$node_after_mb" -v b="$node_before_mb" 'BEGIN{printf "%.2f", a-b}')"
+    if [ "$node_fp_before" != "$node_fp_after" ]; then
+      record_result "mac-r${round}-node-${nh}" "macos" "$round" "mirror-node" "node" "$nh" "single-mirror" "FAIL" "$node_dur" "$node_rc" "node run mutated user config" "INVARIANT VIOLATION: user config touched" "$node_log" "true" "$node_delta" "$node_cfg_diff" ""
+    elif [ -x "$APP_DIR/runtimes/node/bin/node" ]; then
+      rm -f "$node_log"
+      record_result "mac-r${round}-node-${nh}" "macos" "$round" "mirror-node" "node" "$nh" "single-mirror" "PASS" "$node_dur" "$node_rc" "node downloaded via $nh (npm blocked)" "" "" "true" "$node_delta" "" ""
+    else
+      record_result "mac-r${round}-node-${nh}" "macos" "$round" "mirror-node" "node" "$nh" "single-mirror" "FAIL" "$node_dur" "$node_rc" "node missing after $nh download" "exit=$node_rc" "$node_log" "true" "$node_delta" "" ""
+    fi
   done
 
+  # Ensure Node is installed once (unblocked) before timing single npm mirrors.
+  if [ ! -x "$APP_DIR/runtimes/node/bin/node" ]; then
+    reset_app_state 0
+  fi
   for npmh in $NPM_HOSTS; do
     "$EXE" uninstall --target codex-cli --yes >/dev/null 2>&1 || true
     block_list=""
@@ -880,11 +948,13 @@ cp "$APP_DIR/state.json" "$AUDIT_LOGS_DIR/" 2>/dev/null || true
 run_case "mac-global-redaction-audit" "security" "" "" "direct" 1 1 1 \
   "$HELPER" scan-secrets -root "$AUDIT_LOGS_DIR" -needles "$SECRET_CODEX,$SECRET_CLAUDE,$SECRET_GEMINI,$SECRET_PROXY"
 
-HOST_FP_AFTER="$(host_fingerprint)"
+HOST_FP_AFTER="$(host_fingerprint "$HOST_FP_AFTER_FILE")"
 if [ "$HOST_FP_BEFORE" = "$HOST_FP_AFTER" ]; then
   record_result "mac-host-non-mutation-audit" "macos" 1 "host-hygiene" "host" "" "direct" "PASS" 1 0 "zero mutations on real macOS host directories" "" "" "true"
 else
-  record_result "mac-host-non-mutation-audit" "macos" 1 "host-hygiene" "host" "" "direct" "FAIL" 1 1 "HOST MUTATION DETECTED!" "host fingerprint changed during bench" "" "true"
+  diff -u "$HOST_FP_BEFORE_FILE" "$HOST_FP_AFTER_FILE" > "$HOST_FP_DIFF_FILE" 2>/dev/null || true
+  fp_diff_snip="$(grep -E '^[+-][^+-]' "$HOST_FP_DIFF_FILE" 2>/dev/null | head -n 6 | tr '\n' ';' || printf 'host fingerprint changed')"
+  record_result "mac-host-non-mutation-audit" "macos" 1 "host-hygiene" "host" "" "direct" "FAIL" 1 1 "HOST MUTATION DETECTED!" "$fp_diff_snip" "$HOST_FP_DIFF_FILE" "true"
 fi
 
 # Write done flag & generate report.md + metrics.csv natively without PowerShell

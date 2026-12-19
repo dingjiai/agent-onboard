@@ -2,6 +2,7 @@ package install
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -163,5 +164,53 @@ func TestFetchLatestNpmMetaEnginesExtractionAndTolerance(t *testing.T) {
 				t.Fatalf("got %+v, want ver=%q engine=%q reg=%q", meta, tc.wantVer, tc.wantEngine, srv.URL)
 			}
 		})
+	}
+}
+
+func TestNpmInstallLogsRegistrySwitchAndDirSize(t *testing.T) {
+	appHome := t.TempDir()
+	nodeDir := RuntimeDir(appHome, "node")
+	if err := os.MkdirAll(filepath.Join(nodeDir, "node_modules", "npm", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{
+		filepath.Join(nodeDir, "node.exe"),
+		filepath.Join(nodeDir, "node"),
+		filepath.Join(nodeDir, "node_modules", "npm", "bin", "npm-cli.js"),
+	} {
+		if err := os.WriteFile(p, []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var logs []string
+	inst := &NpmPackageInstaller{
+		AppHome:        appHome,
+		InstallDir:     ManagedInstallDir(appHome, "agents/codex-cli/npm"),
+		PackageName:    "@openai/codex",
+		BinaryName:     "codex",
+		DisplayNameStr: "Codex CLI",
+		AgentID:        "codex-cli",
+		NpmRegistries:  []string{"https://r1.example", "https://r2.example"},
+		PathStore:      &memTestPathStore{},
+		LogInfo:        func(msg string) { logs = append(logs, msg) },
+		Runner: func(_ context.Context, _ string, _ []string, _ []string) (string, error) {
+			return "network down", errors.New("boom")
+		},
+	}
+	if err := inst.Install(context.Background()); err == nil {
+		t.Fatal("expected error when all registries fail")
+	}
+	joined := strings.Join(logs, "\n")
+	for _, want := range []string{"(1/2)", "https://r1.example", "https://r2.example", "(2/2)"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in logs:\n%s", want, joined)
+		}
+	}
+	sizeDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(sizeDir, "a.bin"), make([]byte, 1234), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := dirSizeBytes(sizeDir); got != 1234 {
+		t.Fatalf("dirSizeBytes = %d, want 1234", got)
 	}
 }

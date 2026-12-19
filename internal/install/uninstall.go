@@ -392,6 +392,23 @@ func CleanupStaleOldBinaries(appHome, currentExe string) {
 				_ = fsutil.RemoveStrictDescendant(cleanHome, rtDir+".staging")
 			}
 		}
+		_ = fsutil.RemoveStrictDescendant(cleanHome, filepath.Join(cleanHome, "cache", "npm-cache"))
+		agentsRoot := filepath.Join(cleanHome, "agents")
+		if agents, err := os.ReadDir(agentsRoot); err == nil {
+			for _, ag := range agents {
+				if !ag.IsDir() {
+					continue
+				}
+				agDir := filepath.Join(agentsRoot, ag.Name())
+				if entries, rErr := os.ReadDir(agDir); rErr == nil {
+					for _, e := range entries {
+						if strings.HasSuffix(strings.ToLower(e.Name()), ".staging") {
+							_ = fsutil.RemoveStrictDescendant(cleanHome, filepath.Join(agDir, e.Name()))
+						}
+					}
+				}
+			}
+		}
 		sweepStaleManagedBinDir(cleanHome, filepath.Join(cleanHome, "bin"))
 	}
 }

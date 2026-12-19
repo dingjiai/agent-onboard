@@ -64,6 +64,7 @@ type RuntimeDeps struct {
 	LookupEnv            func(name string) string
 	ConfigWriterOverride config.Writer
 	SkipConfigRead       bool
+	LogInfo              func(string)
 }
 
 // ConfigSnapshot caches read-only configuration metadata gathered during detection

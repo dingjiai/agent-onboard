@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -160,6 +162,7 @@ type NpmPackageInstaller struct {
 	PathStore      PathStore
 	Runner         CommandRunner
 	LookPath       func(file string) (string, error)
+	LogInfo        func(string)
 }
 
 func (n *NpmPackageInstaller) DisplayName() string {
@@ -336,11 +339,37 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 				return fmt.Errorf(i18n.T("创建 npm 隔离缓存目录失败：%w", "failed to create isolated npm cache directory: %w"), err)
 			}
 		}
+		if n.LogInfo != nil {
+			n.LogInfo(i18n.Tf("正在尝试 npm 源 (%d/%d)：%s", "Trying npm registry (%d/%d): %s", i+1, len(registries), registry))
+		}
 		// Allow up to 10 minutes per registry so large native-binary packages (e.g. ~170 MB @openai/codex)
 		// can complete on slow connections; stalled sockets are still bounded by npm_config_fetch_timeout=60000.
 		installCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		args := append(append([]string{}, prefixArgs...),
 			"install", "-g", pkgSpec, "--registry="+registry, "--prefix", stageDir, "--include=optional", "--no-audit", "--no-fund")
+		stopHB := make(chan struct{})
+		var hbWG sync.WaitGroup
+		if n.LogInfo != nil {
+			started := time.Now()
+			hbWG.Add(1)
+			go func() {
+				defer hbWG.Done()
+				t := time.NewTicker(15 * time.Second)
+				defer t.Stop()
+				for {
+					select {
+					case <-stopHB:
+						return
+					case <-installCtx.Done():
+						return
+					case <-t.C:
+						mb := float64(dirSizeBytes(npmCacheDir)) / (1024 * 1024)
+						n.LogInfo(i18n.Tf("正在安装 %s... 已用 %ds，临时缓存 %.1f MB", "Installing %s... elapsed %ds, temp cache %.1f MB",
+							pkgSpec, int(time.Since(started).Seconds()), mb))
+					}
+				}
+			}()
+		}
 		var out string
 		var runErr error
 		if n.Runner != nil {
@@ -348,6 +377,8 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 		} else {
 			out, runErr = runNpmInstallCommand(installCtx, stageDir, cmdBin, args, extraEnv)
 		}
+		close(stopHB)
+		hbWG.Wait()
 		cancel()
 		if runErr != nil {
 			tail := trimTail(redact.ScrubLogText(out), 300)
@@ -360,6 +391,9 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 			}
 			if ctx.Err() != nil {
 				break
+			}
+			if n.LogInfo != nil && i+1 < len(registries) {
+				n.LogInfo(i18n.Tf("npm 源 %s 失败，切换下一个源...", "npm registry %s failed; trying next...", registry))
 			}
 			continue
 		}
@@ -850,6 +884,20 @@ func runNpmInstallCommand(ctx context.Context, workDir, name string, args, extra
 func fileExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
+}
+
+func dirSizeBytes(root string) int64 {
+	var total int64
+	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return nil
+		}
+		if fi, infoErr := d.Info(); infoErr == nil {
+			total += fi.Size()
+		}
+		return nil
+	})
+	return total
 }
 
 func trimTail(s string, maxLen int) string {

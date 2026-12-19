@@ -118,6 +118,7 @@ func (s NpmAgentSpec) InstallCLI(ctx context.Context, deps RuntimeDeps, det *Det
 		PathStore:      deps.PathStore,
 		Runner:         deps.Runner,
 		LookPath:       deps.LookPath,
+		LogInfo:        deps.LogInfo,
 	}
 
 	if det != nil && det.Installed && !det.NeedsInstall {

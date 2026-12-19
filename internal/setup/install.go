@@ -187,6 +187,9 @@ func (r *Runner) installDeps(a agent.Adapter, httpClient *http.Client, proxyCfg 
 		HTTPClient: httpClient, ProxyConfig: proxyCfg, PathStore: r.userPathStore(),
 		MachinePathStore: r.machinePathStore(), Runner: r.CmdRunner, LookupEnv: lookupEnv,
 	}
+	if r.UI != nil {
+		deps.LogInfo = r.UI.Info
+	}
 	if a != nil {
 		deps.ConfigHomeOverride = agent.ResolveConfigHomeOverride(r.AgentHomes, r.AgentHomeRoot, a.Meta().ID)
 	}
@@ -657,7 +660,7 @@ func (r *Runner) installNpmTargetLocked(
 		if srcLabel == "" {
 			srcLabel = i18n.T("npm 软件源", "npm registry")
 		}
-		r.UI.Info(i18n.Tf("正在通过%s安装 %s...", "Installing %s via %s...",
+		r.UI.Info(i18n.Tf("正在通过 %s 安装 %s...", "Installing %s via %s...",
 			i18n.T(srcLabel, meta.DisplayName), i18n.T(meta.DisplayName, srcLabel)))
 	}
 
