@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -228,6 +229,11 @@ func ensureEmptyFile(path string) error {
 	return os.WriteFile(path, nil, 0o600)
 }
 
+var (
+	npmProgressPollInterval = 15 * time.Second
+	npmStallTimeout         = 90 * time.Second
+)
+
 func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 	return n.installPackage(ctx, "")
 }
@@ -343,18 +349,24 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 			n.LogInfo(i18n.Tf("正在尝试 npm 源 (%d/%d)：%s", "Trying npm registry (%d/%d): %s", i+1, len(registries), registry))
 		}
 		// Allow up to 10 minutes per registry so large native-binary packages (e.g. ~170 MB @openai/codex)
-		// can complete on slow connections; stalled sockets are still bounded by npm_config_fetch_timeout=60000.
+		// can complete on slow connections; stalled registries with zero cache/staging growth are cut short
+		// by npmStallTimeout so failover proceeds promptly.
 		installCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		args := append(append([]string{}, prefixArgs...),
 			"install", "-g", pkgSpec, "--registry="+registry, "--prefix", stageDir, "--include=optional", "--no-audit", "--no-fund")
 		stopHB := make(chan struct{})
+		var stalled atomic.Bool
 		var hbWG sync.WaitGroup
-		if n.LogInfo != nil {
+		pollInterval := npmProgressPollInterval
+		stallTimeout := npmStallTimeout
+		if pollInterval > 0 && (n.LogInfo != nil || stallTimeout > 0) {
 			started := time.Now()
+			lastProgressBytes := dirSizeBytes(npmCacheDir) + dirSizeBytes(stageDir)
+			lastProgressAt := started
 			hbWG.Add(1)
 			go func() {
 				defer hbWG.Done()
-				t := time.NewTicker(15 * time.Second)
+				t := time.NewTicker(pollInterval)
 				defer t.Stop()
 				for {
 					select {
@@ -362,10 +374,27 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 						return
 					case <-installCtx.Done():
 						return
-					case <-t.C:
-						mb := float64(dirSizeBytes(npmCacheDir)) / (1024 * 1024)
-						n.LogInfo(i18n.Tf("正在安装 %s... 已用 %ds，临时缓存 %.1f MB", "Installing %s... elapsed %ds, temp cache %.1f MB",
-							pkgSpec, int(time.Since(started).Seconds()), mb))
+					case now := <-t.C:
+						cacheBytes := dirSizeBytes(npmCacheDir)
+						progressBytes := cacheBytes + dirSizeBytes(stageDir)
+						if progressBytes > lastProgressBytes {
+							lastProgressBytes = progressBytes
+							lastProgressAt = now
+						}
+						if n.LogInfo != nil {
+							mb := float64(cacheBytes) / (1024 * 1024)
+							n.LogInfo(i18n.Tf("正在安装 %s... 已用 %ds，临时缓存 %.1f MB", "Installing %s... elapsed %ds, temp cache %.1f MB",
+								pkgSpec, int(now.Sub(started).Seconds()), mb))
+						}
+						if stallTimeout > 0 && now.Sub(lastProgressAt) >= stallTimeout {
+							stalled.Store(true)
+							if n.LogInfo != nil {
+								n.LogInfo(i18n.Tf("npm 源 %s 已连续 %ds 无下载/解压进展，中止本次尝试并切换下一个源...", "npm registry %s made no download/extract progress for %ds; aborting to try next...",
+									registry, int(now.Sub(lastProgressAt).Seconds())))
+							}
+							cancel()
+							return
+						}
 					}
 				}
 			}()
@@ -381,6 +410,9 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 		hbWG.Wait()
 		cancel()
 		if runErr != nil {
+			if stalled.Load() && ctx.Err() == nil {
+				runErr = fmt.Errorf(i18n.T("npm 源连续 %ds 无进展（已自动超时切源）: %w", "npm registry stalled with no progress for %ds: %w"), int(stallTimeout.Seconds()), runErr)
+			}
 			tail := trimTail(redact.ScrubLogText(out), 300)
 			if tail != "" {
 				summaries = append(summaries, fmt.Sprintf("[%d] %s: %v (%s)", i+1, registry, runErr, tail))

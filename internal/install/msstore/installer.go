@@ -1580,6 +1580,7 @@ func (c *StoreAppInstaller) fetchFE3RevisionURL(ctx context.Context, rev fe3Revi
 
 	var bestURL, bestDigest string
 	bestRank := 0
+	fe3Loopback := isLoopbackMSStoreURL(c.fe3Base())
 	dec := xml.NewDecoder(bytes.NewReader(raw))
 	for {
 		tok, tErr := dec.Token()
@@ -1597,8 +1598,12 @@ func (c *StoreAppInstaller) fetchFE3RevisionURL(ctx context.Context, rev fe3Revi
 		u := strings.TrimSpace(html.UnescapeString(loc.URL))
 		lower := strings.ToLower(u)
 		digest := strings.TrimSpace(loc.FileDigest)
+		targetLoopback := isLoopbackMSStoreURL(u)
+		if !fe3Loopback && targetLoopback {
+			continue
+		}
 		isHTTPS := strings.HasPrefix(lower, "https://")
-		isAllowedHTTP := (strings.HasPrefix(lower, "http://") && isLoopbackMSStoreURL(u)) || (isAllowedFE3HTTPURL(u) && digest != "")
+		isAllowedHTTP := (strings.HasPrefix(lower, "http://") && fe3Loopback && targetLoopback) || (isAllowedFE3HTTPURL(u) && digest != "")
 		if u == "" || strings.Contains(lower, ".blockmap") || (!isHTTPS && !isAllowedHTTP) || (isHTTPS && validateCustomMSIXURL(u) != nil) {
 			continue
 		}

@@ -905,6 +905,9 @@ func TestRunModelAuditSanitizesNonJSONErrorBeforeTruncateAndModel(t *testing.T) 
 		t.Fatalf("RunModelAudit: %v", err)
 	}
 	for _, leaked := range []string{customKey[:16], envKey, "\x1b[", "\x1b]", "YWJj", "\r"} {
+		if strings.Contains(rep.Model, leaked) {
+			t.Fatalf("AuditReport.Model leaked %q: %q", leaked, rep.Model)
+		}
 		if strings.Contains(rep.AISummaryText, leaked) {
 			t.Fatalf("AISummaryText leaked %q:\n%s", leaked, rep.AISummaryText)
 		}
@@ -913,6 +916,24 @@ func TestRunModelAuditSanitizesNonJSONErrorBeforeTruncateAndModel(t *testing.T) 
 				t.Fatalf("Finding.Detail leaked %q:\n%s", leaked, f.Detail)
 			}
 		}
+	}
+
+	// Verify SSE error payload scrubs DefaultSecretEnvVars directly in consumeAuditSSE.
+	sseSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"error\":{\"message\":\"sse leak " + envKey + "\"}}\n\n"))
+	}))
+	defer sseSrv.Close()
+	sseState := &auditRunState{
+		opts:   AuditRunOptions{Protocol: provider.ProtocolOpenAIResponses, APIKey: customKey, Model: "gpt-5.4"},
+		client: sseSrv.Client(),
+	}
+	sseResp, sseErr := sseState.doSingleAuditCall(context.Background(), sseSrv.URL, true, map[string]any{"model": "gpt-5.4"}, true, false, false)
+	if sseErr != nil {
+		t.Fatalf("doSingleAuditCall(sse): %v", sseErr)
+	}
+	if strings.Contains(sseResp.SSEError, envKey) {
+		t.Fatalf("consumeAuditSSE leaked envKey in SSEError: %q", sseResp.SSEError)
 	}
 
 	// Verify HTTP 200 JSON error path also strips OSC and scrubs env secrets.

@@ -151,6 +151,20 @@ func StripANSI(s string) string {
 				} else {
 					i = j
 				}
+			case 'P', 'X', '^', '_': // DCS, SOS, PM, APC: ESC <type> ... ST (ESC \ or C1 0x9C)
+				j := i + 2
+				for j < len(s) {
+					if s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\' {
+						j += 2
+						break
+					}
+					if s[j] == 0xc2 && j+1 < len(s) && s[j+1] == 0x9c {
+						j += 2
+						break
+					}
+					j++
+				}
+				i = j
 			default:
 				i += 2
 			}

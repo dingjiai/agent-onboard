@@ -1471,4 +1471,28 @@ func TestFE3DigestHTTPSPreferenceXMLEscapeAndRedirects(t *testing.T) {
 	if err := fe3Inst.downloadAndInstallMSIX(context.Background(), resolvedPackage{URL: "http://tlu.dl.delivery.mp.microsoft.com/files/pkg.msix"}, nil, t.TempDir(), "1.0.0.0"); err == nil {
 		t.Fatal("expected downloadAndInstallMSIX to reject non-HTTPS DO URL without FileDigest")
 	}
+
+	// Public HTTPS FE3 endpoint must reject loopback http:// and https:// FileLocation URLs.
+	pubFE3Inst := NewWindowsTerminalInstaller(StoreAppInstaller{
+		AppHome:     t.TempDir(),
+		TargetOS:    "windows",
+		TargetArch:  "amd64",
+		FE3Endpoint: DefaultFE3Endpoint,
+		HTTPClient: &http.Client{
+			Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+				body := `<s:Envelope><s:Body><GetExtendedUpdateInfo2Response><GetExtendedUpdateInfo2Result><FileLocations>
+<FileLocation><Url>http://127.0.0.1:8080/evil.msix</Url><FileDigest>` + validDigest + `</FileDigest></FileLocation>
+<FileLocation><Url>https://localhost:8443/evil.msix</Url><FileDigest>` + validDigest + `</FileDigest></FileLocation>
+</FileLocations></GetExtendedUpdateInfo2Result></GetExtendedUpdateInfo2Response></s:Body></s:Envelope>`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			}),
+		},
+	})
+	if u, _, err := pubFE3Inst.fetchFE3RevisionURL(context.Background(), fe3Revision{UpdateID: "u1", RevisionNumber: "1"}); err != nil || u != "" {
+		t.Fatalf("expected public FE3 endpoint to reject loopback FileLocation URLs, got (%q, %v)", u, err)
+	}
 }

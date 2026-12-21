@@ -38,14 +38,27 @@ jobs:
             exit 1
           }
 
-      - name: Check JS & POSIX shell syntax
+      - name: Check JS, Worker CSP & POSIX/Bash shell syntax
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
           node --check internal/gui/assets/i18n.js
           node --check internal/gui/assets/app.js
+          node --input-type=module --check < web/worker.js
+          node -e '
+            const fs = require("fs"), crypto = require("crypto");
+            const html = fs.readFileSync("web/index.template.html", "utf8").replace(/\r\n/g, "\n");
+            const m = html.match(/<script>([\s\S]*?)<\/script>/);
+            if (!m) throw new Error("missing inline <script> in web/index.template.html");
+            const hash = "sha256-" + crypto.createHash("sha256").update(m[1], "utf8").digest("base64");
+            const worker = fs.readFileSync("web/worker.js", "utf8");
+            if (!worker.includes("script-src \x27" + hash + "\x27")) {
+              throw new Error("web/worker.js HTML_CSP hash mismatch; expected " + hash);
+            }
+          '
           sh -n scripts/install.sh
+          bash -n scripts/check-sources.sh scripts/bench/run-bench-macos.sh scripts/bench/scripts/w1-wsl-linux.sh
 
       - name: Run 6-platform go vet & static cross-build (CGO_ENABLED=0)
         if: runner.os == 'Linux'

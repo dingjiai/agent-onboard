@@ -86,6 +86,7 @@ func TestRunInstallWithOptionsInitializesBaselineAndUninstallsCleanly(t *testing
 			e.MachinePathStore = &updateTestPathStore{}
 			e.DetectOpts = &detect.Options{
 				OSOverride: &detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Supported: true, Display: "Windows 11"},
+				FreeDiskFn: func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
 					if name == "node" {
 						return filepath.Join(nodeDir, "node.exe"), "v22.14.0", true
@@ -159,6 +160,7 @@ func TestRunInstallWithOptionsInitializesBaselineAndUninstallsCleanly(t *testing
 			e.MachinePathStore = &updateTestPathStore{}
 			e.DetectOpts = &detect.Options{
 				OSOverride: &detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Supported: true, Display: "Windows 11"},
+				FreeDiskFn: func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
 					switch name {
 					case "node":

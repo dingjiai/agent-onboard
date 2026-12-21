@@ -1385,6 +1385,10 @@ func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		secrets := s.eng.UI.Secrets()
+		scrubbedModels := make([]string, len(res.Models))
+		for i, m := range res.Models {
+			scrubbedModels[i] = redact.ScrubLogText(redact.StripANSI(m), secrets...)
+		}
 		writeJSON(rw, http.StatusOK, map[string]any{
 			"ok":               true,
 			"target_id":        res.AgentID,
@@ -1393,9 +1397,9 @@ func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
 			"base_url":         redact.ScrubLogText(res.BaseURL, secrets...),
 			"url_corrected":    res.URLCorrected,
 			"auth_mode":        res.AuthMode,
-			"models":           res.Models,
+			"models":           scrubbedModels,
 			"model_count":      res.ModelCount,
-			"tested_model":     res.TestedModel,
+			"tested_model":     redact.ScrubLogText(redact.StripANSI(res.TestedModel), secrets...),
 			"reply_text":       redact.ScrubLogText(res.ReplyText, secrets...),
 			"latency_ms":       res.LatencyMs,
 			"chat_status_code": res.ChatStatusCode,
@@ -1531,7 +1535,7 @@ func isUNCOrDevicePath(p string) bool {
 		return false
 	}
 	isSlash := func(b byte) bool { return b == '\\' || b == '/' }
-	return (isSlash(s[0]) && isSlash(s[1])) || strings.HasPrefix(s, `\??\`)
+	return (isSlash(s[0]) && isSlash(s[1])) || (len(s) >= 4 && isSlash(s[0]) && s[1] == '?' && s[2] == '?' && isSlash(s[3]))
 }
 
 func (s *Server) handleWorkspaceDir(w http.ResponseWriter, r *http.Request) {
@@ -1748,9 +1752,7 @@ func (s *Server) handleUpdateRestart(w http.ResponseWriter, _ *http.Request) {
 		}
 		s.closing.Store(true)
 		writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "reloading": true, "version": res.RemoteVersion})
-		if flusher, ok := rw.(http.Flusher); ok {
-			flusher.Flush()
-		} else if flusher, ok := w.(http.Flusher); ok {
+		if flusher, ok := w.(http.Flusher); ok {
 			flusher.Flush()
 		}
 

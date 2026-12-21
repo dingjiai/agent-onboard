@@ -285,7 +285,7 @@ func RunModelAudit(ctx context.Context, opts AuditRunOptions) (*AuditReport, err
 		Protocol:        string(opts.Protocol),
 		Endpoint:        redact.ScrubLogText(endpoint, opts.APIKey),
 		AuthMode:        authStr,
-		Model:           opts.Model,
+		Model:           redact.ScrubLogText(redact.StripANSI(opts.Model), opts.APIKey),
 		TotalDurationMs: time.Since(auditStart).Milliseconds(),
 		Handshake:       step1.handshake,
 		Concurrency:     step1.metrics,
@@ -774,7 +774,7 @@ func (s *auditRunState) doSingleAuditCall(ctx context.Context, endpoint string, 
 	}
 	if err != nil {
 		out.LatencyMs = time.Since(start).Milliseconds()
-		return out, provider.SanitizeTransportError(err, s.opts.APIKey)
+		return out, provider.SanitizeTransportError(err, redact.CollectEnvSecrets(s.opts.APIKey)...)
 	}
 	defer resp.Body.Close()
 
@@ -812,11 +812,12 @@ func (s *auditRunState) doSingleAuditCall(ctx context.Context, endpoint string, 
 			out.TTFTMs = out.LatencyMs
 		}
 		if sseReadErr != nil && out.SSEError == "" {
+			secrets := redact.CollectEnvSecrets(s.opts.APIKey)
 			if !isPelican {
-				return out, provider.SanitizeTransportError(sseReadErr, s.opts.APIKey)
+				return out, provider.SanitizeTransportError(sseReadErr, secrets...)
 			}
 			if _, ok := extractPelicanSVG(out.ReplyText); !ok {
-				return out, provider.SanitizeTransportError(sseReadErr, s.opts.APIKey)
+				return out, provider.SanitizeTransportError(sseReadErr, secrets...)
 			}
 		}
 		return out, nil
@@ -824,7 +825,7 @@ func (s *auditRunState) doSingleAuditCall(ctx context.Context, endpoint string, 
 	rawBody, readErr := io.ReadAll(br)
 	out.LatencyMs, out.TTFTMs, out.UsedStream = time.Since(start).Milliseconds(), time.Since(start).Milliseconds(), false
 	if readErr != nil {
-		return out, provider.SanitizeTransportError(readErr, s.opts.APIKey)
+		return out, provider.SanitizeTransportError(readErr, redact.CollectEnvSecrets(s.opts.APIKey)...)
 	}
 	secrets := redact.CollectEnvSecrets(s.opts.APIKey)
 	if hasErr, errMsg := provider.InspectJSONErrorPayload(rawBody, secrets...); hasErr {
@@ -1054,7 +1055,7 @@ func (s *auditRunState) consumeAuditSSE(br *bufio.Reader, start time.Time, out *
 		payload = strings.TrimSpace(payload)
 		if ok && payload != "" && payload != "[DONE]" {
 			raw := []byte(payload)
-			if hasErr, errMsg := provider.InspectJSONErrorPayload(raw, s.opts.APIKey); hasErr {
+			if hasErr, errMsg := provider.InspectJSONErrorPayload(raw, redact.CollectEnvSecrets(s.opts.APIKey)...); hasErr {
 				out.SSEError = errMsg
 				out.QuotaExhausted = provider.IsQuotaLikelyError(out.HTTPStatus, errMsg)
 				out.AuthFailed = !out.QuotaExhausted && provider.IsAuthFailureMessage(strings.ToLower(errMsg))

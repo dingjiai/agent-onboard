@@ -66,7 +66,7 @@ git diff --stat HEAD
 ## 先理解约束，再选一个小任务
 
 1. 读 [AGENTS.md](AGENTS.md)、[架构边界](.agents/rules/architecture-decoupling.md)、[宿主保护与清场](.agents/rules/testing-hygiene.md)、[减法规则](.agents/rules/anti-bloat.md)。不放宽安全边界，不新增 Engine 字段，不在 `internal/engine` 新建测试文件。
-2. 读[产品共识](docs/product-decisions.md)和完整[路线图](docs/engineering-roadmap.md)。五轮产品讨论已经结束，九个工程阶段尚未完成。共识描述目标，代码和测试说明现状；[旧架构提案](docs/architecture.md)已暂停。
+2. 读[产品共识](docs/product-decisions.md)和完整[路线图](docs/engineering-roadmap.md)。五轮产品讨论及主路线图第一至第九阶段（1A～9D）均已收口，当前按上方剩余尾项清单推进。共识描述目标，代码和测试说明现状；[旧架构提案](docs/architecture.md)已暂停。
 3. 按顺序核对[第一阶段实测](docs/audit/2026-12-13-inspection-notes.md)、[软件包生命周期审计](docs/audit/2026-12-13-package-lifecycle.md)、[首轮工程审计](docs/audit/2026-12-13-product-engineering-review.md)。保留历史证据，不把旧建议当成新的实施授权。
 4. 对照路线图的 [3A](docs/engineering-roadmap.md#3a-实施与验证记录)、[3B](docs/engineering-roadmap.md#3b-实施与验证记录)、[3C](docs/engineering-roadmap.md#3c-实施与验证记录) 核对验收边界，重点看副本切换、延迟自删、程序与用户数据保留及交付脚本。
 

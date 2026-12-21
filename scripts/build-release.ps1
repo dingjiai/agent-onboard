@@ -6,11 +6,12 @@
 #                    verify PE VersionInfo + embedded manifest XML, clean up temp & .syso files.
 #   -Phase package : Verify Authenticode signatures (strict | test | none), create .zip archives,
 #                    generate checksums.txt and backward-compatible manifest.json.
+#   -Phase verify  : Cross-check staged dist/ binaries, checksums.txt, and manifest.json for a stable vX.Y.Z tag.
 #   -Phase all     : Run build followed by package.
 
 [CmdletBinding()]
 param(
-    [ValidateSet('build', 'package', 'all')]
+    [ValidateSet('build', 'package', 'verify', 'all')]
     [string]$Phase = 'all',
 
     [Parameter(Mandatory = $true)]
@@ -470,9 +471,121 @@ function Invoke-PackagePhase {
     Write-Host "Generated $checksumsPath and $manifestPath"
 }
 
+function Invoke-VerifyPhase {
+    $stableTagRegex = '\Av(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\z'
+    if (-not [regex]::IsMatch($Version, $stableTagRegex)) {
+        throw "Invalid release tag '$Version': only stable vX.Y.Z tags may be published."
+    }
+
+    $expectedFiles = @(
+        'agent-onboard.exe',
+        'agent-onboard-arm64.exe',
+        'agent-onboard-x64.zip',
+        'agent-onboard-arm64.zip',
+        'agent-onboard-darwin-amd64',
+        'agent-onboard-darwin-arm64',
+        'agent-onboard-linux-amd64',
+        'agent-onboard-linux-arm64'
+    )
+
+    $checksumsPath = Join-Path $outDirAbs 'checksums.txt'
+    $checksumMap = @{}
+    foreach ($line in (Get-Content -LiteralPath $checksumsPath)) {
+        $trimmed = $line.Trim()
+        if (-not $trimmed) { continue }
+        if ($trimmed -match '\A([0-9a-fA-F]{64})\s\s+(.+)\z') {
+            $entryName = $Matches[2]
+            if ($checksumMap.ContainsKey($entryName)) {
+                throw "Duplicate entry '$entryName' in $checksumsPath."
+            }
+            $checksumMap[$entryName] = $Matches[1].ToLowerInvariant()
+        } else {
+            throw "Malformed line in ${checksumsPath}: '$trimmed'"
+        }
+    }
+    if ($checksumMap.Count -ne $expectedFiles.Count) {
+        throw "Unexpected entry count in ${checksumsPath}: expected $($expectedFiles.Count), got $($checksumMap.Count)."
+    }
+
+    foreach ($name in $expectedFiles) {
+        $filePath = Join-Path $outDirAbs $name
+        if (-not (Test-Path -LiteralPath $filePath)) {
+            throw "Missing release file: $filePath"
+        }
+        $actual = (Get-FileHash -LiteralPath $filePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if (-not ($checksumMap.Keys -ccontains $name) -or ($checksumMap[$name] -cne $actual)) {
+            $exp = if ($checksumMap.ContainsKey($name)) { $checksumMap[$name] } else { '<missing>' }
+            throw "Checksum mismatch on '$name': expected '$exp', got '$actual'."
+        }
+    }
+
+    $manifestPath = Join-Path $outDirAbs 'manifest.json'
+    $manifest = [System.IO.File]::ReadAllText($manifestPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+    $manifestVer = if ($null -ne $manifest -and $manifest.PSObject.Properties['version'] -and ($manifest.version -is [string])) { $manifest.version } else { '' }
+    if ($manifestVer -cne $Version) {
+        throw "$manifestPath version mismatch: expected '$Version', got '$manifestVer'."
+    }
+    if ($null -eq $manifest.PSObject.Properties['artifacts'] -or $null -eq $manifest.artifacts) {
+        throw "$manifestPath is missing 'artifacts' object."
+    }
+    $manifestChecks = @(
+        @{ Key = 'windows/amd64'; IsZip = $false; File = 'agent-onboard.exe' },
+        @{ Key = 'windows/amd64'; IsZip = $true;  File = 'agent-onboard-x64.zip' },
+        @{ Key = 'windows/arm64'; IsZip = $false; File = 'agent-onboard-arm64.exe' },
+        @{ Key = 'windows/arm64'; IsZip = $true;  File = 'agent-onboard-arm64.zip' },
+        @{ Key = 'darwin/amd64';  IsZip = $false; File = 'agent-onboard-darwin-amd64' },
+        @{ Key = 'darwin/arm64';  IsZip = $false; File = 'agent-onboard-darwin-arm64' },
+        @{ Key = 'linux/amd64';   IsZip = $false; File = 'agent-onboard-linux-amd64' },
+        @{ Key = 'linux/arm64';   IsZip = $false; File = 'agent-onboard-linux-arm64' }
+    )
+    $expectedArtKeys = @($manifestChecks | ForEach-Object { $_.Key } | Select-Object -Unique)
+    $actualArtKeys = @($manifest.artifacts.PSObject.Properties | ForEach-Object { $_.Name })
+    if ($actualArtKeys.Count -ne $expectedArtKeys.Count) {
+        throw "$manifestPath artifacts count mismatch: expected $($expectedArtKeys.Count), got $($actualArtKeys.Count)."
+    }
+    foreach ($mc in $manifestChecks) {
+        $artProp = $manifest.artifacts.PSObject.Properties[$mc.Key]
+        if ($null -eq $artProp -or $null -eq $artProp.Value) {
+            throw "$manifestPath missing artifact key '$($mc.Key)'."
+        }
+        $entry = if ($mc.IsZip) {
+            $zipProp = $artProp.Value.PSObject.Properties['zip']
+            if ($null -eq $zipProp -or $null -eq $zipProp.Value) {
+                throw "$manifestPath missing zip entry for '$($mc.Key)'."
+            }
+            $zipProp.Value
+        } else {
+            $artProp.Value
+        }
+        $shaProp = $entry.PSObject.Properties['sha256']
+        $sha = if ($null -ne $shaProp -and ($shaProp.Value -is [string])) { $shaProp.Value } else { '' }
+        if ($sha -cne $checksumMap[$mc.File]) {
+            throw "$manifestPath sha256 mismatch for '$($mc.File)' ($($mc.Key)): manifest='$sha', checksums='$($checksumMap[$mc.File])'."
+        }
+        $urlProp = $entry.PSObject.Properties['url']
+        $url = if ($null -ne $urlProp -and ($urlProp.Value -is [string])) { $urlProp.Value } else { '' }
+        if (($url -notmatch '\Ahttps://[^\s?#]+\z') -or (-not $url.EndsWith("/$Version/$($mc.File)", [System.StringComparison]::Ordinal))) {
+            throw "$manifestPath invalid url for '$($mc.File)' ($($mc.Key)): '$url'."
+        }
+        $urlsProp = $entry.PSObject.Properties['urls']
+        if ($null -ne $urlsProp -and $null -ne $urlsProp.Value) {
+            foreach ($u in @($urlsProp.Value)) {
+                if (($u -isnot [string]) -or ($u -notmatch '\Ahttps://[^\s?#]+\z') -or (-not $u.EndsWith("/$Version/$($mc.File)", [System.StringComparison]::Ordinal))) {
+                    throw "$manifestPath invalid urls entry for '$($mc.File)' ($($mc.Key)): '$u'."
+                }
+            }
+        }
+    }
+
+    Write-Host "Verified $checksumsPath and $manifestPath ($($expectedFiles.Count) files) for $Version."
+}
+
 if ($Phase -in @('build', 'all')) {
     Invoke-BuildPhase
 }
 if ($Phase -in @('package', 'all')) {
     Invoke-PackagePhase
+}
+if ($Phase -eq 'verify') {
+    Invoke-VerifyPhase
 }

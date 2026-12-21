@@ -241,7 +241,7 @@ func evaluateAuditFindings(rep *AuditReport, in probeEvalInput) {
 	if in.shortCircuitReason != "" {
 		rep.SystemToolOK = false
 		rep.VisionOK = false
-		detailErr := strings.TrimSpace(redact.ScrubLogText(in.shortCircuitDetail, in.apiKey))
+		detailErr := strings.TrimSpace(redact.ScrubLogText(redact.StripANSI(in.shortCircuitDetail), in.apiKey))
 		skippedNames := i18n.T(
 			"System+Tool 协议、原生 Vision (PNG)、动态鹈鹕 SVG / 流式",
 			"System+Tool protocol, Native Vision (PNG), Animated Pelican SVG / Streaming",
@@ -329,7 +329,7 @@ func evaluateAuditFindings(rep *AuditReport, in probeEvalInput) {
 	if in.sysToolErr != nil || in.sysToolResp == nil {
 		msg := ""
 		if in.sysToolErr != nil {
-			msg = redact.ScrubLogText(in.sysToolErr.Error(), in.apiKey)
+			msg = redact.ScrubLogText(redact.StripANSI(in.sysToolErr.Error()), in.apiKey)
 		}
 		findings = append(findings, AuditFinding{
 			ID:       "system_tool",
@@ -388,7 +388,7 @@ func evaluateAuditFindings(rep *AuditReport, in probeEvalInput) {
 	if in.visionErr != nil || in.visionResp == nil {
 		msg := ""
 		if in.visionErr != nil {
-			msg = redact.ScrubLogText(in.visionErr.Error(), in.apiKey)
+			msg = redact.ScrubLogText(redact.StripANSI(in.visionErr.Error()), in.apiKey)
 		}
 		findings = append(findings, AuditFinding{
 			ID:       "vision",
@@ -418,7 +418,7 @@ func evaluateAuditFindings(rep *AuditReport, in probeEvalInput) {
 	if in.pelicanErr != nil || in.pelicanResp == nil {
 		msg := ""
 		if in.pelicanErr != nil {
-			msg = redact.ScrubLogText(in.pelicanErr.Error(), in.apiKey)
+			msg = redact.ScrubLogText(redact.StripANSI(in.pelicanErr.Error()), in.apiKey)
 		}
 		findings = append(findings, AuditFinding{
 			ID:       "pelican_svg",

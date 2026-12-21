@@ -2,6 +2,8 @@ package detect
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -128,10 +130,17 @@ func TestRunHostEmulatedArchEnglishArgOrder(t *testing.T) {
 	i18n.Set(i18n.LocaleEN)
 	t.Cleanup(func() { i18n.Set(origLang) })
 
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 	rep := RunHost(context.Background(), Options{
-		AppHome:       t.TempDir(),
-		ProxyOverride: &direct,
+		AppHome:        t.TempDir(),
+		MirrorCheckURL: srv.URL,
+		HTTPClient:     srv.Client(),
+		ProxyOverride:  &direct,
 		OSOverride: &OSInfo{
 			GOOS: "darwin", GOARCH: "amd64", HostArch: "arm64", Emulated: true,
 			Display: "macOS 15.2 (amd64)", Major: 15, Supported: true,

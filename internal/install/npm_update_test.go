@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type memTestPathStore struct{ val string }
@@ -212,5 +213,61 @@ func TestNpmInstallLogsRegistrySwitchAndDirSize(t *testing.T) {
 	}
 	if got := dirSizeBytes(sizeDir); got != 1234 {
 		t.Fatalf("dirSizeBytes = %d, want 1234", got)
+	}
+}
+
+func TestNpmInstallStallDetectorFailsOverToNextRegistry(t *testing.T) {
+	origPoll, origStall := npmProgressPollInterval, npmStallTimeout
+	npmProgressPollInterval = 15 * time.Millisecond
+	npmStallTimeout = 45 * time.Millisecond
+	t.Cleanup(func() {
+		npmProgressPollInterval = origPoll
+		npmStallTimeout = origStall
+	})
+
+	appHome := t.TempDir()
+	nodeDir := RuntimeDir(appHome, "node")
+	if err := os.MkdirAll(filepath.Join(nodeDir, "node_modules", "npm", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{
+		filepath.Join(nodeDir, "node.exe"),
+		filepath.Join(nodeDir, "node"),
+		filepath.Join(nodeDir, "node_modules", "npm", "bin", "npm-cli.js"),
+	} {
+		if err := os.WriteFile(p, []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var tried []string
+	inst := &NpmPackageInstaller{
+		AppHome:        appHome,
+		InstallDir:     ManagedInstallDir(appHome, "agents/codex-cli/npm"),
+		PackageName:    "@openai/codex",
+		BinaryName:     "codex",
+		DisplayNameStr: "Codex CLI",
+		AgentID:        "codex-cli",
+		NpmRegistries:  []string{"https://stalled.example", "https://healthy.example"},
+		PathStore:      &memTestPathStore{},
+		Runner: func(ctx context.Context, _ string, args []string, _ []string) (string, error) {
+			joined := strings.Join(args, " ")
+			if strings.Contains(joined, "install -g") {
+				if strings.Contains(joined, "stalled.example") {
+					tried = append(tried, "stalled")
+					<-ctx.Done()
+					return "", ctx.Err()
+				}
+				tried = append(tried, "healthy")
+				return "added 1 package", nil
+			}
+			return "codex-cli 0.175.0", nil
+		},
+	}
+	if err := inst.Install(context.Background()); err != nil {
+		t.Fatalf("expected failover to healthy registry after stall, got err=%v", err)
+	}
+	if len(tried) != 2 || tried[0] != "stalled" || tried[1] != "healthy" {
+		t.Fatalf("tried registries = %v, want [stalled healthy]", tried)
 	}
 }

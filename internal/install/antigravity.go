@@ -108,7 +108,7 @@ func isLoopbackAntigravityURL(raw string) bool {
 
 func validateAntigravityURL(raw string, allowLoopbackHTTP bool) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || u.User != nil || u.Opaque != "" {
 		return fmt.Errorf(i18n.T("无效的 Antigravity 下载地址：%q", "invalid Antigravity download URL: %q"), raw)
 	}
 	if strings.EqualFold(u.Scheme, "https") || (allowLoopbackHTTP && strings.EqualFold(u.Scheme, "http") && isLoopbackMacAppHost(u.Hostname())) {
@@ -264,13 +264,6 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 		return nil, err
 	}
 
-	pathStore := opts.PathStore
-	if pathStore == nil {
-		pathStore = DefaultUserPathStore()
-	}
-	if _, err := PromoteUserPathEntries(pathStore, []string{managedDir}); err != nil {
-		return nil, fmt.Errorf(i18n.T("更新用户级 PATH 失败：%w", "failed to update user PATH: %w"), err)
-	}
 	if st != nil {
 		tg := st.EnsureTarget(catalog.ComponentAntigravityCLI)
 		tg.AuthScope = catalog.AuthScopeAntigravityCLI
@@ -278,6 +271,19 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 		tg.ManagedInstall = true
 		tg.InstallDir = managedDir
 		tg.InstalledAt = time.Now().UTC()
+	}
+
+	pathStore := opts.PathStore
+	if pathStore == nil {
+		pathStore = DefaultUserPathStore()
+	}
+	if _, err := PromoteUserPathEntries(pathStore, []string{managedDir}); err != nil {
+		if st != nil {
+			_ = state.Save(opts.AppHome, st)
+		}
+		return nil, fmt.Errorf(i18n.T("更新用户级 PATH 失败：%w", "failed to update user PATH: %w"), err)
+	}
+	if st != nil {
 		st.AddTargetPathEntry(catalog.ComponentAntigravityCLI, managedDir)
 		st.MarkTargetStep(catalog.ComponentAntigravityCLI, "install")
 		if err := state.Save(opts.AppHome, st); err != nil {

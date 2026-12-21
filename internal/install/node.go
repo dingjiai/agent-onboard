@@ -288,13 +288,12 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 	}
 	_ = fsutil.RemoveStrictDescendant(paths.appHome, archivePath)
 
+	var rebindErr error
 	if spec.goos == "windows" {
-		if err := RebindAllManagedNpmShims(paths.appHome, paths.runtimeDir); err != nil {
-			return fmt.Errorf(i18n.T("重绑托管 CLI 启动脚本失败：%w", "failed to rebind managed CLI shims: %w"), err)
-		}
+		rebindErr = RebindAllManagedNpmShims(paths.appHome, paths.runtimeDir)
 	}
 
-	return recordRuntimeInstallAndPath(runtimeRegistration{
+	regErr := recordRuntimeInstallAndPath(runtimeRegistration{
 		AppHome:     paths.appHome,
 		RuntimeID:   "node",
 		InstallKind: state.InstallKindPortableZip,
@@ -305,6 +304,18 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 		State:       n.State,
 		PathStore:   n.PathStore,
 	})
+	if rebindErr != nil {
+		if regErr != nil {
+			return fmt.Errorf(i18n.T("Node.js 目录已更新，但重绑托管 CLI 启动脚本与保存记录均失败：%w", "Node.js directory updated, but rebinding managed CLI shims and saving state/PATH both failed: %w"), errors.Join(rebindErr, regErr))
+		}
+		return &ui.UserError{
+			Title: i18n.T("Node.js 已更新，但重绑托管 CLI 启动脚本失败", "Node.js updated, but rebinding managed CLI shims failed"),
+			Cause: i18n.Tf("新的 Node.js 与托管记录已保存，但刷新部分托管 CLI .cmd 启动脚本失败（%v）。", "The new Node.js and managed state were saved, but refreshing one or more managed CLI .cmd shims failed (%v).", rebindErr),
+			Fix:   []string{i18n.T("请关闭占用终端或暂时放行杀毒扫描后重试，以重新绑定托管 CLI 启动脚本。", "Close terminals locking the CLI shims or wait for antivirus scanning to finish, then retry.")},
+			Err:   rebindErr,
+		}
+	}
+	return regErr
 }
 
 func (n *NodeInstaller) downloadPortableNodeArchive(

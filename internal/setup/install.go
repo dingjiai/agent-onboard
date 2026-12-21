@@ -567,7 +567,7 @@ func (r *Runner) installNpmTargetLocked(
 				return rep, det, "", false, err
 			}
 			if err := r.ensureManagedNodeLocked(ctx, st, node, managedNodeReq{
-				client: dlClient, proxyCfg: proxyCfg, targetOS: targetOS, targetArch: rep.OS.GOARCH,
+				client: dlClient, proxyCfg: proxyCfg, targetOS: targetOS, targetArch: r.targetArch(),
 				minVersion: minNodeVer, requiredEngine: requiredEngine,
 			}); err != nil {
 				return rep, det, "", false, err

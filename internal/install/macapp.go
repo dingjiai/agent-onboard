@@ -231,7 +231,7 @@ func DeriveAllowedHostSuffix(appcastURL string) string {
 // while permitting strict loopback http:// only when custom override mode is explicitly active.
 func ValidateMacAppURL(raw, allowedHostSuffix string, allowCustomHost bool) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || strings.TrimSpace(u.Host) == "" {
+	if err != nil || strings.TrimSpace(u.Host) == "" || u.User != nil || u.Opaque != "" {
 		return fmt.Errorf(i18n.T("无效的 macOS 应用下载地址：%q", "invalid macOS app URL: %q"), raw)
 	}
 	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
@@ -439,7 +439,7 @@ func ScanMacAppZipSafety(zipPath string) error {
 
 	for _, f := range zr.File {
 		rawName := f.Name
-		if rawName == "" || strings.ContainsRune(rawName, '\\') || strings.HasPrefix(rawName, "/") {
+		if rawName == "" || strings.ContainsRune(rawName, 0) || strings.ContainsRune(rawName, '\\') || strings.HasPrefix(rawName, "/") {
 			return fmt.Errorf(i18n.T("安装包包含非法路径条目：%q", "archive contains unsafe path entry: %q"), rawName)
 		}
 		if slices.Contains(strings.Split(rawName, "/"), "..") {

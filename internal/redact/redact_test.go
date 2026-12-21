@@ -426,8 +426,8 @@ func TestRedactT305BypassesAndStripANSI(t *testing.T) {
 		}
 	}
 
-	// 5. StripANSI strips CSI, OSC (BEL/ST/unterminated), stray controls, preserves \n \r \t and UTF-8.
-	rawANSI := "你好\x1b[1;31mRED\x1b[0m\x1b]0;title\x07\x1b]52;c;YWJj\x1b\\\x00\x07\x7f\u009b\nline2\tcol\r\x1b]99;unterm"
+	// 5. StripANSI strips CSI, OSC (BEL/ST/unterminated), DCS/SOS/PM/APC, stray controls, preserves \n \r \t and UTF-8.
+	rawANSI := "你好\x1b[1;31mRED\x1b[0m\x1b]0;title\x07\x1b]52;c;YWJj\x1b\\\x1bPdcs-secret\x1b\\\x1bXsos-secret\u009c\x1b^pm-secret\x1b\\\x1b_apc-secret\x1b\\\x00\x07\x7f\u009b\nline2\tcol\r\x1b]99;unterm"
 	wantANSI := "你好RED\nline2\tcol\r"
 	if got := StripANSI(rawANSI); got != wantANSI {
 		t.Fatalf("StripANSI = %q, want %q", got, wantANSI)

@@ -74,9 +74,8 @@ body[data-busy="true"] .busy-bar::after { animation: aoProgressSlide 1.35s cubic
 /* Elevated white-pill L2 segmented controls */
 .sub-seg { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 7px; background: #eceef2; border: 1px solid rgb(15 23 42 / 0.06); flex-shrink: 0; }
 .sub-pill { height: 22px; border: 0; border-radius: 5px; background: transparent; color: var(--muted-foreground); font-size: 12px; font-weight: 500; cursor: pointer; padding: 0 9px; white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; transition: background-color .15s ease, color .15s ease, box-shadow .15s ease; }
-.sub-pill:hover:not(.is-active):not(.is-static):not(:disabled) { color: var(--foreground); }
+.sub-pill:hover:not(.is-active):not(:disabled) { color: var(--foreground); }
 .sub-pill.is-active { background: #ffffff; color: var(--foreground); font-weight: 600; box-shadow: 0 1px 2px rgb(15 23 42 / 0.09), 0 0 0 0.5px rgb(15 23 42 / 0.04); }
-.sub-pill.is-static { cursor: default; }
 .sub-pill:disabled { opacity: .6; cursor: default; }
 /* Semantic badges & action accents (unlayered overrides Basecoat @layer components) */
 .badge.badge-ok { background: var(--ok-bg); border-color: var(--ok-border); color: var(--ok); font-weight: 500; }

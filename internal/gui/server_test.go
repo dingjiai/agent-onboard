@@ -3947,4 +3947,14 @@ func TestGUIPolishAssetContracts(t *testing.T) {
 	if strings.Contains(htmlStr, `id="btnClose"`) && !strings.Contains(htmlStr, `id="btnClose" title="关闭" aria-label="关闭" data-i18n-title="win.close" data-i18n-aria="win.close"><svg`) {
 		t.Fatalf("#btnClose must use an inline monochrome SVG")
 	}
+
+	// 7. isUNCOrDevicePath rejects forward-slash and mixed NT device prefixes as well as UNC.
+	for _, p := range []string{`\\server\share`, `//server/share`, `\??\C:\Windows`, `/??/C:/Windows`, `\??/C:/Windows`, `/??\C:\Windows`} {
+		if !isUNCOrDevicePath(p) {
+			t.Fatalf("expected isUNCOrDevicePath(%q) = true", p)
+		}
+	}
+	if isUNCOrDevicePath(`C:\Users\demo`) {
+		t.Fatal("expected normal local path not treated as UNC/device path")
+	}
 }

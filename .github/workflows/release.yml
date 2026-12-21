@@ -156,7 +156,6 @@ jobs:
         shell: pwsh
         env:
           REF_NAME: ${{ github.ref_name }}
-          VERIFY_SIGNED_MODE: ${{ steps.release_meta.outputs.verify_signed_mode }}
           EXPECTED_SIGNER_SUBJECT: ${{ steps.release_meta.outputs.expected_signer_subject }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -339,6 +338,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Download staged release artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -356,113 +359,12 @@ jobs:
           Set-StrictMode -Version Latest
 
           $ver = $env:REF_NAME
-          $stableTagRegex = '\Av(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\z'
-          if (-not [regex]::IsMatch($ver, $stableTagRegex)) {
-            throw "Invalid release tag '$ver': only stable vX.Y.Z tags may be published."
-          }
           $repo = $env:REPO_NAME
           if (-not [regex]::IsMatch($repo, '\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z')) {
             throw "Invalid repository '$repo'."
           }
 
-          $expectedFiles = @(
-            'agent-onboard.exe',
-            'agent-onboard-arm64.exe',
-            'agent-onboard-x64.zip',
-            'agent-onboard-arm64.zip',
-            'agent-onboard-darwin-amd64',
-            'agent-onboard-darwin-arm64',
-            'agent-onboard-linux-amd64',
-            'agent-onboard-linux-arm64'
-          )
-
-          $checksumMap = @{}
-          foreach ($line in (Get-Content -LiteralPath 'dist/checksums.txt')) {
-            $trimmed = $line.Trim()
-            if (-not $trimmed) { continue }
-            if ($trimmed -match '\A([0-9a-fA-F]{64})\s\s+(.+)\z') {
-              $entryName = $Matches[2]
-              if ($checksumMap.ContainsKey($entryName)) {
-                throw "Duplicate entry '$entryName' in dist/checksums.txt."
-              }
-              $checksumMap[$entryName] = $Matches[1].ToLowerInvariant()
-            } else {
-              throw "Malformed line in dist/checksums.txt: '$trimmed'"
-            }
-          }
-          if ($checksumMap.Count -ne $expectedFiles.Count) {
-            throw "Unexpected entry count in dist/checksums.txt: expected $($expectedFiles.Count), got $($checksumMap.Count)."
-          }
-
-          foreach ($name in $expectedFiles) {
-            $filePath = Join-Path 'dist' $name
-            if (-not (Test-Path -LiteralPath $filePath)) {
-              throw "Missing release file: $filePath"
-            }
-            $actual = (Get-FileHash -LiteralPath $filePath -Algorithm SHA256).Hash.ToLowerInvariant()
-            if (-not ($checksumMap.Keys -ccontains $name) -or ($checksumMap[$name] -cne $actual)) {
-              $exp = if ($checksumMap.ContainsKey($name)) { $checksumMap[$name] } else { '<missing>' }
-              throw "Checksum mismatch on '$name': expected '$exp', got '$actual'."
-            }
-          }
-
-          $manifestRaw = [System.IO.File]::ReadAllText('dist/manifest.json', [System.Text.Encoding]::UTF8)
-          $manifest = $manifestRaw | ConvertFrom-Json
-          $manifestVer = if ($null -ne $manifest -and $manifest.PSObject.Properties['version'] -and ($manifest.version -is [string])) { $manifest.version } else { '' }
-          if ($manifestVer -cne $ver) {
-            throw "dist/manifest.json version mismatch: expected '$ver', got '$manifestVer'."
-          }
-          if ($null -eq $manifest.PSObject.Properties['artifacts'] -or $null -eq $manifest.artifacts) {
-            throw "dist/manifest.json is missing 'artifacts' object."
-          }
-          $manifestChecks = @(
-            @{ Key = 'windows/amd64'; IsZip = $false; File = 'agent-onboard.exe' },
-            @{ Key = 'windows/amd64'; IsZip = $true;  File = 'agent-onboard-x64.zip' },
-            @{ Key = 'windows/arm64'; IsZip = $false; File = 'agent-onboard-arm64.exe' },
-            @{ Key = 'windows/arm64'; IsZip = $true;  File = 'agent-onboard-arm64.zip' },
-            @{ Key = 'darwin/amd64';  IsZip = $false; File = 'agent-onboard-darwin-amd64' },
-            @{ Key = 'darwin/arm64';  IsZip = $false; File = 'agent-onboard-darwin-arm64' },
-            @{ Key = 'linux/amd64';   IsZip = $false; File = 'agent-onboard-linux-amd64' },
-            @{ Key = 'linux/arm64';   IsZip = $false; File = 'agent-onboard-linux-arm64' }
-          )
-          $expectedArtKeys = @($manifestChecks | ForEach-Object { $_.Key } | Select-Object -Unique)
-          $actualArtKeys = @($manifest.artifacts.PSObject.Properties | ForEach-Object { $_.Name })
-          if ($actualArtKeys.Count -ne $expectedArtKeys.Count) {
-            throw "dist/manifest.json artifacts count mismatch: expected $($expectedArtKeys.Count), got $($actualArtKeys.Count)."
-          }
-          foreach ($mc in $manifestChecks) {
-            $artProp = $manifest.artifacts.PSObject.Properties[$mc.Key]
-            if ($null -eq $artProp -or $null -eq $artProp.Value) {
-              throw "dist/manifest.json missing artifact key '$($mc.Key)'."
-            }
-            $entry = if ($mc.IsZip) {
-              $zipProp = $artProp.Value.PSObject.Properties['zip']
-              if ($null -eq $zipProp -or $null -eq $zipProp.Value) {
-                throw "dist/manifest.json missing zip entry for '$($mc.Key)'."
-              }
-              $zipProp.Value
-            } else {
-              $artProp.Value
-            }
-            $shaProp = $entry.PSObject.Properties['sha256']
-            $sha = if ($null -ne $shaProp -and ($shaProp.Value -is [string])) { $shaProp.Value } else { '' }
-            if ($sha -cne $checksumMap[$mc.File]) {
-              throw "dist/manifest.json sha256 mismatch for '$($mc.File)' ($($mc.Key)): manifest='$sha', checksums='$($checksumMap[$mc.File])'."
-            }
-            $urlProp = $entry.PSObject.Properties['url']
-            $url = if ($null -ne $urlProp -and ($urlProp.Value -is [string])) { $urlProp.Value } else { '' }
-            if (($url -notmatch '\Ahttps://[^\s?#]+\z') -or (-not $url.EndsWith("/$ver/$($mc.File)", [System.StringComparison]::Ordinal))) {
-              throw "dist/manifest.json invalid url for '$($mc.File)' ($($mc.Key)): '$url'."
-            }
-            $urlsProp = $entry.PSObject.Properties['urls']
-            if ($null -ne $urlsProp -and $null -ne $urlsProp.Value) {
-              foreach ($u in @($urlsProp.Value)) {
-                if (($u -isnot [string]) -or ($u -notmatch '\Ahttps://[^\s?#]+\z') -or (-not $u.EndsWith("/$ver/$($mc.File)", [System.StringComparison]::Ordinal))) {
-                  throw "dist/manifest.json invalid urls entry for '$($mc.File)' ($($mc.Key)): '$u'."
-                }
-              }
-            }
-          }
+          & ./scripts/build-release.ps1 -Phase verify -Version $ver -OutputDir dist
 
           $files = @(
             'dist/agent-onboard.exe',
@@ -522,110 +424,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Set-StrictMode -Version Latest
-
-          $ver = $env:REF_NAME
-          $stableTagRegex = '\Av(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\z'
-          if (-not [regex]::IsMatch($ver, $stableTagRegex)) {
-            throw "Invalid release tag '$ver': only stable vX.Y.Z tags may be published to R2."
-          }
-
-          $expectedFiles = @(
-            'agent-onboard.exe',
-            'agent-onboard-arm64.exe',
-            'agent-onboard-x64.zip',
-            'agent-onboard-arm64.zip',
-            'agent-onboard-darwin-amd64',
-            'agent-onboard-darwin-arm64',
-            'agent-onboard-linux-amd64',
-            'agent-onboard-linux-arm64'
-          )
-
-          $checksumMap = @{}
-          foreach ($line in (Get-Content -LiteralPath 'dist/checksums.txt')) {
-            $trimmed = $line.Trim()
-            if (-not $trimmed) { continue }
-            if ($trimmed -match '\A([0-9a-fA-F]{64})\s\s+(.+)\z') {
-              $entryName = $Matches[2]
-              if ($checksumMap.ContainsKey($entryName)) {
-                throw "Duplicate entry '$entryName' in dist/checksums.txt."
-              }
-              $checksumMap[$entryName] = $Matches[1].ToLowerInvariant()
-            } else {
-              throw "Malformed line in dist/checksums.txt: '$trimmed'"
-            }
-          }
-          if ($checksumMap.Count -ne $expectedFiles.Count) {
-            throw "Unexpected entry count in dist/checksums.txt: expected $($expectedFiles.Count), got $($checksumMap.Count)."
-          }
-
-          foreach ($name in $expectedFiles) {
-            $filePath = Join-Path 'dist' $name
-            if (-not (Test-Path -LiteralPath $filePath)) {
-              throw "Missing release file: $filePath"
-            }
-            $actual = (Get-FileHash -LiteralPath $filePath -Algorithm SHA256).Hash.ToLowerInvariant()
-            if (-not ($checksumMap.Keys -ccontains $name) -or ($checksumMap[$name] -cne $actual)) {
-              $exp = if ($checksumMap.ContainsKey($name)) { $checksumMap[$name] } else { '<missing>' }
-              throw "Checksum mismatch on '$name': expected '$exp', got '$actual'."
-            }
-          }
-
-          $manifest = [System.IO.File]::ReadAllText('dist/manifest.json', [System.Text.Encoding]::UTF8) | ConvertFrom-Json
-          $manifestVer = if ($null -ne $manifest -and $manifest.PSObject.Properties['version'] -and ($manifest.version -is [string])) { $manifest.version } else { '' }
-          if ($manifestVer -cne $ver) {
-            throw "dist/manifest.json version mismatch: expected '$ver', got '$manifestVer'."
-          }
-          if ($null -eq $manifest.PSObject.Properties['artifacts'] -or $null -eq $manifest.artifacts) {
-            throw "dist/manifest.json is missing 'artifacts' object."
-          }
-          $manifestChecks = @(
-            @{ Key = 'windows/amd64'; IsZip = $false; File = 'agent-onboard.exe' },
-            @{ Key = 'windows/amd64'; IsZip = $true;  File = 'agent-onboard-x64.zip' },
-            @{ Key = 'windows/arm64'; IsZip = $false; File = 'agent-onboard-arm64.exe' },
-            @{ Key = 'windows/arm64'; IsZip = $true;  File = 'agent-onboard-arm64.zip' },
-            @{ Key = 'darwin/amd64';  IsZip = $false; File = 'agent-onboard-darwin-amd64' },
-            @{ Key = 'darwin/arm64';  IsZip = $false; File = 'agent-onboard-darwin-arm64' },
-            @{ Key = 'linux/amd64';   IsZip = $false; File = 'agent-onboard-linux-amd64' },
-            @{ Key = 'linux/arm64';   IsZip = $false; File = 'agent-onboard-linux-arm64' }
-          )
-          $expectedArtKeys = @($manifestChecks | ForEach-Object { $_.Key } | Select-Object -Unique)
-          $actualArtKeys = @($manifest.artifacts.PSObject.Properties | ForEach-Object { $_.Name })
-          if ($actualArtKeys.Count -ne $expectedArtKeys.Count) {
-            throw "dist/manifest.json artifacts count mismatch: expected $($expectedArtKeys.Count), got $($actualArtKeys.Count)."
-          }
-          foreach ($mc in $manifestChecks) {
-            $artProp = $manifest.artifacts.PSObject.Properties[$mc.Key]
-            if ($null -eq $artProp -or $null -eq $artProp.Value) {
-              throw "dist/manifest.json missing artifact key '$($mc.Key)'."
-            }
-            $entry = if ($mc.IsZip) {
-              $zipProp = $artProp.Value.PSObject.Properties['zip']
-              if ($null -eq $zipProp -or $null -eq $zipProp.Value) {
-                throw "dist/manifest.json missing zip entry for '$($mc.Key)'."
-              }
-              $zipProp.Value
-            } else {
-              $artProp.Value
-            }
-            $shaProp = $entry.PSObject.Properties['sha256']
-            $sha = if ($null -ne $shaProp -and ($shaProp.Value -is [string])) { $shaProp.Value } else { '' }
-            if ($sha -cne $checksumMap[$mc.File]) {
-              throw "dist/manifest.json sha256 mismatch for '$($mc.File)' ($($mc.Key)): manifest='$sha', checksums='$($checksumMap[$mc.File])'."
-            }
-            $urlProp = $entry.PSObject.Properties['url']
-            $url = if ($null -ne $urlProp -and ($urlProp.Value -is [string])) { $urlProp.Value } else { '' }
-            if (($url -notmatch '\Ahttps://[^\s?#]+\z') -or (-not $url.EndsWith("/$ver/$($mc.File)", [System.StringComparison]::Ordinal))) {
-              throw "dist/manifest.json invalid url for '$($mc.File)' ($($mc.Key)): '$url'."
-            }
-            $urlsProp = $entry.PSObject.Properties['urls']
-            if ($null -ne $urlsProp -and $null -ne $urlsProp.Value) {
-              foreach ($u in @($urlsProp.Value)) {
-                if (($u -isnot [string]) -or ($u -notmatch '\Ahttps://[^\s?#]+\z') -or (-not $u.EndsWith("/$ver/$($mc.File)", [System.StringComparison]::Ordinal))) {
-                  throw "dist/manifest.json invalid urls entry for '$($mc.File)' ($($mc.Key)): '$u'."
-                }
-              }
-            }
-          }
+          & .\scripts\build-release.ps1 -Phase verify -Version $env:REF_NAME -OutputDir dist
 
       - name: Upload versioned release artifacts to Cloudflare R2
         shell: pwsh
@@ -753,4 +552,17 @@ jobs:
             echo "Edge verification failed: expected text/plain for PowerShell UA on ${base}/, got '${ps_ctype}'." >&2
             exit 1
           fi
-          echo "Verified live Cloudflare Worker edge routes (${base}/manifest.json OK, /beta=404, PowerShell UA=${ps_ctype})."
+          html_headers="$(curl -fsS --proto =https --proto-redir =https -D - -o /dev/null -A 'Mozilla/5.0' -H 'Accept: text/html' --max-time 15 "${base}/" | tr -d '\r')"
+          if ! printf '%s\n' "${html_headers}" | grep -iq '^content-type: *text/html'; then
+            echo "Edge verification failed: expected text/html for browser UA on ${base}/." >&2
+            exit 1
+          fi
+          if ! printf '%s\n' "${html_headers}" | grep -iq "^content-security-policy:.*script-src 'sha256-"; then
+            echo "Edge verification failed: browser HTML response missing script-src sha256 CSP header." >&2
+            exit 1
+          fi
+          if ! printf '%s\n' "${html_headers}" | grep -iq '^vary:.*user-agent'; then
+            echo "Edge verification failed: browser HTML response missing Vary: User-Agent header." >&2
+            exit 1
+          fi
+          echo "Verified live Cloudflare Worker edge routes (${base}/manifest.json OK, /beta=404, PowerShell UA=${ps_ctype}, Browser HTML+CSP+Vary OK)."

@@ -578,4 +578,27 @@ func TestDeriveAllowedHostSuffixAndExtractedSymlinkChain(t *testing.T) {
 	if err := VerifyExtractedMacAppSymlinks(root); err == nil {
 		t.Fatal("expected VerifyExtractedMacAppSymlinks to reject chained symlink escape s2 -> s1/..")
 	}
+
+	for _, bad := range []string{"https://user:pass@persistent.oaistatic.com/pkg.zip", "https:persistent.oaistatic.com/pkg.zip"} {
+		if err := ValidateMacAppURL(bad, "oaistatic.com", true); err == nil {
+			t.Fatalf("expected ValidateMacAppURL to reject %q", bad)
+		}
+	}
+
+	nulZip := filepath.Join(t.TempDir(), "nul.zip")
+	f, err := os.Create(nulZip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, err := zw.Create("Codex.app/Contents/bad\x00name")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write([]byte("x"))
+	_ = zw.Close()
+	_ = f.Close()
+	if err := ScanMacAppZipSafety(nulZip); err == nil {
+		t.Fatal("expected ScanMacAppZipSafety to reject NUL byte in zip entry name")
+	}
 }

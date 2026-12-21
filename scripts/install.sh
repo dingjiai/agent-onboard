@@ -474,6 +474,7 @@ done
 export PATH="${BIN_DIR}:${PATH}"
 say "Installed agent-onboard ${VERSION} -> ${BIN_PATH}"
 if [ "$NO_LAUNCH" = "0" ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
+  cleanup
   exec "$BIN_PATH" </dev/tty
 fi
 say "Run 'agent-onboard' in a new terminal (or source your shell profile) to get started."

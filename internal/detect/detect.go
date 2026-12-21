@@ -23,7 +23,7 @@ const (
 	MinNodeMajor       = 18
 	CheckNameNodeJS    = "Node.js"
 	ClockSkewThreshold = 5 * time.Minute
-	mirrorProbeTimeout = 3 * time.Second
+	mirrorProbeTimeout = 8 * time.Second
 	maxProbeAttempts   = 8
 
 	CheckIDOS                  = "os"
@@ -282,6 +282,7 @@ func RunHost(ctx context.Context, opts Options) *Report {
 
 	type mirrorResult struct {
 		url        string
+		probedURLs []string
 		dateHdr    string
 		statusCode int
 		err        error
@@ -308,11 +309,19 @@ func RunHost(ctx context.Context, opts Options) *Report {
 		if chosenURL == "" && len(mirrorCandidates) > 0 {
 			chosenURL = mirrorCandidates[0]
 		}
+		probed := make([]string, 0, len(mirrorCandidates))
+		for _, cand := range mirrorCandidates {
+			if usedDefaultPool {
+				cand = strings.TrimSuffix(cand, "/-/ping")
+			}
+			probed = append(probed, cand)
+		}
 		if usedDefaultPool {
 			chosenURL = strings.TrimSuffix(chosenURL, "/-/ping")
 		}
 		mirrorCh <- mirrorResult{
 			url:        chosenURL,
+			probedURLs: probed,
 			dateHdr:    res.DateHeader,
 			statusCode: res.StatusCode,
 			err:        err,
@@ -353,9 +362,22 @@ func RunHost(ctx context.Context, opts Options) *Report {
 			})
 		}
 		cat, hint := netutil.ClassifyNetworkError(reachErr, proxyCfg)
-		detail := i18n.Tf("无法连接软件源 %s（%v）", "Unable to reach package registry %s (%v)", safeMirror, reachErr)
-		if cat != "" {
-			detail = i18n.Tf("无法连接软件源 %s [%s]（%v）", "Unable to reach package registry %s [%s] (%v)", safeMirror, cat, reachErr)
+		var detail string
+		if len(mr.probedURLs) > 1 {
+			safeList := make([]string, 0, len(mr.probedURLs))
+			for _, u := range mr.probedURLs {
+				safeList = append(safeList, redact.ScrubText(redact.StripURLCredentials(u)))
+			}
+			joined := strings.Join(safeList, ", ")
+			detail = i18n.Tf("全部 %d 个软件源均不可达（%s；主错误：%v）", "All %d package registries unreachable (%s; primary error: %v)", len(safeList), joined, reachErr)
+			if cat != "" {
+				detail = i18n.Tf("全部 %d 个软件源均不可达 [%s]（%s；主错误：%v）", "All %d package registries unreachable [%s] (%s; primary error: %v)", len(safeList), cat, joined, reachErr)
+			}
+		} else {
+			detail = i18n.Tf("无法连接软件源 %s（%v）", "Unable to reach package registry %s (%v)", safeMirror, reachErr)
+			if cat != "" {
+				detail = i18n.Tf("无法连接软件源 %s [%s]（%v）", "Unable to reach package registry %s [%s] (%v)", safeMirror, cat, reachErr)
+			}
 		}
 		if hint == "" {
 			hint = i18n.T(

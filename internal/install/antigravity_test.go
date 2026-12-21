@@ -302,6 +302,11 @@ func TestAntigravityRedirectAndRegularFileGuards(t *testing.T) {
 	if err := validateAntigravityURL("http://127.0.0.1:8080/x", true); err != nil {
 		t.Fatalf("expected loopback HTTP allowed when allowLoopbackHTTP is true, got %v", err)
 	}
+	for _, bad := range []string{"https://user:pass@example.com/agy.exe", "https:opaque.example.com/agy.exe"} {
+		if err := validateAntigravityURL(bad, true); err == nil {
+			t.Fatalf("expected %q rejected by validateAntigravityURL", bad)
+		}
+	}
 
 	extractDir := t.TempDir()
 	realTarget := filepath.Join(t.TempDir(), "real-target")
@@ -312,5 +317,49 @@ func TestAntigravityRedirectAndRegularFileGuards(t *testing.T) {
 		if got, err := findExtractedAntigravityBinary(extractDir); err == nil {
 			t.Fatalf("expected symlink named agy to be ignored by findExtractedAntigravityBinary, got %q", got)
 		}
+	}
+}
+
+func TestInstallAntigravityPersistsOwnershipWhenPathUpdateFails(t *testing.T) {
+	payload := []byte("fake-agy-exe-for-path-failure")
+	sum := sha512.Sum512(payload)
+	hexSum := hex.EncodeToString(sum[:])
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifests/windows_amd64.json":
+			_, _ = w.Write([]byte(`{"version":"1.2.15","url":"` + srv.URL + `/bin/agy.exe","sha512":"` + hexSum + `"}`))
+		case "/bin/agy.exe":
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	appHome := t.TempDir()
+	st := state.New("0.2.28")
+	_, err := InstallAntigravityCLI(context.Background(), st, AntigravityInstallOptions{
+		AppHome:         appHome,
+		TargetOS:        "windows",
+		TargetArch:      "amd64",
+		ManifestBaseURL: srv.URL + "/manifests",
+		HTTPClient:      srv.Client(),
+		PathStore:       &failingPathStore{setErr: errors.New("registry write denied")},
+	})
+	if err == nil {
+		t.Fatal("expected PATH failure error")
+	}
+	loaded, lErr := state.Load(appHome, "0.2.28")
+	if lErr != nil {
+		t.Fatalf("state.Load after PATH failure: %v", lErr)
+	}
+	tg := loaded.Targets[catalog.ComponentAntigravityCLI]
+	if tg == nil || !tg.ManagedInstall || tg.InstallDir == "" {
+		t.Fatalf("expected managed ownership persisted despite PATH failure, got %+v", tg)
+	}
+	if len(tg.PathEntries) != 0 {
+		t.Fatalf("expected no PathEntries recorded on failed PATH update, got %v", tg.PathEntries)
 	}
 }

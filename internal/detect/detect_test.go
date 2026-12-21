@@ -275,6 +275,15 @@ func TestRunHostMultiMirrorRacingAndAllFailBlocking(t *testing.T) {
 	if repFail.MirrorReachable {
 		t.Fatalf("expected MirrorReachable=false when all candidates fail")
 	}
+	var mirrorDetail string
+	for _, it := range repFail.Items {
+		if it.ID == CheckIDMirror {
+			mirrorDetail = it.Detail
+		}
+	}
+	if !strings.Contains(mirrorDetail, deadSrv.URL) || !strings.Contains(mirrorDetail, deadSrv.URL+"/404") {
+		t.Fatalf("expected multi-mirror failure detail to list all probed URLs, got %q", mirrorDetail)
+	}
 	repFail.PromoteMirrorFailureBlocking()
 	if !repFail.HasBlockingFailure() {
 		t.Fatalf("expected PromoteMirrorFailureBlocking to block when all candidates fail")
