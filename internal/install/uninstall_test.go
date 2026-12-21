@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/state"
 )
@@ -288,5 +289,34 @@ func TestCleanupStaleOldBinariesCleansNpmCacheAndAgentStaging(t *testing.T) {
 		if _, err := os.Stat(kept); err != nil {
 			t.Fatalf("expected %q preserved, stat err=%v", kept, err)
 		}
+	}
+
+	// Stale (>24h) installer cache packages/parts under cache/codex-app are swept while recent (<24h) ones remain for retry/resume.
+	codexCache := filepath.Join(appHome, "cache", "codex-app")
+	if err := os.MkdirAll(codexCache, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staleMSIX := filepath.Join(codexCache, "codex-app-26.1215.2850.0-x64.msix")
+	stalePart := filepath.Join(codexCache, "codex-app-26.1215.2850.0-x64.msix.part")
+	freshPart := filepath.Join(codexCache, "codex-app-26.1216.1000.0-x64.msix.part")
+	for _, p := range []string{staleMSIX, stalePart, freshPart} {
+		if err := os.WriteFile(p, []byte("payload"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldTime := time.Now().Add(-48 * time.Hour)
+	for _, p := range []string{staleMSIX, stalePart} {
+		if err := os.Chtimes(p, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	CleanupStaleOldBinaries(appHome, "")
+	for _, gone := range []string{staleMSIX, stalePart} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("expected stale installer cache %q removed, stat err=%v", gone, err)
+		}
+	}
+	if _, err := os.Stat(freshPart); err != nil {
+		t.Fatalf("expected recent installer cache %q preserved for resume/retry, err=%v", freshPart, err)
 	}
 }

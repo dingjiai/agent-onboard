@@ -76,9 +76,9 @@ try {
         }
     }
 
-    # codex-app in Windows Sandbox (OpenAI direct download is ~740MB; allow 420s)
+    # codex-app in Windows Sandbox (OpenAI direct download is ~745MB; allow 720s for download + MSIX deploy)
     Invoke-BenchCase -CaseId 'f1-install-codex-app-sandbox' -Suite 'f1' -Dimension 'install' -Target 'codex-app' -AssertZeroConfigWrite -Body {
-        $r = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'codex-app') -TimeoutSec 420
+        $r = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'codex-app') -TimeoutSec 720
         $st = if ($r.ExitCode -eq 0) { 'PASS' } else { 'WARN' }
         return @{ Status = $st; ExitCode = $r.ExitCode; Summary = "sandbox Store/Direct behavior exit=$($r.ExitCode)"; Output = $r.Combined }
     }

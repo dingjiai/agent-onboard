@@ -883,13 +883,13 @@ func TestCodexAppShortCircuitCacheReuseAndCorruptSelfHeal(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	t.Run("UAC cancel short-circuits with zero FE3/winget fallback, retains versioned cache, and second run reuses cache with 0 downloads then cleans up", func(t *testing.T) {
+	t.Run("UAC cancel short-circuits with zero FE3/winget fallback, cleans unverified cache without FileDigest, and retries cleanly", func(t *testing.T) {
 		oaiDownloads, fe3Hits = 0, 0
 		appHome := t.TempDir()
 		var wingetLookups int
 		cachedPath := filepath.Join(appHome, "cache", "codex-app", "codex-app-26.1209.4107.0-x64.msix")
 
-		// First attempt: user cancels UAC after download completes.
+		// First attempt: user cancels UAC after OpenAI direct download completes (no FileDigest).
 		inst1 := NewCodexAppInstaller(StoreAppInstaller{
 			AppHome:            appHome,
 			TargetOS:           "windows",
@@ -915,11 +915,11 @@ func TestCodexAppShortCircuitCacheReuseAndCorruptSelfHeal(t *testing.T) {
 		if oaiDownloads != 1 || fe3Hits != 0 || wingetLookups != 0 {
 			t.Fatalf("expected 1 OpenAI download, 0 FE3 hits, 0 winget lookups; got oai=%d fe3=%d winget=%d", oaiDownloads, fe3Hits, wingetLookups)
 		}
-		if fi, sErr := os.Stat(cachedPath); sErr != nil || fi.Size() == 0 {
-			t.Fatalf("expected versioned MSIX cache retained at %s, stat err=%v", cachedPath, sErr)
+		if _, sErr := os.Stat(cachedPath); !os.IsNotExist(sErr) {
+			t.Fatalf("expected unverified OpenAI-direct MSIX cache removed on UAC cancel to avoid disk leak, stat err=%v", sErr)
 		}
 
-		// Second attempt: OpenAI CDN supplies no FileDigest, so cache is NOT blindly reused on Size > 0.
+		// Second attempt: re-downloads cleanly and installs.
 		inst2 := NewCodexAppInstaller(StoreAppInstaller{
 			AppHome:            appHome,
 			TargetOS:           "windows",
@@ -943,6 +943,63 @@ func TestCodexAppShortCircuitCacheReuseAndCorruptSelfHeal(t *testing.T) {
 		}
 		if _, sErr := os.Stat(cachedPath); !os.IsNotExist(sErr) {
 			t.Fatalf("expected cache file removed after successful install, stat err=%v", sErr)
+		}
+	})
+
+	t.Run("UAC cancel with FE3 FileDigest retains verified cache and reuses it on retry with 0 re-downloads", func(t *testing.T) {
+		payload := []byte("VERIFIED_FE3_MSIX_PAYLOAD")
+		sum := sha1.Sum(payload)
+		validDigest := base64.StdEncoding.EncodeToString(sum[:])
+		var dlHits int
+		fe3Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			dlHits++
+			_, _ = w.Write(payload)
+		}))
+		defer fe3Srv.Close()
+
+		appHome := t.TempDir()
+		cacheDir := filepath.Join(appHome, "cache", "codex-app")
+		cachedPath := filepath.Join(cacheDir, "codex-app-26.1209.4107.0-x64.msix")
+		pkg := resolvedPackage{URL: fe3Srv.URL + "/codex.msix", FileDigest: validDigest}
+
+		inst1 := NewCodexAppInstaller(StoreAppInstaller{
+			AppHome:      appHome,
+			TargetOS:     "windows",
+			TargetArch:   "amd64",
+			HTTPClient:   fe3Srv.Client(),
+			IsElevatedFn: func() bool { return false },
+			ElevatedRunner: func(context.Context, string, []string) (uint32, error) {
+				return 1223, install.ErrElevationCanceled
+			},
+		})
+		if err := inst1.downloadAndInstallMSIX(context.Background(), pkg, nil, cacheDir, "26.1209.4107.0"); !errors.Is(err, install.ErrElevationCanceled) {
+			t.Fatalf("expected ErrElevationCanceled, got %v", err)
+		}
+		if dlHits != 1 {
+			t.Fatalf("expected 1 download on first attempt, got %d", dlHits)
+		}
+		if fi, sErr := os.Stat(cachedPath); sErr != nil || fi.Size() != int64(len(payload)) {
+			t.Fatalf("expected verified FE3 cache retained after UAC cancel, stat err=%v", sErr)
+		}
+
+		inst2 := NewCodexAppInstaller(StoreAppInstaller{
+			AppHome:      appHome,
+			TargetOS:     "windows",
+			TargetArch:   "amd64",
+			HTTPClient:   fe3Srv.Client(),
+			IsElevatedFn: func() bool { return false },
+			ElevatedRunner: func(context.Context, string, []string) (uint32, error) {
+				return 0, nil
+			},
+		})
+		if err := inst2.downloadAndInstallMSIX(context.Background(), pkg, nil, cacheDir, "26.1209.4107.0"); err != nil {
+			t.Fatalf("retry with verified cache failed: %v", err)
+		}
+		if dlHits != 1 {
+			t.Fatalf("expected retry to reuse verified FE3 cache with 0 extra downloads, got dlHits=%d", dlHits)
+		}
+		if _, sErr := os.Stat(cachedPath); !os.IsNotExist(sErr) {
+			t.Fatalf("expected cache removed after successful retry, stat err=%v", sErr)
 		}
 	})
 

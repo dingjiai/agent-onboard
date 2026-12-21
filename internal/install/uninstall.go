@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
@@ -393,6 +394,7 @@ func CleanupStaleOldBinaries(appHome, currentExe string) {
 			}
 		}
 		_ = fsutil.RemoveStrictDescendant(cleanHome, filepath.Join(cleanHome, "cache", "npm-cache"))
+		sweepStaleInstallerCaches(cleanHome, 24*time.Hour)
 		agentsRoot := filepath.Join(cleanHome, "agents")
 		if agents, err := os.ReadDir(agentsRoot); err == nil {
 			for _, ag := range agents {
@@ -410,6 +412,48 @@ func CleanupStaleOldBinaries(appHome, currentExe string) {
 			}
 		}
 		sweepStaleManagedBinDir(cleanHome, filepath.Join(cleanHome, "bin"))
+	}
+}
+
+func sweepStaleInstallerCaches(appHome string, maxAge time.Duration) {
+	if maxAge <= 0 {
+		return
+	}
+	cacheRoot := filepath.Join(appHome, "cache")
+	if fi, err := os.Lstat(cacheRoot); err != nil || fi.Mode()&os.ModeType != os.ModeDir {
+		return
+	}
+	cutoff := time.Now().Add(-maxAge)
+	for _, slug := range []string{"codex-app", "wt"} {
+		subDir := filepath.Join(cacheRoot, slug)
+		if fi, err := os.Lstat(subDir); err != nil || fi.Mode()&os.ModeType != os.ModeDir {
+			continue
+		}
+		if _, err := fsutil.EnsureStrictDescendant(appHome, subDir); err != nil {
+			continue
+		}
+		entries, err := os.ReadDir(subDir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || e.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			low := strings.ToLower(e.Name())
+			if !strings.HasSuffix(low, ".msix") && !strings.HasSuffix(low, ".msixbundle") &&
+				!strings.HasSuffix(low, ".appx") && !strings.HasSuffix(low, ".appxbundle") &&
+				!strings.HasSuffix(low, ".zip") && !strings.HasSuffix(low, ".part") &&
+				!strings.HasSuffix(low, ".tmp") {
+				continue
+			}
+			fullPath := filepath.Join(subDir, e.Name())
+			info, statErr := os.Lstat(fullPath)
+			if statErr != nil || !info.Mode().IsRegular() || info.ModTime().After(cutoff) {
+				continue
+			}
+			_ = fsutil.RemoveStrictDescendant(appHome, fullPath)
+		}
 	}
 }
 

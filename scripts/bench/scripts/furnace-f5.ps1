@@ -1,4 +1,4 @@
-# Furnace F5: Non-Admin Standard User, Read-Only Dir, Antivirus File-Lock/Quarantine Simulation, Multi-Round Soak
+# Furnace F5: Multi-Round Soak, Non-Admin Standard User, Read-Only Dir, Antivirus File-Lock/Quarantine Simulation
 param([string]$Profile = 'full')
 
 $ErrorActionPreference = 'Stop'
@@ -8,120 +8,9 @@ $exe = $script:ExeMain
 $mock = Start-BenchMockAPI -HttpPort 18085 -HttpsPort 18448
 
 try {
-    # 1. Create a genuine Non-Admin Standard User inside Windows Sandbox & run lifecycle under non-elevated credentials!
-    Invoke-BenchCase -CaseId 'f5-nonadmin-standard-user-lifecycle' -Suite 'f5' -Dimension 'permissions' -Target 'codex-cli' -Body {
-        $stdUser = 'ao_stduser'
-        $stdPass = 'BenchStd!2026#'
-        $prevEap = $ErrorActionPreference
-        $ErrorActionPreference = 'Continue'
-        try {
-            & net.exe user $stdUser $stdPass /add /y 2>&1 | Out-Null
-            # Ensure NOT in Administrators group (exit 2 / error 1377 when already not a member is expected)
-            & net.exe localgroup Administrators $stdUser /delete 2>&1 | Out-Null
-            & net.exe localgroup Users $stdUser /add 2>&1 | Out-Null
-        } finally {
-            $ErrorActionPreference = $prevEap
-        }
-
-        $sharedWork = 'C:\ao-std-work'
-        New-Item -ItemType Directory -Force -Path $sharedWork | Out-Null
-        & icacls.exe $sharedWork /grant "${stdUser}:(OI)(CI)F" /T 2>&1 | Out-Null
-        $stdExe = Join-Path $sharedWork 'agent-onboard.exe'
-        Copy-Item -LiteralPath $script:ExeMain -Destination $stdExe -Force
-
-        $stdScript = Join-Path $sharedWork 'run-std.ps1'
-        $stdResult = Join-Path $sharedWork 'std-result.txt'
-        $body = @"
-`$ErrorActionPreference = 'Stop'
-`$env:AGENT_ONBOARD_CLI = '1'
-`$env:AGENT_ONBOARD_API_KEY = '$($script:BenchSecretCodex)'
-`$log = @()
-`$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-`$log += "IS_ADMIN=`$isAdmin"
-& '$stdExe' doctor --json | Out-Null; `$log += "DOCTOR=`$LASTEXITCODE"
-& '$stdExe' install --target codex-cli 2>&1 | Out-Null; `$log += "INSTALL_CODEX=`$LASTEXITCODE"
-& '$stdExe' configure --target codex-cli --yes --base-url '$($mock.HttpBase)/mode/ok/v1' --model gpt-5.4 2>&1 | Out-Null; `$log += "CFG=`$LASTEXITCODE"
-& '$stdExe' verify --target codex-cli --base-url '$($mock.HttpBase)/mode/ok/v1' --model gpt-5.4 2>&1 | Out-Null; `$log += "VERIFY=`$LASTEXITCODE"
-& '$stdExe' uninstall --target codex-cli --yes 2>&1 | Out-Null; `$log += "UNINSTALL_CODEX=`$LASTEXITCODE"
-& '$stdExe' uninstall --target node --yes 2>&1 | Out-Null; `$log += "UNINSTALL_NODE=`$LASTEXITCODE"
-Set-Content -LiteralPath '$stdResult' -Value (`$log -join "`n") -Encoding ASCII
-"@
-        Set-Content -LiteralPath $stdScript -Value $body -Encoding ASCII
-
-        $secPass = ConvertTo-SecureString $stdPass -AsPlainText -Force
-        $cred = New-Object System.Management.Automation.PSCredential ($stdUser, $secPass)
-        $p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $stdScript) -Credential $cred -WorkingDirectory $sharedWork -Wait -PassThru -WindowStyle Hidden
-        $resText = if (Test-Path -LiteralPath $stdResult) { Get-Content -LiteralPath $stdResult -Raw } else { 'NO_RESULT_FILE' }
-        $ok = ($resText -match 'IS_ADMIN=False') -and ($resText -match 'DOCTOR=0') -and ($resText -match 'INSTALL_CODEX=0') -and ($resText -match 'CFG=0') -and ($resText -match 'VERIFY=0') -and ($resText -match 'UNINSTALL_CODEX=0') -and ($resText -match 'UNINSTALL_NODE=0')
-        return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $p.ExitCode; Summary = "stdUser non-admin lifecycle ok=$ok"; Output = $resText }
-    }
-
-    # 2. Read-only Binary Directory: self-update must report clear permission error (no silent crash)
-    Invoke-BenchCase -CaseId 'f5-readonly-dir-selfupdate' -Suite 'f5' -Dimension 'permissions' -Target 'self' -AssertZeroConfigWrite -Body {
-        $roDir = Join-Path $env:TEMP 'ao-f5-ro-bin'
-        New-Item -ItemType Directory -Force -Path $roDir | Out-Null
-        $roExe = Join-Path $roDir 'agent-onboard.exe'
-        Copy-Item -LiteralPath $script:ExeOld -Destination $roExe -Force
-        & icacls.exe $roDir /deny "${env:USERNAME}:(W,WD,AD)" 2>&1 | Out-Null
-        try {
-            $r = Invoke-BenchProcess -FilePath $roExe -Arguments @('update', '--manifest', "$($mock.HttpsBase)/update/manifest/0.2.99") -TimeoutSec 60
-            $noPanic = ($r.Combined -notmatch 'panic:|runtime error:')
-            $ok = ($r.ExitCode -ne 0) -and $noPanic
-            return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "readonly dir rejected cleanly=$ok exit=$($r.ExitCode)"; Output = $r.Combined }
-        } finally {
-            & icacls.exe $roDir /remove:d $env:USERNAME 2>&1 | Out-Null
-        }
-    }
-
-    # 3. Antivirus File-Lock Contention Simulation during install, self-update, and self-uninstall
-    Invoke-BenchCase -CaseId 'f5-av-lock-during-install-and-uninstall' -Suite 'f5' -Dimension 'antivirus-sim' -Target 'codex-cli' -AssertZeroConfigWrite -Body {
-        Reset-SandboxAppState
-        $appHome = Join-Path $env:LOCALAPPDATA 'agent-onboard'
-        New-Item -ItemType Directory -Force -Path $appHome | Out-Null
-        $avProc = Start-Process -FilePath $script:HelperExe -ArgumentList @('av-lock', '-dir', $appHome, '-duration', '300', '-hold-ms', '80', '-interval-ms', '30') -WindowStyle Hidden -PassThru
-        try {
-            $r1 = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'codex-cli') -TimeoutSec 420
-            $r2 = Invoke-BenchProcess -FilePath $exe -Arguments @('uninstall', '--target', 'codex-cli', '--yes') -TimeoutSec 120
-            $ok = ($r1.ExitCode -eq 0) -and ($r2.ExitCode -eq 0)
-            return @{ Status = $(if ($ok) { 'PASS' } else { 'WARN' }); ExitCode = $r2.ExitCode; Summary = "under AV lock: install=$($r1.ExitCode) uninstall=$($r2.ExitCode)"; Output = ("INSTALL:`n" + $r1.Combined + "`nUNINSTALL:`n" + $r2.Combined) }
-        } finally {
-            try { if (-not $avProc.HasExited) { $avProc.Kill() } } catch {}
-        }
-    }
-
-    Invoke-BenchCase -CaseId 'f5-av-lock-during-selfupdate' -Suite 'f5' -Dimension 'antivirus-sim' -Target 'self' -AssertZeroConfigWrite -Body {
-        $avDir = Join-Path $env:TEMP 'ao-f5-av-upd'
-        New-Item -ItemType Directory -Force -Path $avDir | Out-Null
-        $avExe = Join-Path $avDir 'agent-onboard.exe'
-        Copy-Item -LiteralPath $script:ExeOld -Destination $avExe -Force
-        $avProc = Start-Process -FilePath $script:HelperExe -ArgumentList @('av-lock', '-dir', $avDir, '-duration', '60', '-hold-ms', '60', '-interval-ms', '30') -WindowStyle Hidden -PassThru
-        try {
-            $r = Invoke-BenchProcess -FilePath $avExe -Arguments @('update', '--manifest', "$($mock.HttpsBase)/update/manifest/0.2.99") -TimeoutSec 60
-            $ver = Invoke-BenchProcess -FilePath $avExe -Arguments @('version') -TimeoutSec 15
-            $ok = ($r.ExitCode -eq 0) -and ($ver.StdOut -match '0\.2\.99')
-            return @{ Status = $(if ($ok) { 'PASS' } else { 'WARN' }); ExitCode = $r.ExitCode; Summary = "selfupdate under AV lock ok=$ok"; Output = ($r.Combined + "`nVER:`n" + $ver.Combined) }
-        } finally {
-            try { if (-not $avProc.HasExited) { $avProc.Kill() } } catch {}
-        }
-    }
-
-    # 4. Simulated AV Quarantine (binary deleted after install -> doctor / reinstall must recover cleanly)
-    Invoke-BenchCase -CaseId 'f5-av-quarantine-recovery' -Suite 'f5' -Dimension 'antivirus-sim' -Target 'codex-cli' -AssertZeroConfigWrite -Body {
-        Reset-SandboxAppState
-        $r1 = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'codex-cli') -TimeoutSec 420
-        # Simulate AV silently deleting managed codex shims under agents\codex-cli\npm
-        $codexNpmDir = Join-Path $env:LOCALAPPDATA 'agent-onboard\agents\codex-cli\npm'
-        Get-ChildItem -Path $codexNpmDir -Filter 'codex*' -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
-        $rDoc = Invoke-BenchProcess -FilePath $exe -Arguments @('doctor', '--json', '--target', 'codex-cli') -TimeoutSec 45
-        $rReinstall = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'codex-cli') -TimeoutSec 420
-        $ok = ($r1.ExitCode -eq 0) -and ($rDoc.ExitCode -eq 0) -and ($rReinstall.ExitCode -eq 0)
-        return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $rReinstall.ExitCode; Summary = "quarantine recovery doctor=$($rDoc.ExitCode) reinstall=$($rReinstall.ExitCode)"; Output = ($rDoc.Combined + "`nREINSTALL:`n" + $rReinstall.Combined) }
-    }
-
-    # 5. Multi-Round End-to-End Lifecycle Soak (Idempotency, Latency Drift, Zero-Residual Check)
+    # 1. Multi-Round End-to-End Lifecycle Soak (run BEFORE destructive user/icacls/AV-lock cases so sandbox AppControl cannot taint soak runs)
     for ($round = 1; $round -le $soakRounds; $round++) {
         Reset-SandboxAppState
-        $pathBaseline = Get-UserPathValue
 
         Invoke-BenchCase -CaseId "f5-soak-r$round-full-lifecycle" -Suite 'f5' -Round $round -Dimension 'soak' -Target 'codex+claude' -Body {
             $steps = @()
@@ -173,6 +62,118 @@ Set-Content -LiteralPath '$stdResult' -Value (`$log -join "`n") -Encoding ASCII
             }
             return @{ Status = $(if ($allOk) { 'PASS' } else { 'FAIL' }); Summary = $summaryStr; Output = ($outParts -join "`n") }
         }
+    }
+
+    Reset-SandboxAppState
+
+    # 2. Create a genuine Non-Admin Standard User inside Windows Sandbox & run lifecycle under non-elevated credentials!
+    Invoke-BenchCase -CaseId 'f5-nonadmin-standard-user-lifecycle' -Suite 'f5' -Dimension 'permissions' -Target 'codex-cli' -Body {
+        $stdUser = 'ao_stduser'
+        $stdPass = 'BenchStd!2026#'
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            & net.exe user $stdUser $stdPass /add /y 2>&1 | Out-Null
+            # Ensure NOT in Administrators group (exit 2 / error 1377 when already not a member is expected)
+            & net.exe localgroup Administrators $stdUser /delete 2>&1 | Out-Null
+            & net.exe localgroup Users $stdUser /add 2>&1 | Out-Null
+        } finally {
+            $ErrorActionPreference = $prevEap
+        }
+
+        $sharedWork = 'C:\ao-std-work'
+        New-Item -ItemType Directory -Force -Path $sharedWork | Out-Null
+        & icacls.exe $sharedWork /grant "${stdUser}:(OI)(CI)F" /T 2>&1 | Out-Null
+        $stdExe = Join-Path $sharedWork 'agent-onboard.exe'
+        Copy-Item -LiteralPath $script:ExeMain -Destination $stdExe -Force
+
+        $stdScript = Join-Path $sharedWork 'run-std.ps1'
+        $stdResult = Join-Path $sharedWork 'std-result.txt'
+        $body = @"
+`$ErrorActionPreference = 'Stop'
+`$env:AGENT_ONBOARD_CLI = '1'
+`$env:AGENT_ONBOARD_API_KEY = '$($script:BenchSecretCodex)'
+`$log = @()
+`$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+`$log += "IS_ADMIN=`$isAdmin"
+& '$stdExe' doctor --json | Out-Null; `$log += "DOCTOR=`$LASTEXITCODE"
+& '$stdExe' install --target codex-cli 2>&1 | Out-Null; `$log += "INSTALL_CODEX=`$LASTEXITCODE"
+& '$stdExe' configure --target codex-cli --yes --base-url '$($mock.HttpBase)/mode/ok/v1' --model gpt-5.4 2>&1 | Out-Null; `$log += "CFG=`$LASTEXITCODE"
+& '$stdExe' verify --target codex-cli --base-url '$($mock.HttpBase)/mode/ok/v1' --model gpt-5.4 2>&1 | Out-Null; `$log += "VERIFY=`$LASTEXITCODE"
+& '$stdExe' uninstall --target codex-cli --yes 2>&1 | Out-Null; `$log += "UNINSTALL_CODEX=`$LASTEXITCODE"
+& '$stdExe' uninstall --target node --yes 2>&1 | Out-Null; `$log += "UNINSTALL_NODE=`$LASTEXITCODE"
+Set-Content -LiteralPath '$stdResult' -Value (`$log -join "`n") -Encoding ASCII
+"@
+        Set-Content -LiteralPath $stdScript -Value $body -Encoding ASCII
+
+        $secPass = ConvertTo-SecureString $stdPass -AsPlainText -Force
+        $cred = New-Object System.Management.Automation.PSCredential ($stdUser, $secPass)
+        $p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $stdScript) -Credential $cred -WorkingDirectory $sharedWork -Wait -PassThru -WindowStyle Hidden
+        $resText = if (Test-Path -LiteralPath $stdResult) { Get-Content -LiteralPath $stdResult -Raw } else { 'NO_RESULT_FILE' }
+        $ok = ($resText -match 'IS_ADMIN=False') -and ($resText -match 'DOCTOR=0') -and ($resText -match 'INSTALL_CODEX=0') -and ($resText -match 'CFG=0') -and ($resText -match 'VERIFY=0') -and ($resText -match 'UNINSTALL_CODEX=0') -and ($resText -match 'UNINSTALL_NODE=0')
+        return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $p.ExitCode; Summary = "stdUser non-admin lifecycle ok=$ok"; Output = $resText }
+    }
+
+    # 3. Read-only Binary Directory: self-update must report clear permission error (no silent crash)
+    Invoke-BenchCase -CaseId 'f5-readonly-dir-selfupdate' -Suite 'f5' -Dimension 'permissions' -Target 'self' -AssertZeroConfigWrite -Body {
+        $roDir = Join-Path $env:TEMP 'ao-f5-ro-bin'
+        New-Item -ItemType Directory -Force -Path $roDir | Out-Null
+        $roExe = Join-Path $roDir 'agent-onboard.exe'
+        Copy-Item -LiteralPath $script:ExeOld -Destination $roExe -Force
+        & icacls.exe $roDir /deny "${env:USERNAME}:(W,WD,AD)" 2>&1 | Out-Null
+        try {
+            $r = Invoke-BenchProcess -FilePath $roExe -Arguments @('update', '--manifest', "$($mock.HttpsBase)/update/manifest/0.2.99") -TimeoutSec 60
+            $noPanic = ($r.Combined -notmatch 'panic:|runtime error:')
+            $ok = ($r.ExitCode -ne 0) -and $noPanic
+            return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "readonly dir rejected cleanly=$ok exit=$($r.ExitCode)"; Output = $r.Combined }
+        } finally {
+            & icacls.exe $roDir /remove:d $env:USERNAME 2>&1 | Out-Null
+        }
+    }
+
+    # 4. Antivirus File-Lock Contention Simulation during install, self-update, and self-uninstall
+    Invoke-BenchCase -CaseId 'f5-av-lock-during-install-and-uninstall' -Suite 'f5' -Dimension 'antivirus-sim' -Target 'codex-cli' -AssertZeroConfigWrite -Body {
+        Reset-SandboxAppState
+        $appHome = Join-Path $env:LOCALAPPDATA 'agent-onboard'
+        New-Item -ItemType Directory -Force -Path $appHome | Out-Null
+        $avProc = Start-Process -FilePath $script:HelperExe -ArgumentList @('av-lock', '-dir', $appHome, '-duration', '300', '-hold-ms', '80', '-interval-ms', '30') -WindowStyle Hidden -PassThru
+        try {
+            $r1 = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'codex-cli') -TimeoutSec 420
+            $r2 = Invoke-BenchProcess -FilePath $exe -Arguments @('uninstall', '--target', 'codex-cli', '--yes') -TimeoutSec 120
+            $ok = ($r1.ExitCode -eq 0) -and ($r2.ExitCode -eq 0)
+            return @{ Status = $(if ($ok) { 'PASS' } else { 'WARN' }); ExitCode = $r2.ExitCode; Summary = "under AV lock: install=$($r1.ExitCode) uninstall=$($r2.ExitCode)"; Output = ("INSTALL:`n" + $r1.Combined + "`nUNINSTALL:`n" + $r2.Combined) }
+        } finally {
+            try { if (-not $avProc.HasExited) { $avProc.Kill() } } catch {}
+        }
+    }
+
+    Invoke-BenchCase -CaseId 'f5-av-lock-during-selfupdate' -Suite 'f5' -Dimension 'antivirus-sim' -Target 'self' -AssertZeroConfigWrite -Body {
+        $avDir = Join-Path $env:TEMP 'ao-f5-av-upd'
+        New-Item -ItemType Directory -Force -Path $avDir | Out-Null
+        $avExe = Join-Path $avDir 'agent-onboard.exe'
+        Copy-Item -LiteralPath $script:ExeOld -Destination $avExe -Force
+        $avProc = Start-Process -FilePath $script:HelperExe -ArgumentList @('av-lock', '-dir', $avDir, '-duration', '60', '-hold-ms', '60', '-interval-ms', '30') -WindowStyle Hidden -PassThru
+        try {
+            $r = Invoke-BenchProcess -FilePath $avExe -Arguments @('update', '--manifest', "$($mock.HttpsBase)/update/manifest/0.2.99") -TimeoutSec 60
+            $ver = Invoke-BenchProcess -FilePath $avExe -Arguments @('version') -TimeoutSec 15
+            $ok = ($r.ExitCode -eq 0) -and ($ver.StdOut -match '0\.2\.99')
+            return @{ Status = $(if ($ok) { 'PASS' } else { 'WARN' }); ExitCode = $r.ExitCode; Summary = "selfupdate under AV lock ok=$ok"; Output = ($r.Combined + "`nVER:`n" + $ver.Combined) }
+        } finally {
+            try { if (-not $avProc.HasExited) { $avProc.Kill() } } catch {}
+        }
+    }
+
+    # 5. Simulated AV Quarantine (binary deleted after install -> doctor / reinstall must recover cleanly)
+    Invoke-BenchCase -CaseId 'f5-av-quarantine-recovery' -Suite 'f5' -Dimension 'antivirus-sim' -Target 'codex-cli' -AssertZeroConfigWrite -Body {
+        Reset-SandboxAppState
+        $r1 = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'codex-cli') -TimeoutSec 420
+        # Simulate AV silently deleting managed codex shims under agents\codex-cli\npm
+        $codexNpmDir = Join-Path $env:LOCALAPPDATA 'agent-onboard\agents\codex-cli\npm'
+        Get-ChildItem -Path $codexNpmDir -Filter 'codex*' -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+        $rDoc = Invoke-BenchProcess -FilePath $exe -Arguments @('doctor', '--json', '--target', 'codex-cli') -TimeoutSec 45
+        $rReinstall = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'codex-cli') -TimeoutSec 420
+        $ok = ($r1.ExitCode -eq 0) -and ($rDoc.ExitCode -eq 0) -and ($rReinstall.ExitCode -eq 0)
+        return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $rReinstall.ExitCode; Summary = "quarantine recovery doctor=$($rDoc.ExitCode) reinstall=$($rReinstall.ExitCode)"; Output = ($rDoc.Combined + "`nREINSTALL:`n" + $rReinstall.Combined) }
     }
 } finally {
     try { if ($mock.Process -and -not $mock.Process.HasExited) { $mock.Process.Kill() } } catch {}

@@ -995,6 +995,15 @@ func (c *StoreAppInstaller) downloadAndInstallMSIX(ctx context.Context, mainPkg 
 				continue
 			}
 		}
+		// Never leave unverified/unreusable multi-hundred-MB packages on disk when retry cannot reuse them.
+		if !hasVersion || strings.TrimSpace(mainPkg.FileDigest) == "" {
+			_ = os.Remove(mainPath)
+			_ = os.Remove(mainPath + ".part")
+		}
+		for _, depPath := range depPaths {
+			_ = os.Remove(depPath)
+			_ = os.Remove(depPath + ".part")
+		}
 		return deployErr
 	}
 }

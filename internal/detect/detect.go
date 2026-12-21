@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	MinFreeDiskBytes   = 500 * 1024 * 1024
+	MinFreeDiskBytes   = 1536 * 1024 * 1024 // 1.5 GB threshold for doctor & CLI install preflight (Node + CLI ~730 MB + staging/cache)
 	MinNodeMajor       = 18
 	CheckNameNodeJS    = "Node.js"
 	ClockSkewThreshold = 5 * time.Minute
@@ -229,10 +229,10 @@ func RunHost(ctx context.Context, opts Options) *Report {
 			ID:     CheckIDDisk,
 			Name:   i18n.T("磁盘空间", "Disk Space"),
 			Status: StatusFail,
-			Detail: i18n.Tf("可用空间仅 %.0f MB，低于最低要求 500 MB。", "Only %.0f MB free, below the 500 MB minimum.", float64(free)/(1024*1024)),
+			Detail: i18n.Tf("可用空间仅 %.0f MB，低于最低要求 1.5 GB。", "Only %.0f MB free, below the 1.5 GB minimum.", float64(free)/(1024*1024)),
 			Fix: i18n.T(
-				"请清理当前用户目录所在磁盘，至少留出 500 MB 可用空间后重试。",
-				"Free at least 500 MB on the drive containing your user profile, then retry.",
+				"请清理当前用户目录所在磁盘，至少留出 1.5 GB 可用空间后重试。",
+				"Free at least 1.5 GB on the drive containing your user profile, then retry.",
 			),
 			Blocking: true,
 		})

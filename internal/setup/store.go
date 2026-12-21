@@ -109,7 +109,7 @@ func (r *Runner) installStoreAppComponent(ctx context.Context, componentID strin
 		if errors.Is(err, install.ErrElevationCanceled) {
 			ue := &ui.UserError{
 				Title: i18n.Tf("已取消 Windows 管理员授权，未完成 %s 安装/更新", "Windows administrator elevation canceled; %s install/update did not complete", displayName),
-				Cause: i18n.T("你在系统管理员权限确认窗口中点击了「取消」（安装包已保留在本地缓存，再次点击即可直接安装，无需重新下载）。", "You canceled the Windows administrator elevation prompt (the installer package is kept in local cache; click again to install immediately without re-downloading)."),
+				Cause: i18n.T("你在系统管理员权限确认窗口中点击了「取消」（支持服务端摘要校验的通道将复用本地缓存，否则重试时会重新下载校验）。", "You canceled the Windows administrator elevation prompt (channels with server-digest verification will reuse local cache; otherwise retrying will re-download and verify the package)."),
 				Err:   install.ErrElevationCanceled,
 			}
 			return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Detail: ue.Error()}, ue

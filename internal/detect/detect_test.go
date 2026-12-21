@@ -90,12 +90,22 @@ func TestRunHostHealthyBlockingClockSkewAndEnvAudit(t *testing.T) {
 		EnvAuditFn: func(string, string) EnvAudit {
 			return EnvAudit{System32InPath: true, AppHomeWritable: &falseVal}
 		},
-		FreeDiskFn: func(string) (uint64, error) { return 10 << 20, nil },
+		FreeDiskFn: func(string) (uint64, error) { return 1 << 30, nil }, // 1 GB < 1.5 GB minimum
 		LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
 	})
 	repBlock.PromoteMirrorFailureBlocking()
 	if !repBlock.HasBlockingFailure() || repBlock.MirrorReachable {
 		t.Fatalf("expected blocking failure when disk/writable/mirror fail: %+v", repBlock)
+	}
+	var diskItem *CheckItem
+	for i := range repBlock.Items {
+		if repBlock.Items[i].ID == CheckIDDisk {
+			diskItem = &repBlock.Items[i]
+			break
+		}
+	}
+	if diskItem == nil || diskItem.Status != StatusFail || !diskItem.Blocking || !strings.Contains(diskItem.Detail, "1.5 GB") {
+		t.Fatalf("expected 1 GB free disk to fail against 1.5 GB minimum, got %+v", diskItem)
 	}
 
 	// 3. TLS certificate clock skew places "系统时间" BEFORE "软件源网络"
