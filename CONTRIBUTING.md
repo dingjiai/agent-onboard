@@ -4,12 +4,9 @@ Thanks for contributing! This guide covers local development, repository layout,
 
 For ongoing engineering context and architecture rules, read these files first:
 - [AGENTS.md](AGENTS.md) — module responsibility matrix and commit gates
-- [HANDOFF.md](HANDOFF.md) — current checkpoint and open items
 - [docs/product-decisions.md](docs/product-decisions.md) — product decisions and non-goals
-- [docs/engineering-roadmap.md](docs/engineering-roadmap.md) — staged engineering roadmap
 - `.agents/rules/*.md` — orthogonal import boundaries (`internal/arch_boundary_test.go`), zero-trace testing hygiene, and `Engine` anti-bloat ratchets
 - [docs/source-maintenance.md](docs/source-maintenance.md) — upstream source health checks and multi-platform benchmark SOPs
-- `docs/audit/` — historical audits; [docs/architecture.md](docs/architecture.md) is archived/on hold
 
 ## Prerequisites
 

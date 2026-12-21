@@ -1,8 +1,6 @@
 # `agent-onboard` Repository Agent Guide
 
-For ongoing engineering work, start with [HANDOFF.md](HANDOFF.md) and check the current checkpoint in the [engineering roadmap](docs/engineering-roadmap.md) before choosing the next task.
-
-Before modifying code, follow all three repository-wide rule constitutions:
+Before modifying code, review [docs/product-decisions.md](docs/product-decisions.md) and follow all three repository-wide rule constitutions:
 - [`.agents/rules/architecture-decoupling.md`](.agents/rules/architecture-decoupling.md) — Orthogonal module boundaries, zero cross-boundary config writes, offline verbatim save, pure in-memory probing, and cross-platform isolation.
 - [`.agents/rules/testing-hygiene.md`](.agents/rules/testing-hygiene.md) — Host machine protection (`~/.codex`, `~/.claude`, `~/.claude.json`, `~/.gemini/config`, `~/.gemini/antigravity-cli`, `HKCU\Environment\Path`) and zero-trace cleanup.
 - [`.agents/rules/anti-bloat.md`](.agents/rules/anti-bloat.md) — Straightforward code over clever abstractions, Engine field/test freeze ratchets, and minimal diff discipline.
