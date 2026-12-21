@@ -898,11 +898,17 @@ func TestRunModelAuditSanitizesNonJSONErrorBeforeTruncateAndModel(t *testing.T) 
 		Protocol:   provider.ProtocolOpenAIResponses,
 		BaseURL:    srv.URL + "/v1",
 		APIKey:     customKey,
-		Model:      "gpt-5.4\x1b[32m-" + customKey,
+		Model:      "xai-grok-3-beta\x1b[32m-" + customKey,
 		HTTPClient: srv.Client(),
 	})
 	if err != nil {
 		t.Fatalf("RunModelAudit: %v", err)
+	}
+	if !strings.Contains(rep.Model, "xai-grok-3-beta") {
+		t.Fatalf("AuditReport.Model falsely redacted legitimate xai-* model prefix: %q", rep.Model)
+	}
+	if !strings.Contains(rep.AISummaryText, "xai-grok-3-beta") {
+		t.Fatalf("AISummaryText falsely redacted legitimate xai-* model prefix:\n%s", rep.AISummaryText)
 	}
 	for _, leaked := range []string{customKey[:16], envKey, "\x1b[", "\x1b]", "YWJj", "\r"} {
 		if strings.Contains(rep.Model, leaked) {

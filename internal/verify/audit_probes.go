@@ -549,7 +549,7 @@ func buildAISummaryText(rep *AuditReport, pelicanCurl, apiKey string) string {
 	fmt.Fprintf(&b, "%s\n", i18n.Tf(
 		"模型：%s | 协议：%s | 鉴权：%s | 端点：%s",
 		"Model: %s | Protocol: %s | Auth: %s | Endpoint: %s",
-		redact.ScrubLogText(redact.StripANSI(rep.Model), apiKey), rep.Protocol, rep.AuthMode, rep.Endpoint,
+		redact.Redact(redact.StripANSI(rep.Model), redact.CollectEnvSecrets(apiKey)...), rep.Protocol, rep.AuthMode, rep.Endpoint,
 	))
 	fmt.Fprintf(&b, "%s\n", i18n.Tf(
 		"网络握手：DNS %d ms / TCP %d ms / TLS %d ms（复用=%t）",

@@ -270,4 +270,39 @@ func TestNpmInstallStallDetectorFailsOverToNextRegistry(t *testing.T) {
 	if len(tried) != 2 || tried[0] != "stalled" || tried[1] != "healthy" {
 		t.Fatalf("tried registries = %v, want [stalled healthy]", tried)
 	}
+
+	// Verify non-monotonic cache size drop (e.g. cacache tmp cleanup) counts as progress and does not trigger false stall.
+	// Use a 120ms stall threshold for CI timer jitter resilience while running 8 * 25ms = 200ms below the initial 4096B peak.
+	npmStallTimeout = 120 * time.Millisecond
+	cacheDir := filepath.Join(appHome, "cache", "npm-cache")
+	dropInst := &NpmPackageInstaller{
+		AppHome:        appHome,
+		InstallDir:     ManagedInstallDir(appHome, "agents/codex-cli/npm"),
+		PackageName:    "@openai/codex",
+		BinaryName:     "codex",
+		DisplayNameStr: "Codex CLI",
+		AgentID:        "codex-cli",
+		NpmRegistries:  []string{"https://shrinking.example"},
+		PathStore:      &memTestPathStore{},
+		Runner: func(ctx context.Context, _ string, args []string, _ []string) (string, error) {
+			if strings.Contains(strings.Join(args, " "), "install -g") {
+				tmpBlob := filepath.Join(cacheDir, "tmp.bin")
+				for _, sz := range []int{4096, 3072, 3584, 2048, 2560, 1536, 1024, 512} {
+					if err := os.WriteFile(tmpBlob, make([]byte, sz), 0o600); err != nil {
+						return "", err
+					}
+					select {
+					case <-ctx.Done():
+						return "", ctx.Err()
+					case <-time.After(25 * time.Millisecond):
+					}
+				}
+				return "added 1 package", nil
+			}
+			return "codex-cli 0.175.0", nil
+		},
+	}
+	if err := dropInst.Install(context.Background()); err != nil {
+		t.Fatalf("non-monotonic disk progress must not trigger false stall kill, got err=%v", err)
+	}
 }

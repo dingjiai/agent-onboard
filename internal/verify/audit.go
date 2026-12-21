@@ -285,7 +285,7 @@ func RunModelAudit(ctx context.Context, opts AuditRunOptions) (*AuditReport, err
 		Protocol:        string(opts.Protocol),
 		Endpoint:        redact.ScrubLogText(endpoint, opts.APIKey),
 		AuthMode:        authStr,
-		Model:           redact.ScrubLogText(redact.StripANSI(opts.Model), opts.APIKey),
+		Model:           redact.Redact(redact.StripANSI(opts.Model), redact.CollectEnvSecrets(opts.APIKey)...),
 		TotalDurationMs: time.Since(auditStart).Milliseconds(),
 		Handshake:       step1.handshake,
 		Concurrency:     step1.metrics,

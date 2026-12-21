@@ -3957,4 +3957,33 @@ func TestGUIPolishAssetContracts(t *testing.T) {
 	if isUNCOrDevicePath(`C:\Users\demo`) {
 		t.Fatal("expected normal local path not treated as UNC/device path")
 	}
+
+	// 8. handleTestConfig preserves legitimate xai-* model IDs while stripping ANSI and exact secrets.
+	const secretKey = "sk-test-gui-model-exact-987654"
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = io.WriteString(w, `{"data":[{"id":"xai-grok-3-beta"},{"id":"bad-\u001b[31m`+secretKey+`"}]}`)
+		case "/v1/responses":
+			_, _ = io.WriteString(w, `{"id":"resp_1","output":[{"type":"message","content":[{"type":"output_text","text":"你好"}]}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer apiSrv.Close()
+	srv, _, _ := newTestGUIServer(t)
+	srv.eng.HTTPClient = apiSrv.Client()
+	body := `{"target_id":"codex-cli","base_url":"` + apiSrv.URL + `/v1","api_key":"` + secretKey + `","model":"xai-grok-3-beta"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/test", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.handleTestConfig(rec, req)
+	respStr := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(respStr, `"tested_model":"xai-grok-3-beta"`) || !strings.Contains(respStr, `"xai-grok-3-beta"`) {
+		t.Fatalf("handleTestConfig failed or mangled xai-grok-3-beta: %d %s", rec.Code, respStr)
+	}
+	if strings.Contains(respStr, secretKey) || strings.Contains(respStr, `\u001b[`) {
+		t.Fatalf("handleTestConfig leaked secret or ANSI in models: %s", respStr)
+	}
 }

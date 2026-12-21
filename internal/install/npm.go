@@ -377,7 +377,7 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 					case now := <-t.C:
 						cacheBytes := dirSizeBytes(npmCacheDir)
 						progressBytes := cacheBytes + dirSizeBytes(stageDir)
-						if progressBytes > lastProgressBytes {
+						if progressBytes != lastProgressBytes {
 							lastProgressBytes = progressBytes
 							lastProgressAt = now
 						}

@@ -1385,9 +1385,10 @@ func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		secrets := s.eng.UI.Secrets()
+		modelSecrets := redact.CollectEnvSecrets(secrets...)
 		scrubbedModels := make([]string, len(res.Models))
 		for i, m := range res.Models {
-			scrubbedModels[i] = redact.ScrubLogText(redact.StripANSI(m), secrets...)
+			scrubbedModels[i] = redact.Redact(redact.StripANSI(m), modelSecrets...)
 		}
 		writeJSON(rw, http.StatusOK, map[string]any{
 			"ok":               true,
@@ -1399,7 +1400,7 @@ func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
 			"auth_mode":        res.AuthMode,
 			"models":           scrubbedModels,
 			"model_count":      res.ModelCount,
-			"tested_model":     redact.ScrubLogText(redact.StripANSI(res.TestedModel), secrets...),
+			"tested_model":     redact.Redact(redact.StripANSI(res.TestedModel), modelSecrets...),
 			"reply_text":       redact.ScrubLogText(res.ReplyText, secrets...),
 			"latency_ms":       res.LatencyMs,
 			"chat_status_code": res.ChatStatusCode,

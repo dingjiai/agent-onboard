@@ -23,7 +23,7 @@ const (
 	MinNodeMajor       = 18
 	CheckNameNodeJS    = "Node.js"
 	ClockSkewThreshold = 5 * time.Minute
-	mirrorProbeTimeout = 8 * time.Second
+	mirrorProbeTimeout = 5 * time.Second
 	maxProbeAttempts   = 8
 
 	CheckIDOS                  = "os"
