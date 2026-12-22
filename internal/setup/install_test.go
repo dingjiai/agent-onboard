@@ -21,6 +21,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -500,7 +501,7 @@ func TestRunInstallPreflightSingleCallbackAndSaveFailureHonesty(t *testing.T) {
 			t.Fatalf("expected 1 npm install call, got %d", npmInstallCalls)
 		}
 
-		// Unblock state.json and retry: must detect already-installed latest copy and skip reinstall.
+		// Unblock state.json and retry: must detect already-installed latest copy, skip reinstall, and persist state.json.
 		if err := os.RemoveAll(stateBlocker); err != nil {
 			t.Fatal(err)
 		}
@@ -510,6 +511,10 @@ func TestRunInstallPreflightSingleCallbackAndSaveFailureHonesty(t *testing.T) {
 		}
 		if npmInstallCalls != 1 {
 			t.Fatalf("retry must not re-run npm install, got %d total calls", npmInstallCalls)
+		}
+		saved, sErr := state.Load(appHome, "")
+		if sErr != nil || !saved.HasManagedTarget(catalog.ComponentCodexCLI) {
+			t.Fatalf("expected retry to reconcile and persist managed codex-cli in state.json, err=%v targets=%+v", sErr, saved.Targets)
 		}
 	})
 }
@@ -657,5 +662,76 @@ func TestProgressLoggerHeartbeatSpeedSlowHintAndSelfUpdateWiring(t *testing.T) {
 	cfg.Progress(10*1024*1024, 10*1024*1024)
 	if !strings.Contains(out.String(), "100%") || !strings.Contains(out.String(), "MB/s") {
 		t.Fatalf("expected self-update progress output with 100%% and MB/s, got:\n%s", out.String())
+	}
+}
+
+func TestRetryAlreadyLatestReconcilesPathShimsAndState(t *testing.T) {
+	appHome := t.TempDir()
+	nodeDir := install.RuntimeDir(appHome, catalog.ComponentNode)
+	gitCmdDir, pwshDir := install.GitCmdDir(appHome), install.RuntimeDir(appHome, catalog.ComponentPwsh)
+	agySpec, _ := catalog.GetComponent(catalog.ComponentAntigravityCLI)
+	agyDir := install.ManagedInstallDir(appHome, agySpec.ManagedSubdir)
+
+	cmdShim := filepath.Join(appHome, "agents", "codex-cli", "npm", "codex.cmd")
+	if err := os.MkdirAll(filepath.Dir(cmdShim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cmdShim, []byte("@ECHO off\r\nSET \"_prog=node\"\r\n\"%_prog%\"  \"%~dp0\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	userPath := &memSetupPathStore{setErr: errors.New("registry locked")}
+	runner := &Runner{
+		AppHome: appHome, TargetOS: "windows", TargetArch: "amd64",
+		UI: ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard), PathStore: userPath,
+		ProxyOverride: &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect}, NodeMirrorBase: "https://node.test/",
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch {
+			case req.URL.Path == "/index.json":
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`[{"version":"v24.14.0","lts":"Krypton","files":["win-x64-zip"]}]`)), Request: req}, nil
+			case strings.HasSuffix(req.URL.Path, "/windows_amd64.json"):
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"version":"1.2.3","url":"https://storage.googleapis.com/agy/agy.exe","sha512":"` + strings.Repeat("a", 128) + `"}`)), Request: req}, nil
+			default:
+				t.Errorf("unexpected payload download during skip-reconcile: %s", req.URL)
+				return nil, context.Canceled
+			}
+		})},
+		ProbeComponentFn: func(_ context.Context, id string) ComponentProbe {
+			switch id {
+			case catalog.ComponentNode:
+				return ComponentProbe{Installed: true, Managed: true, Version: "24.14.0", Location: install.NodeBinaryPath(nodeDir, "windows")}
+			case catalog.ComponentGit:
+				return ComponentProbe{Installed: true, Managed: true, Version: catalog.PinnedGitVersion, Location: filepath.Join(gitCmdDir, "git.exe")}
+			case catalog.ComponentPwsh:
+				return ComponentProbe{Installed: true, Managed: true, Version: install.PinnedPwshVersion, Location: filepath.Join(pwshDir, "pwsh.exe")}
+			case catalog.ComponentAntigravityCLI:
+				return ComponentProbe{Installed: true, Managed: true, Version: "1.2.3", Location: filepath.Join(agyDir, "agy.exe")}
+			default:
+				return ComponentProbe{}
+			}
+		},
+	}
+
+	if res, err := runner.RunInstallSingleComponent(context.Background(), catalog.ComponentNode); err == nil || (len(res.Results) > 0 && res.Results[0].Success) {
+		t.Fatalf("expected blocked PATH on retry to report error, got res=%+v err=%v", res, err)
+	}
+	userPath.setErr = nil
+	for _, id := range []string{catalog.ComponentNode, catalog.ComponentGit, catalog.ComponentPwsh, catalog.ComponentAntigravityCLI} {
+		if res, err := runner.RunInstallSingleComponent(context.Background(), id); err != nil || len(res.Results) != 1 || !res.Results[0].Success || !res.Results[0].Skipped {
+			t.Fatalf("RunInstallSingleComponent(%s) = %+v, err=%v; want Success+Skipped", id, res, err)
+		}
+	}
+	if shimBytes, err := os.ReadFile(cmdShim); err != nil || !strings.Contains(string(shimBytes), "agent-onboard:managed-node") {
+		t.Fatalf("expected codex.cmd shim rebound to managed Node, got:\n%s", shimBytes)
+	}
+	for _, wantDir := range []string{nodeDir, gitCmdDir, pwshDir, agyDir} {
+		if !strings.Contains(strings.ToLower(userPath.val), strings.ToLower(wantDir)) {
+			t.Fatalf("expected user PATH %q to contain %q", userPath.val, wantDir)
+		}
+	}
+	saved, err := state.Load(appHome, "")
+	if err != nil || saved.Runtimes[catalog.ComponentNode] == nil || saved.Runtimes[catalog.ComponentNode].Version != "v24.14.0" ||
+		saved.Runtimes[catalog.ComponentGit] == nil || saved.Runtimes[catalog.ComponentPwsh] == nil || !saved.HasManagedTarget(catalog.ComponentAntigravityCLI) {
+		t.Fatalf("expected node/git/pwsh/agy recorded in state.json, err=%v runtimes=%+v targets=%+v", err, saved.Runtimes, saved.Targets)
 	}
 }

@@ -168,11 +168,21 @@ type runtimeRegistration struct {
 	PathStore   PathStore
 }
 
+// ReconcileManagedRuntime idempotently promotes pathDir in user PATH and persists runtime state.
+func ReconcileManagedRuntime(appHome, id, kind, label, installDir, pathDir, version string, st *state.State, ps PathStore) error {
+	return recordRuntimeInstallAndPath(runtimeRegistration{
+		AppHome: appHome, RuntimeID: id, InstallKind: kind, Label: label,
+		InstallDir: installDir, PathDir: pathDir, Version: strings.TrimSpace(version), State: st, PathStore: ps,
+	})
+}
+
 func recordRuntimeInstallAndPath(reg runtimeRegistration) error {
 	if reg.State != nil {
 		rt := reg.State.EnsureRuntime(reg.RuntimeID)
 		rt.InstallDir = reg.InstallDir
-		rt.Version = reg.Version
+		if v := strings.TrimSpace(reg.Version); v != "" {
+			rt.Version = v
+		}
 		if strings.TrimSpace(reg.InstallKind) != "" {
 			rt.InstallKind = strings.TrimSpace(reg.InstallKind)
 		}

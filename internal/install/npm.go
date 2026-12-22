@@ -630,7 +630,11 @@ func (n *NpmPackageInstaller) ReconcileManagedInstall(targetOS, detectedBinaryPa
 	if !strings.EqualFold(goos, "windows") {
 		binDir = filepath.Join(installDir, "bin")
 	} else if binName := strings.TrimSpace(n.BinaryName); binName != "" {
-		if err := n.fixWindowsShims(strings.TrimSpace(n.AppHome), installDir, binName, n.managedNodeDir()); err != nil {
+		managedNode := n.managedNodeDir()
+		if managedNode == "" && usingManagedNode && strings.TrimSpace(n.AppHome) != "" {
+			managedNode = RuntimeDir(n.AppHome, catalog.ComponentNode)
+		}
+		if err := n.fixWindowsShims(strings.TrimSpace(n.AppHome), installDir, binName, managedNode); err != nil {
 			return "", false, &ui.UserError{
 				Title: i18n.Tf("加固 %s 启动脚本失败", "Failed to harden %s launcher script", n.DisplayName()),
 				Cause: err.Error(),

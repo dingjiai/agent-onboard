@@ -265,32 +265,44 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 	}
 
 	if st != nil {
-		tg := st.EnsureTarget(catalog.ComponentAntigravityCLI)
-		tg.AuthScope = catalog.AuthScopeAntigravityCLI
-		tg.InstallKind = state.InstallKindNativeManifest
-		tg.ManagedInstall = true
-		tg.InstallDir = managedDir
-		tg.InstalledAt = time.Now().UTC()
+		st.EnsureTarget(catalog.ComponentAntigravityCLI).InstalledAt = time.Now().UTC()
 	}
+	if _, err := FinalizeManagedAntigravityCLI(opts.AppHome, st, opts.PathStore); err != nil {
+		return nil, err
+	}
+	return &AntigravityInstallResult{Version: manifest.Version, InstallDir: managedDir, BinaryPath: binPath}, nil
+}
 
-	pathStore := opts.PathStore
+// FinalizeManagedAntigravityCLI idempotently records managed agy state, promotes user PATH, and saves state.json.
+func FinalizeManagedAntigravityCLI(appHome string, st *state.State, pathStore PathStore) (string, error) {
+	spec, _ := catalog.GetComponent(catalog.ComponentAntigravityCLI)
+	managedDir := ManagedInstallDir(appHome, spec.ManagedSubdir)
+	if st != nil {
+		tg := st.EnsureTarget(catalog.ComponentAntigravityCLI)
+		tg.AuthScope, tg.InstallKind, tg.ManagedInstall, tg.InstallDir = catalog.AuthScopeAntigravityCLI, state.InstallKindNativeManifest, true, managedDir
+		if tg.InstalledAt.IsZero() {
+			tg.InstalledAt = time.Now().UTC()
+		}
+	}
 	if pathStore == nil {
 		pathStore = DefaultUserPathStore()
 	}
 	if _, err := PromoteUserPathEntries(pathStore, []string{managedDir}); err != nil {
-		if st != nil {
-			_ = state.Save(opts.AppHome, st)
+		if st != nil && strings.TrimSpace(appHome) != "" {
+			_ = state.Save(appHome, st)
 		}
-		return nil, fmt.Errorf(i18n.T("更新用户级 PATH 失败：%w", "failed to update user PATH: %w"), err)
+		return managedDir, fmt.Errorf(i18n.T("更新用户级 PATH 失败：%w", "failed to update user PATH: %w"), err)
 	}
 	if st != nil {
 		st.AddTargetPathEntry(catalog.ComponentAntigravityCLI, managedDir)
 		st.MarkTargetStep(catalog.ComponentAntigravityCLI, "install")
-		if err := state.Save(opts.AppHome, st); err != nil {
-			return nil, StateSaveAfterInstallErr("Antigravity CLI", err)
+		if strings.TrimSpace(appHome) != "" {
+			if err := state.Save(appHome, st); err != nil {
+				return managedDir, StateSaveAfterInstallErr("Antigravity CLI", err)
+			}
 		}
 	}
-	return &AntigravityInstallResult{Version: manifest.Version, InstallDir: managedDir, BinaryPath: binPath}, nil
+	return managedDir, nil
 }
 
 func downloadAndVerifySHA512(ctx context.Context, client *http.Client, rawURL, destPath, wantSHA512 string, progress download.ProgressFunc) error {

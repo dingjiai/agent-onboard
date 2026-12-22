@@ -288,21 +288,25 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 	}
 	_ = fsutil.RemoveStrictDescendant(paths.appHome, archivePath)
 
-	var rebindErr error
-	if spec.goos == "windows" {
-		rebindErr = RebindAllManagedNpmShims(paths.appHome, paths.runtimeDir)
-	}
+	return FinalizeManagedNode(paths.appHome, paths.runtimeDir, spec.goos, strings.TrimSpace(out), n.State, n.PathStore)
+}
 
+// FinalizeManagedNode idempotently rebinds Windows managed npm shims, promotes managed Node on user PATH, and saves state.json.
+func FinalizeManagedNode(appHome, runtimeDir, targetOS, version string, st *state.State, pathStore PathStore) error {
+	var rebindErr error
+	if strings.EqualFold(strings.TrimSpace(targetOS), "windows") {
+		rebindErr = RebindAllManagedNpmShims(appHome, runtimeDir)
+	}
 	regErr := recordRuntimeInstallAndPath(runtimeRegistration{
-		AppHome:     paths.appHome,
+		AppHome:     appHome,
 		RuntimeID:   "node",
 		InstallKind: state.InstallKindPortableZip,
 		Label:       "Node.js",
-		InstallDir:  paths.runtimeDir,
-		PathDir:     NodeBinDir(paths.runtimeDir, spec.goos),
-		Version:     strings.TrimSpace(out),
-		State:       n.State,
-		PathStore:   n.PathStore,
+		InstallDir:  runtimeDir,
+		PathDir:     NodeBinDir(runtimeDir, targetOS),
+		Version:     strings.TrimSpace(version),
+		State:       st,
+		PathStore:   pathStore,
 	})
 	if rebindErr != nil {
 		if regErr != nil {

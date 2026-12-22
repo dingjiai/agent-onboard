@@ -13,6 +13,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -221,6 +222,11 @@ func (r *Runner) installStandaloneNodeLocked(ctx context.Context) (ComponentInst
 			}
 			if checkErr == nil && targetVer != "" && !catalog.IsUpdateAvailable(node.Version, targetVer) {
 				ver := catalog.NormalizeVersion(node.Version)
+				managedDir := install.RuntimeDir(r.AppHome, catalog.ComponentNode)
+				if err := install.FinalizeManagedNode(r.AppHome, managedDir, targetOS, "v"+ver, st, r.userPathStore()); err != nil {
+					return ComponentInstallResult{ID: catalog.ComponentNode, DisplayName: "Node.js", Success: false, Detail: err.Error()}, err
+				}
+				r.warnNodeShadowing(install.NodeBinDir(managedDir, targetOS), r.machinePathStore(), r.userPathStore())
 				detail := i18n.Tf("已是最新版本（%s）", "Already up to date (%s)", ver)
 				r.UI.OK("Node.js: " + detail)
 				return ComponentInstallResult{ID: catalog.ComponentNode, DisplayName: "Node.js", Success: true, Skipped: true, Detail: detail}, nil
@@ -277,6 +283,11 @@ func (r *Runner) installAntigravityCLILocked(ctx context.Context) (ComponentInst
 		m, mErr := install.FetchAntigravityManifest(checkCtx, dlClient, "", r.targetOS(nil), r.targetArch(), isMusl)
 		cancel()
 		if mErr == nil && m != nil && !catalog.IsUpdateAvailable(beforePr.Version, m.Version) {
+			managedDir, fErr := install.FinalizeManagedAntigravityCLI(r.AppHome, st, r.userPathStore())
+			if fErr != nil {
+				return ComponentInstallResult{ID: catalog.ComponentAntigravityCLI, DisplayName: "Antigravity CLI", Success: false, Detail: fErr.Error()}, fErr
+			}
+			r.warnBinaryShadowing("agy", managedDir, r.machinePathStore(), r.userPathStore())
 			ver := catalog.NormalizeVersion(beforePr.Version)
 			detail := i18n.T("已是最新版本", "Already up to date")
 			if ver != "" {
@@ -293,7 +304,7 @@ func (r *Runner) installAntigravityCLILocked(ctx context.Context) (ComponentInst
 		TargetArch: r.targetArch(),
 		IsMusl:     isMusl,
 		HTTPClient: dlClient,
-		PathStore:  r.PathStore,
+		PathStore:  r.userPathStore(),
 		Progress: r.progressLoggerWithSlowHint(
 			i18n.T("Antigravity CLI 下载进度", "Antigravity CLI download progress"),
 			i18n.T("当前直连 Google 服务器下载较慢，如需加速可开启代理/VPN 后重试。", "Direct download from Google servers is slow; enable a proxy/VPN and retry for faster speeds."),
@@ -302,7 +313,7 @@ func (r *Runner) installAntigravityCLILocked(ctx context.Context) (ComponentInst
 	if err != nil {
 		return ComponentInstallResult{ID: catalog.ComponentAntigravityCLI, DisplayName: "Antigravity CLI", Success: false, Detail: err.Error()}, err
 	}
-	r.warnBinaryShadowing("agy", res.InstallDir, r.MachinePathStore, r.PathStore)
+	r.warnBinaryShadowing("agy", res.InstallDir, r.machinePathStore(), r.userPathStore())
 	detail := i18n.Tf("就绪（%s）", "Ready (%s)", res.Version)
 	r.UI.OK("Antigravity CLI: " + detail)
 	return ComponentInstallResult{ID: catalog.ComponentAntigravityCLI, DisplayName: "Antigravity CLI", Success: true, Detail: detail}, nil
@@ -321,9 +332,12 @@ func (r *Runner) installManagedGitLocked(ctx context.Context) (ComponentInstallR
 		}
 		if pr.Installed && pr.Managed &&
 			catalog.NormalizeVersion(pr.Version) == catalog.NormalizeVersion(catalog.PinnedGitVersion) {
-			ver := catalog.NormalizeVersion(pr.Version)
+			ver, gitDir, cmdDir := catalog.NormalizeVersion(pr.Version), install.RuntimeDir(r.AppHome, catalog.ComponentGit), install.GitCmdDir(r.AppHome)
+			if err := install.ReconcileManagedRuntime(r.AppHome, catalog.ComponentGit, state.InstallKindPortableGit, i18n.T("便携版 Git", "Portable Git"), gitDir, cmdDir, ver, st, r.userPathStore()); err != nil {
+				return ComponentInstallResult{ID: catalog.ComponentGit, DisplayName: "Git", Success: false, Detail: err.Error()}, err
+			}
 			detail := i18n.Tf("便携版 Git 已是最新版本（%s）", "Portable Git is already up to date (%s)", ver)
-			r.warnBinaryShadowing("git", install.GitCmdDir(r.AppHome), r.MachinePathStore, r.userPathStore())
+			r.warnBinaryShadowing("git", cmdDir, r.MachinePathStore, r.userPathStore())
 			r.UI.OK(detail)
 			return ComponentInstallResult{ID: catalog.ComponentGit, DisplayName: "Git", Success: true, Skipped: true, Detail: detail}, nil
 		}
@@ -362,9 +376,12 @@ func (r *Runner) installManagedPwshLocked(ctx context.Context) (ComponentInstall
 		}
 		if pr.Installed && pr.Managed &&
 			catalog.NormalizeVersion(pr.Version) == catalog.NormalizeVersion(install.PinnedPwshVersion) {
-			ver := catalog.NormalizeVersion(pr.Version)
+			ver, pwshDir := catalog.NormalizeVersion(pr.Version), install.RuntimeDir(r.AppHome, catalog.ComponentPwsh)
+			if err := install.ReconcileManagedRuntime(r.AppHome, catalog.ComponentPwsh, state.InstallKindPortableZip, "PowerShell 7", pwshDir, pwshDir, ver, st, r.userPathStore()); err != nil {
+				return ComponentInstallResult{ID: catalog.ComponentPwsh, DisplayName: "PowerShell 7", Success: false, Detail: err.Error()}, err
+			}
 			detail := i18n.Tf("便携版 PowerShell 7 已是最新版本（%s）", "Portable PowerShell 7 is already up to date (%s)", ver)
-			r.warnBinaryShadowing("pwsh", install.RuntimeDir(r.AppHome, "pwsh"), r.MachinePathStore, r.userPathStore())
+			r.warnBinaryShadowing("pwsh", pwshDir, r.MachinePathStore, r.userPathStore())
 			r.UI.OK(detail)
 			return ComponentInstallResult{ID: catalog.ComponentPwsh, DisplayName: "PowerShell 7", Success: true, Skipped: true, Detail: detail}, nil
 		}

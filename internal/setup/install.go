@@ -281,19 +281,6 @@ func (r *Runner) progressLoggerWithSlowHint(label, slowHint string) func(done, t
 	}
 }
 
-func (r *Runner) recordManagedRuntimePath(st *state.State, runtimeName, installDir, pathDir, version string, added []string) error {
-	rt := st.EnsureRuntime(runtimeName)
-	rt.InstallDir = installDir
-	if v := strings.TrimSpace(version); v != "" {
-		rt.Version = v
-	}
-	for _, p := range added {
-		st.AddRuntimePathEntry(runtimeName, p)
-	}
-	st.AddRuntimePathEntry(runtimeName, pathDir)
-	return state.Save(r.AppHome, st)
-}
-
 func (r *Runner) warnNodeShadowing(nodeDir string, machineStore, userStore install.PathStore) {
 	if shadow, shadowed := install.CheckPathShadowingForOS(r.targetOS(nil), "node", nodeDir, machineStore, userStore); shadowed {
 		r.UI.Warn(i18n.Tf(
@@ -590,20 +577,10 @@ func (r *Runner) installNpmTargetLocked(
 		} else {
 			usingManagedNode = managedNode
 			if managedNode && policy.manageNodeDep {
-				managedNodeBinDir := install.NodeBinDir(managedNodeDir, targetOS)
-				added, addErr := install.PromoteUserPathEntries(userStore, []string{managedNodeBinDir})
-				if addErr != nil {
-					return rep, det, "", false, &ui.UserError{
-						Title: i18n.T("恢复托管 Node.js 用户 PATH 失败", "Failed to restore managed Node.js user PATH"),
-						Cause: addErr.Error(),
-						Fix:   []string{i18n.T("请手动将目录加入当前用户 PATH：", "Add this directory to your user PATH manually: ") + managedNodeBinDir},
-						Err:   addErr,
-					}
-				}
-				if err := r.recordManagedRuntimePath(st, catalog.ComponentNode, managedNodeDir, managedNodeBinDir, rep.NodeVersion, added); err != nil {
+				if err := install.FinalizeManagedNode(r.AppHome, managedNodeDir, targetOS, rep.NodeVersion, st, userStore); err != nil {
 					return rep, det, "", false, err
 				}
-				r.warnNodeShadowing(managedNodeBinDir, machineStore, userStore)
+				r.warnNodeShadowing(install.NodeBinDir(managedNodeDir, targetOS), machineStore, userStore)
 			}
 			r.UI.OK(i18n.T("复用本机已有的 Node.js：", "Reusing existing Node.js: ") + rep.NodeVersion)
 		}
@@ -623,6 +600,7 @@ func (r *Runner) installNpmTargetLocked(
 		return rep, det, detail, true, nil
 	}
 
+	var skippedDetail string
 	alreadyLoggedUpToDate := false
 	if det.Installed && !det.NeedsInstall && strings.TrimSpace(meta.NpmPackage) != "" {
 		if managedAgentDir != "" && fsutil.IsSameOrDescendant(managedAgentDir, det.Location) {
@@ -635,18 +613,17 @@ func (r *Runner) installNpmTargetLocked(
 				return rep, det, i18n.T("已增量更新至 ", "Updated to ") + item.RemoteVersion, false, nil
 			}
 			if !item.Available {
+				alreadyLoggedUpToDate = item.Error == nil
 				if !policy.bestEffortCLIUpdate {
 					ver := catalog.NormalizeVersion(item.CurrentVersion)
 					if ver == "" {
 						ver = catalog.NormalizeVersion(det.Version)
 					}
-					detail := i18n.T("已是最新版本", "Already up to date")
+					skippedDetail = i18n.T("已是最新版本", "Already up to date")
 					if ver != "" {
-						detail = i18n.Tf("已是最新版本（%s）", "Already up to date (%s)", ver)
+						skippedDetail = i18n.Tf("已是最新版本（%s）", "Already up to date (%s)", ver)
 					}
-					return rep, det, detail, true, nil
 				}
-				alreadyLoggedUpToDate = item.Error == nil
 			}
 		}
 	}
@@ -730,11 +707,16 @@ func (r *Runner) installNpmTargetLocked(
 
 	st.MarkStep("install")
 	st.MarkTargetStep(meta.ID, "install")
-	if err := state.Save(r.AppHome, st); err != nil {
-		if needInstall {
-			return rep, det, "", false, install.StateSaveAfterInstallErr(meta.DisplayName, err)
+	if strings.TrimSpace(r.AppHome) != "" {
+		if err := state.Save(r.AppHome, st); err != nil {
+			if needInstall || skippedDetail != "" {
+				return rep, det, "", false, install.StateSaveAfterInstallErr(meta.DisplayName, err)
+			}
+			return rep, det, "", false, err
 		}
-		return rep, det, "", false, err
+	}
+	if skippedDetail != "" {
+		return rep, det, skippedDetail, true, nil
 	}
 
 	detail := i18n.T("安装并自检通过", "Installed and verified")

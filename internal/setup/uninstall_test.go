@@ -25,10 +25,19 @@ func TestUninstallManagedStoreAppAllowlist(t *testing.T) {
 	}
 }
 
-type memSetupPathStore struct{ val string }
+type memSetupPathStore struct {
+	val    string
+	setErr error
+}
 
 func (m *memSetupPathStore) Get() (string, error) { return m.val, nil }
-func (m *memSetupPathStore) Set(v string) error   { m.val = v; return nil }
+func (m *memSetupPathStore) Set(v string) error {
+	if m.setErr != nil {
+		return m.setErr
+	}
+	m.val = v
+	return nil
+}
 
 func TestUninstallNilStateCleansDiskWithoutOverwritingStateJSON(t *testing.T) {
 	appHome := t.TempDir()
