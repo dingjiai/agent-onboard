@@ -217,6 +217,8 @@ body[data-busy="true"] .busy-bar::after { animation: aoProgressSlide 1.35s cubic
 .dialog-close-btn:hover:not(:disabled) { background: var(--accent); color: var(--foreground); }
 .dialog-close-btn:disabled { opacity: .4; cursor: default; pointer-events: none; }
 .comp-min-warn { margin-top: 4px; padding: 5px 8px; border-radius: var(--radius-md); background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn); font-size: 12px; line-height: 1.4; }
+.comp-history-btn { margin-right: auto; }
+.comp-ver-select { margin-top: 4px; height: 28px; font-size: 12px; font-family: var(--font-mono); }
 .tier-tag { font-size: 11px; font-weight: 400; padding: 0 5px; border-radius: 4px; border: 1px solid var(--border); color: var(--muted-foreground); background: var(--muted); }
 .compact-card { flex-shrink: 0; gap: 7px; padding: 10px 14px; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 1px 2px rgb(15 23 42 / 0.04), 0 2px 6px -2px rgb(15 23 42 / 0.03); }
 .compact-card > header { align-items: center; }

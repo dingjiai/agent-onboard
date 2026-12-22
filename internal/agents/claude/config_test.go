@@ -267,10 +267,10 @@ func TestClaudePresetsDottedWorkspaceAndLocaleDefault(t *testing.T) {
 	w := NewClaudeWriter(home)
 	w.StatePath = statePath
 
-	// DefaultRules has 10 curated presets (9 default/locale-gated + 1 default-off permissions.defaultMode).
+	// DefaultRules has 11 curated presets (9 default/locale-gated + 2 default-off: permissions.defaultMode, disableAutoUpdater).
 	items := w.PresetItems("windows", "zh-CN", nil)
-	if len(items) != 10 {
-		t.Fatalf("expected 10 Claude presets, got %d", len(items))
+	if len(items) != 11 {
+		t.Fatalf("expected 11 Claude presets, got %d", len(items))
 	}
 	byKey := map[string]config.PresetItem{}
 	for _, it := range items {
@@ -284,6 +284,9 @@ func TestClaudePresetsDottedWorkspaceAndLocaleDefault(t *testing.T) {
 	}
 	if byKey["permissions.defaultMode"].DefaultOn || byKey["permissions.defaultMode"].Value != "" {
 		t.Fatalf("expected permissions.defaultMode default-off, got %+v", byKey["permissions.defaultMode"])
+	}
+	if byKey["disableAutoUpdater"].DefaultOn || byKey["disableAutoUpdater"].Enabled {
+		t.Fatalf("expected disableAutoUpdater default-off, got %+v", byKey["disableAutoUpdater"])
 	}
 	if len(byKey["theme"].Options) != 7 {
 		t.Fatalf("expected 7 official Claude theme options, got %d", len(byKey["theme"].Options))
@@ -515,6 +518,9 @@ func TestClaudeFourSlotModelMappingFallbackAndCollapse(t *testing.T) {
 		if v, ok, _ := config.GetMapPath(obj1, []string{"env", "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"}); !ok || v != "1" {
 			t.Fatalf("expected gatewayModelDiscovery=1 applied, got (%v, %v): %s", v, ok, string(raw1))
 		}
+		if _, ok, _ := config.GetMapPath(obj1, []string{"env", "DISABLE_AUTOUPDATER"}); ok {
+			t.Fatalf("DefaultOff disableAutoUpdater must not be written by default: %s", string(raw1))
+		}
 
 		// Retract gatewayModelDiscovery -> removes key and prunes empty env map.
 		if _, err := w.ApplyPresets(config.PresetSyncOptions{
@@ -528,6 +534,32 @@ func TestClaudeFourSlotModelMappingFallbackAndCollapse(t *testing.T) {
 		obj2, _ := config.ParseJSONObject(raw2, settingsFileName)
 		if _, hasEnv := obj2["env"]; hasEnv {
 			t.Fatalf("expected empty env pruned after retracting gatewayModelDiscovery, got %+v", obj2)
+		}
+
+		// Explicitly enabling disableAutoUpdater writes env.DISABLE_AUTOUPDATER="1", and unchecking retracts it.
+		resOn, err := w.ApplyPresets(config.PresetSyncOptions{
+			TargetOS: "windows", Locale: "zh-CN", Explicit: true,
+			Prefs: map[string]bool{"gatewayModelDiscovery": false, "disableAutoUpdater": true},
+		})
+		if err != nil {
+			t.Fatalf("ApplyPresets enable disableAutoUpdater: %v", err)
+		}
+		rawOn, _ := os.ReadFile(filepath.Join(home, settingsFileName))
+		objOn, _ := config.ParseJSONObject(rawOn, settingsFileName)
+		if v, ok, _ := config.GetMapPath(objOn, []string{"env", "DISABLE_AUTOUPDATER"}); !ok || v != "1" {
+			t.Fatalf("expected DISABLE_AUTOUPDATER=1 when enabled, got (%v, %v): %s", v, ok, string(rawOn))
+		}
+		if _, err := w.ApplyPresets(config.PresetSyncOptions{
+			TargetOS: "windows", Locale: "zh-CN", Explicit: true,
+			Prefs:   map[string]bool{"gatewayModelDiscovery": false, "disableAutoUpdater": false},
+			Managed: resOn.ManagedPresets,
+		}); err != nil {
+			t.Fatalf("ApplyPresets retract disableAutoUpdater: %v", err)
+		}
+		rawOff, _ := os.ReadFile(filepath.Join(home, settingsFileName))
+		objOff, _ := config.ParseJSONObject(rawOff, settingsFileName)
+		if _, ok, _ := config.GetMapPath(objOff, []string{"env", "DISABLE_AUTOUPDATER"}); ok {
+			t.Fatalf("expected DISABLE_AUTOUPDATER retracted when disabled, got %+v", objOff)
 		}
 	})
 }

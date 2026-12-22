@@ -63,6 +63,19 @@ func (r *Runner) RunInstallExternalTakeover(ctx context.Context, componentID, lo
 	})
 }
 
+// RunInstallComponentVersion installs a specific historical version for a supported npm CLI
+// component without auto-mutating Node.js.
+func (r *Runner) RunInstallComponentVersion(ctx context.Context, componentID, targetVersion string, takeover *ComponentProbe) (*InstallComponentsResult, error) {
+	cleanVer, err := validateVersionTarget(componentID, targetVersion)
+	if err != nil {
+		return &InstallComponentsResult{}, err
+	}
+	return r.runInstallComponentsWithPolicy(ctx, []string{catalog.ResolveAlias(componentID)}, npmInstallPolicy{
+		targetVersion: cleanVer,
+		takeover:      takeover,
+	})
+}
+
 // RunInstallComponents installs or updates the selected component IDs under one instance lock.
 func (r *Runner) RunInstallComponents(ctx context.Context, componentIDs []string) (*InstallComponentsResult, error) {
 	return r.runInstallComponentsWithPolicy(ctx, componentIDs, npmInstallPolicy{})

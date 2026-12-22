@@ -568,6 +568,34 @@ func (r *Runner) CheckComponentUpdatesOnly(ctx context.Context, components map[s
 	return r.fetchComponentUpdatesConcurrent(ctx, components, detailID, nil)
 }
 
+// ListComponentVersions queries recent installable versions for a supported npm CLI component.
+// Strictly read-only: performs no disk writes and is only called on demand.
+func (r *Runner) ListComponentVersions(ctx context.Context, componentID string, limit int) ([]install.NpmVersionInfo, error) {
+	spec, ok := catalog.GetComponent(componentID)
+	if !ok || !spec.SupportsVersionHistory() {
+		return nil, &ui.UserError{
+			Title: i18n.T("该组件暂不支持查看历史版本", "Version history is not supported for this component"),
+			Cause: i18n.T("当前仅支持为 Codex CLI 与 Claude Code CLI 查询并安装历史版本。", "Version history is currently supported for Codex CLI and Claude Code CLI only."),
+		}
+	}
+	proxyCfg := r.resolveProxy(ctx)
+	client := r.httpClientFor(0, proxyCfg)
+	if r.HTTPClient == nil {
+		defer client.CloseIdleConnections()
+	}
+	registries := r.resolvedNpmRegistries(ctx, client, proxyCfg)
+	versions, _, err := install.FetchNpmVersions(ctx, client, registries, spec.NpmPackage, limit)
+	if err != nil {
+		return nil, &ui.UserError{
+			Title: i18n.Tf("获取 %s 历史版本列表失败", "Failed to load version history for %s", spec.DisplayName),
+			Cause: err.Error(),
+			Fix:   []string{i18n.T("请检查网络连接或稍后重试。", "Check your network connection and try again.")},
+			Err:   err,
+		}
+	}
+	return versions, nil
+}
+
 func compareComponentToLatest(c ComponentStatus, latestVer string) (int, bool) {
 	rem, okRem := catalog.ParseVersion(latestVer)
 	if !okRem {

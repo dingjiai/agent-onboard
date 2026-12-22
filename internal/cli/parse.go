@@ -85,7 +85,13 @@ var subcmdSpecs = map[string]subcmdSpec{
 	},
 	"install": {
 		kind: CommandInstall, diagOnErr: true, excess: excessArgsSubcommand,
-		finalize: func(inv *Invocation) { inv.Install.Agent = inv.Agent },
+		bind: func(fs *flag.FlagSet, inv *Invocation) {
+			fs.StringVar(&inv.Install.Version, "version", "", "")
+		},
+		finalize: func(inv *Invocation) {
+			inv.Install.Agent = inv.Agent
+			inv.Install.Version = strings.TrimSpace(inv.Install.Version)
+		},
 	},
 	"configure": {
 		kind: CommandConfigure, diagOnErr: true, excess: excessArgsConfigure,

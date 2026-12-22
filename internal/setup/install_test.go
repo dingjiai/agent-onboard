@@ -735,3 +735,80 @@ func TestRetryAlreadyLatestReconcilesPathShimsAndState(t *testing.T) {
 		t.Fatalf("expected node/git/pwsh/agy recorded in state.json, err=%v runtimes=%+v targets=%+v", err, saved.Runtimes, saved.Targets)
 	}
 }
+
+func TestRunInstallComponentVersionDowngradeAndTakeover(t *testing.T) {
+	appHome := t.TempDir()
+	nodeDir := install.RuntimeDir(appHome, catalog.ComponentNode)
+	if err := os.MkdirAll(nodeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "npm"), []byte("stub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	managedCodexBin := filepath.Join(install.ManagedInstallDir(appHome, catalog.CodexCLIManagedSubdir), "codex.cmd")
+	extCodexBin := filepath.Join(t.TempDir(), "global", "codex.cmd")
+
+	var curDet *agent.DetectResult
+	var installedSpec string
+
+	newRunner := func() *Runner {
+		return &Runner{
+			AppHome:       appHome,
+			TargetOS:      "windows",
+			TargetArch:    "amd64",
+			UI:            ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+			Registry:      agent.NewRegistry(codex.NewCLI(), codex.NewApp(), claude.NewCLI()),
+			PathStore:     &memSetupPathStore{},
+			ProxyOverride: &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect},
+			NpmRegistry:   "https://npm.test",
+			CmdRunner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+				if len(args) > 0 && args[0] == "--version" {
+					return "codex-cli 0.172.0", nil
+				}
+				installedSpec = strings.Join(args, " ")
+				return "added 1 package", nil
+			},
+			PreflightFn: func(context.Context, string, bool) (*detect.Report, map[string]*agent.DetectResult, error) {
+				cp := *curDet
+				rep := &detect.Report{
+					OS:          detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Supported: true},
+					NodeFound:   true,
+					NodeVersion: "v22.14.0",
+				}
+				return rep, map[string]*agent.DetectResult{catalog.ComponentCodexCLI: &cp}, nil
+			},
+		}
+	}
+
+	if _, err := newRunner().RunInstallComponentVersion(context.Background(), catalog.ComponentCodexApp, "0.172.0", nil); err == nil {
+		t.Fatal("expected codex-app to reject historical version install")
+	}
+	if _, err := newRunner().RunInstallComponentVersion(context.Background(), catalog.ComponentCodexCLI, "not-a-ver", nil); err == nil {
+		t.Fatal("expected invalid version to be rejected")
+	}
+
+	// Managed downgrade 0.180.0 -> 0.172.0 flows through adapter.Install -> InstallVersion.
+	curDet = &agent.DetectResult{TargetID: catalog.ComponentCodexCLI, Installed: true, Managed: true, Version: "0.180.0", Location: managedCodexBin}
+	res, err := newRunner().RunInstallComponentVersion(context.Background(), catalog.ComponentCodexCLI, "0.172.0", nil)
+	if err != nil || len(res.Results) != 1 || !res.Results[0].Success || res.Results[0].Skipped || !strings.Contains(installedSpec, "@openai/codex@0.172.0") {
+		t.Fatalf("downgrade failed: res=%+v err=%v spec=%q", res, err, installedSpec)
+	}
+
+	// Same managed version short-circuits as Skipped.
+	installedSpec = ""
+	curDet.Version = "0.172.0"
+	res, err = newRunner().RunInstallComponentVersion(context.Background(), catalog.ComponentCodexCLI, "0.172.0", nil)
+	if err != nil || len(res.Results) != 1 || !res.Results[0].Skipped || installedSpec != "" {
+		t.Fatalf("expected same-version skip, got res=%+v err=%v spec=%q", res, err, installedSpec)
+	}
+
+	// External copy refuses without takeover and succeeds with explicit takeover.
+	curDet = &agent.DetectResult{TargetID: catalog.ComponentCodexCLI, Installed: true, Managed: false, Version: "0.180.0", Location: extCodexBin}
+	if _, err := newRunner().RunInstallComponentVersion(context.Background(), catalog.ComponentCodexCLI, "0.172.0", nil); err == nil {
+		t.Fatal("expected external copy without takeover to be refused")
+	}
+	res, err = newRunner().RunInstallComponentVersion(context.Background(), catalog.ComponentCodexCLI, "0.172.0", &ComponentProbe{Location: extCodexBin, Version: "0.180.0"})
+	if err != nil || len(res.Results) != 1 || !res.Results[0].Success {
+		t.Fatalf("expected external takeover version install to succeed, got res=%+v err=%v", res, err)
+	}
+}

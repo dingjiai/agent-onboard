@@ -53,6 +53,7 @@ type RuntimeDeps struct {
 	NpmRegistries        []string
 	TargetOS             string
 	TargetArch           string
+	TargetVersion        string
 	UsingManagedNode     bool
 	HTTPClient           *http.Client
 	ProxyConfig          *netutil.ProxyConfig

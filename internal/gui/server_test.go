@@ -3103,8 +3103,8 @@ func TestGUIClaudeModelSlotsRoundTrip(t *testing.T) {
 	if tg.SavedProfile == nil || tg.SavedProfile.HaikuModel != "glm-4-flash" {
 		t.Fatalf("inspect claude saved_profile mismatch: %+v", tg.SavedProfile)
 	}
-	if len(tg.Presets) != 10 {
-		t.Fatalf("expected 10 Claude presets in /api/inspect, got %d", len(tg.Presets))
+	if len(tg.Presets) != 11 {
+		t.Fatalf("expected 11 Claude presets in /api/inspect, got %d", len(tg.Presets))
 	}
 }
 
@@ -3985,5 +3985,54 @@ func TestGUIPolishAssetContracts(t *testing.T) {
 	}
 	if strings.Contains(respStr, secretKey) || strings.Contains(respStr, `\u001b[`) {
 		t.Fatalf("handleTestConfig leaked secret or ANSI in models: %s", respStr)
+	}
+}
+
+func TestGUIVersionsEndpointAndVersionInstallValidation(t *testing.T) {
+	npmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/@openai/codex" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"dist-tags":{"latest":"0.180.0"},"versions":{"0.172.0":{"version":"0.172.0","engines":{"node":">=20.0.0"}},"0.180.0":{"version":"0.180.0"}}}`)
+	}))
+	defer npmSrv.Close()
+
+	srv, _, _ := newTestGUIServer(t)
+	srv.eng.NpmRegistry = npmSrv.URL
+	srv.eng.HTTPClient = npmSrv.Client()
+
+	// 1. Supported npm CLI returns sorted version list.
+	req := httptest.NewRequest(http.MethodGet, "/api/versions?component_id=codex", nil)
+	rec := httptest.NewRecorder()
+	srv.handleVersions(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"0.180.0"`) || !strings.Contains(rec.Body.String(), `"0.172.0"`) {
+		t.Fatalf("GET /api/versions?component_id=codex unexpected response: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Unsupported component returns ok=false with clear error.
+	reqApp := httptest.NewRequest(http.MethodGet, "/api/versions?component_id=codex-app", nil)
+	recApp := httptest.NewRecorder()
+	srv.handleVersions(recApp, reqApp)
+	if recApp.Code != http.StatusOK || !strings.Contains(recApp.Body.String(), `"ok":false`) {
+		t.Fatalf("expected unsupported component to return ok=false: %d %s", recApp.Code, recApp.Body.String())
+	}
+
+	// 3. Batch /api/install with version must be rejected with 400.
+	reqBad := httptest.NewRequest(http.MethodPost, "/api/install", strings.NewReader(`{"target_id":"codex-cli","component_ids":["codex-cli"],"inventory_id":1,"version":"0.172.0"}`))
+	reqBad.Header.Set("Content-Type", "application/json")
+	recBad := httptest.NewRecorder()
+	srv.handleInstall(recBad, reqBad)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for batch install with version, got %d %s", recBad.Code, recBad.Body.String())
+	}
+
+	// 4. Embedded HTML includes inline version selector and bottom-left history button (zero extra dialogs).
+	htmlStr := string(indexHTML)
+	for _, want := range []string{`id="btnCompDetailVersions"`, `id="selCompHistoryVer"`} {
+		if !strings.Contains(htmlStr, want) {
+			t.Fatalf("index.html missing %s", want)
+		}
 	}
 }

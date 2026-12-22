@@ -56,6 +56,7 @@ type (
 	InstalledEnvItem        = inspect.InstalledEnvItem
 	DeviceSummary           = inspect.DeviceSummary
 	ComponentUpdateInfo     = inspect.ComponentUpdateInfo
+	NpmVersionInfo          = install.NpmVersionInfo
 	InstallOptions          = setup.InstallOptions
 	ComponentProbe          = setup.ComponentProbe
 	ComponentInstallResult  = setup.ComponentInstallResult
@@ -587,6 +588,13 @@ func (e *Engine) CheckComponentUpdatesOnly(ctx context.Context, components map[s
 	}
 	return e.inspectRunner().CheckComponentUpdatesOnly(ctx, components, detailID)
 }
+func (e *Engine) ListComponentVersions(ctx context.Context, componentID string, limit int) (res []NpmVersionInfo, err error) {
+	err = e.withDefaults(func() error {
+		res, err = e.inspectRunner().ListComponentVersions(ctx, componentID, limit)
+		return err
+	})
+	return
+}
 func (e *Engine) RenderDeviceSummary(s *DeviceSummary, showAdvanced bool) {
 	e.inspectRunner().RenderDeviceSummary(s, showAdvanced)
 }
@@ -599,7 +607,14 @@ func (e *Engine) RunInstallWithOptions(ctx context.Context, opts InstallOptions)
 	if err != nil {
 		return nil, err
 	}
-	return e.setupRunner().RunInstallWithOptions(ctx, a)
+	return e.setupRunner().RunInstallWithVersion(ctx, a, opts.Version)
+}
+func (e *Engine) RunInstallComponentVersion(ctx context.Context, id, targetVersion string, takeover *ComponentProbe) (res *InstallComponentsResult, err error) {
+	err = e.withDefaults(func() error {
+		res, err = e.setupRunner().RunInstallComponentVersion(ctx, id, targetVersion, takeover)
+		return err
+	})
+	return
 }
 func (e *Engine) RunInstallTarget(ctx context.Context, targetID string) (res *InstallComponentsResult, err error) {
 	err = e.withDefaults(func() error {

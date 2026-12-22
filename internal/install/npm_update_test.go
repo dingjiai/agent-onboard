@@ -394,3 +394,46 @@ func TestDirSizeBytesTracksOpenFileAndFailoverCleansCacacheTmp(t *testing.T) {
 		t.Fatal("expected _cacache/content-v2 to be preserved across registry failover")
 	}
 }
+
+func TestValidateNpmVersionAndFetchNpmVersions(t *testing.T) {
+	if got, err := ValidateNpmVersion(" v0.172.0 "); err != nil || got != "0.172.0" {
+		t.Fatalf("ValidateNpmVersion(v0.172.0) = (%q, %v), want 0.172.0", got, err)
+	}
+	for _, bad := range []string{"", "latest", "0.172", "0.172.0+meta", "../etc"} {
+		if _, err := ValidateNpmVersion(bad); err == nil {
+			t.Fatalf("expected ValidateNpmVersion(%q) to fail", bad)
+		}
+	}
+
+	var sawAccept string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/@openai/codex" {
+			http.NotFound(w, r)
+			return
+		}
+		sawAccept = r.Header.Get("Accept")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"dist-tags":{"latest":"0.180.0"},
+			"versions":{
+				"0.170.0":{"version":"0.170.0","engines":{"node":">=18.0.0"}},
+				"0.171.0":{"version":"0.171.0","deprecated":"broken release"},
+				"0.175.0-alpha.1":{"version":"0.175.0-alpha.1"},
+				"0.172.0":{"version":"0.172.0","engines":{"node":">=20.0.0"}},
+				"0.180.0":{"version":"0.180.0","engines":{"node":">=22.0.0"},"deprecated":false}
+			}
+		}`))
+	}))
+	defer srv.Close()
+
+	versions, reg, err := FetchNpmVersions(context.Background(), srv.Client(), []string{srv.URL}, "@openai/codex", 2)
+	if err != nil {
+		t.Fatalf("FetchNpmVersions failed: %v", err)
+	}
+	if reg != srv.URL || !strings.Contains(sawAccept, "application/vnd.npm.install-v1+json") {
+		t.Fatalf("unexpected reg=%q accept=%q", reg, sawAccept)
+	}
+	if len(versions) != 2 || versions[0].Version != "0.180.0" || !versions[0].IsLatest || versions[1].Version != "0.172.0" {
+		t.Fatalf("unexpected versions=%+v", versions)
+	}
+}

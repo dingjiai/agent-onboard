@@ -395,7 +395,7 @@
       if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnCloseLog', 'btnOpenSettings', 'btnOpenGitHub', 'btnNetStatus', 'btnBackMain', 'btnCloseDiag', 'btnCopyRegCmd', 'btnCloseOpWarn', 'btnAuditZoom', 'btnCloseAudit', 'btnAuditCancel'].includes(b.id)) return;
       b.disabled = locked;
     });
-    ['inpBaseURL', 'inpAPIKey', 'inpModel', 'inpOpusModel', 'inpSonnetModel', 'inpHaikuModel', 'selAuthMode', 'chkDeviceAuth', 'selAuditModel'].forEach((id) => {
+    ['inpBaseURL', 'inpAPIKey', 'inpModel', 'inpOpusModel', 'inpSonnetModel', 'inpHaikuModel', 'selAuthMode', 'chkDeviceAuth', 'selAuditModel', 'selCompHistoryVer'].forEach((id) => {
       const el = $(id);
       if (el) el.disabled = locked;
     });
@@ -2505,6 +2505,7 @@
       id: src.id,
       name: src.name,
       driver: c?.driver || '',
+      supports_versions: Boolean(c && c.role === 'app' && c.driver === 'npm'),
       installed: Boolean(src.installed),
       managed: Boolean(src.managed),
       dynamic_remote: dynamicRemote,
@@ -2605,14 +2606,43 @@
     const checking = comp.installed ? state.updateRequest : state.activeCompDetail.request;
     $('compDetailTargetVer').textContent = latestVer || t(comp.update_failed ? 'comp.checkFailed' : checking ? 'comp.checkingLatest' : 'comp.latestUnavailable');
 
+    const detail = state.activeCompDetail || {};
+    const selVer = detail.selectedVersion || '';
+    const selEl = $('selCompHistoryVer');
+    if (selEl) {
+      const showPicker = Boolean(comp.supports_versions && detail.versionsOpen && Array.isArray(detail.versions));
+      selEl.hidden = !showPicker;
+      selEl.disabled = state.busy;
+      if (showPicker) {
+        selEl.textContent = '';
+        const blank = document.createElement('option');
+        blank.value = '';
+        blank.textContent = t('comp.historyPlaceholder');
+        selEl.appendChild(blank);
+        for (const item of detail.versions) {
+          const norm = normalizeVer(item.version);
+          const isCur = Boolean(comp.installed && comp.managed && curVer && norm === curVer);
+          const opt = document.createElement('option');
+          opt.value = item.version;
+          opt.disabled = isCur;
+          const tags = [];
+          if (isCur) tags.push(t('comp.tagCurrent'));
+          if (item.is_latest) tags.push(t('comp.tagLatest'));
+          opt.textContent = `v${norm || item.version}` + (tags.length ? ` (${tags.join(' · ')})` : '');
+          selEl.appendChild(opt);
+        }
+        selEl.value = selVer;
+      }
+    }
+
     const externalNode = comp.id === 'node' && comp.installed && !comp.managed;
     const externalTakeover = comp.installed && !comp.managed && comp.driver === 'npm' &&
-      (comp.update_available || belowMin);
+      (Boolean(selVer) || comp.update_available || belowMin);
     const externalManual = comp.installed && !comp.managed && comp.driver !== 'msstore' &&
       comp.driver !== 'npm' && (comp.update_available || belowMin);
     if (!state.activeInstallBtn && $('compDetailNotice').hidden && (externalTakeover || externalManual)) {
       const hint = externalTakeover
-        ? t('comp.externalTakeoverHint')
+        ? t(selVer ? 'comp.externalVersionTakeoverHint' : 'comp.externalTakeoverHint')
         : externalNode
           ? t('comp.externalNodeHint')
           : t('comp.externalManualHint', { name: comp.name });
@@ -2622,7 +2652,11 @@
     const actBtn = $('btnCompDetailAction');
     actBtn.className = 'btn';
     delete actBtn.dataset.variant;
-    if (!comp.installed) {
+    if (selVer) {
+      const verLabel = `v${normalizeVer(selVer) || selVer}`;
+      actBtn.textContent = t(externalTakeover ? 'comp.installAndSwitchVersionBtn' : 'comp.installVersionBtn', { ver: verLabel });
+      actBtn.disabled = state.busy;
+    } else if (!comp.installed) {
       actBtn.textContent = t('env.install');
       actBtn.disabled = state.busy;
     } else if (belowMin || comp.update_available) {
@@ -2635,6 +2669,12 @@
       actBtn.dataset.variant = 'outline';
       actBtn.classList.add('btn-installed');
       actBtn.disabled = true;
+    }
+    const histBtn = $('btnCompDetailVersions');
+    if (histBtn) {
+      histBtn.hidden = !comp.supports_versions;
+      histBtn.disabled = state.busy || Boolean(detail.verRequest);
+      histBtn.textContent = detail.verRequest ? t('comp.historyLoading') : t('comp.historyBtn');
     }
     $('btnCloseCompDetail').disabled = state.busy;
   };
@@ -2661,7 +2701,10 @@
     }
   };
 
-  compDetailDlg.addEventListener('close', () => state.activeCompDetail?.request?.abort());
+  compDetailDlg.addEventListener('close', () => {
+    state.activeCompDetail?.request?.abort();
+    state.activeCompDetail?.verRequest?.abort();
+  });
   $('btnCloseCompDetail').addEventListener('click', () => {
     if (state.busy) return;
     compDetailDlg.close();
@@ -2670,38 +2713,96 @@
     if (state.busy) e.preventDefault();
   });
 
+  $('btnCompDetailVersions').addEventListener('click', async () => {
+    const comp = findActiveCompDetail();
+    const detail = state.activeCompDetail;
+    if (!comp || !comp.supports_versions || !detail || state.busy || detail.verRequest) return;
+    if (detail.versionsOpen) {
+      detail.versionsOpen = false;
+      detail.selectedVersion = '';
+      setCompDetailNotice('');
+      renderCompDetailDialog();
+      return;
+    }
+    if (Array.isArray(detail.versions)) {
+      detail.versionsOpen = true;
+      renderCompDetailDialog();
+      $('selCompHistoryVer')?.focus();
+      return;
+    }
+    const req = new AbortController();
+    detail.verRequest = req;
+    setCompDetailNotice('');
+    renderCompDetailDialog();
+    try {
+      const data = await apiGet(`/api/versions?component_id=${encodeURIComponent(comp.id)}`, req.signal);
+      if (state.activeCompDetail !== detail || req.signal.aborted) return;
+      detail.verRequest = null;
+      if (data.ok && Array.isArray(data.versions)) {
+        detail.versions = data.versions;
+        detail.versionsOpen = true;
+      } else {
+        setCompDetailNotice(data.error || t('comp.historyLoadFailed', { err: '' }), 'err');
+      }
+      renderCompDetailDialog();
+      if (detail.versionsOpen) $('selCompHistoryVer')?.focus();
+    } catch (e) {
+      if (state.activeCompDetail !== detail || req.signal.aborted) return;
+      detail.verRequest = null;
+      setCompDetailNotice(t('comp.historyLoadFailed', { err: e.message || String(e) }), 'err');
+      renderCompDetailDialog();
+    }
+  });
+
+  $('selCompHistoryVer').addEventListener('change', (e) => {
+    const detail = state.activeCompDetail;
+    if (!detail || state.busy) return;
+    detail.selectedVersion = String(e.target.value || '').trim();
+    setCompDetailNotice('');
+    renderCompDetailDialog();
+  });
+
   $('btnCompDetailAction').addEventListener('click', async () => {
     const comp = findActiveCompDetail();
+    const detail = state.activeCompDetail;
     if (!comp || state.busy) return;
+    const selVer = detail?.selectedVersion || '';
     const belowMin = comp.installed && !comp.meets_min;
-    if (comp.installed && !belowMin && !comp.update_available) return;
+    if (!selVer && comp.installed && !belowMin && !comp.update_available) return;
     setCompDetailNotice('');
-    const isUpdate = comp.installed;
+    const isUpdate = !selVer && comp.installed;
     const labelKey = isUpdate ? 'status.updating' : 'status.installing';
-    const externalManual = comp.installed && !comp.managed && comp.driver !== 'msstore' &&
+    const externalManual = !selVer && comp.installed && !comp.managed && comp.driver !== 'msstore' &&
       comp.driver !== 'npm' && (comp.update_available || belowMin);
     if (externalManual) return;
     const allowTakeover = comp.installed && !comp.managed && comp.driver === 'npm' &&
-      (comp.update_available || belowMin);
-    await runComponentOp(t(labelKey, { name: comp.name }), async () => {
+      (Boolean(selVer) || comp.update_available || belowMin);
+    const opLabel = selVer ? `${comp.name} v${normalizeVer(selVer) || selVer}` : comp.name;
+    await runComponentOp(t(labelKey, { name: opLabel }), async () => {
       state.activeInstallBtn = 'comp';
       setBtnLoading($('btnCompDetailAction'), t(isUpdate ? 'env.updating' : 'env.downloading'));
       try {
-        const res = await apiPost('/api/install', {
+        const payload = {
           component_id: comp.id,
           inventory_id: state.inventoryID,
           allow_takeover: allowTakeover,
-        });
+        };
+        if (selVer) payload.version = selVer;
+        const res = await apiPost('/api/install', payload);
         state.activeInstallBtn = '';
         if (res.ok) {
+          if (detail) {
+            detail.selectedVersion = '';
+            detail.versionsOpen = false;
+          }
           const sep = locale === 'en' ? '; ' : '；';
           const colon = locale === 'en' ? ': ' : '：';
-          const detail = (res.results || []).map((r) => `${r.display_name}${colon}${r.detail}`).join(sep);
-          const msg = detail || t('status.opDone', { name: comp.name });
+          const msgDetail = (res.results || []).map((r) => `${r.display_name}${colon}${r.detail}`).join(sep);
+          const msg = msgDetail || t('status.opDone', { name: opLabel });
           setStatus(msg, 'ok', false);
           setCompDetailNotice('✓ ' + msg, 'ok');
         } else {
-          const errMsg = res.error || t('status.installFailed', { name: comp.name });
+          const errMsg = res.error || t('status.installFailed', { name: opLabel });
           setStatus(errMsg, 'err', true);
           setCompDetailNotice(errMsg, 'err');
         }

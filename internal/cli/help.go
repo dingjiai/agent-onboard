@@ -129,12 +129,14 @@ func printInstallHelp(w io.Writer) {
 自动并发竞速优选高速源，按目标配方安装或升级必装依赖（便携版 Node.js LTS）与目标主程序；仅修改当前用户级目录与 PATH，绝不读写 ~/.codex、~/.claude、~/.gemini/config 或 ~/.gemini/antigravity-cli（推荐依赖 git / pwsh / wt 可在工作台按需单独安装）。
 
 选项：
-  --target / --agent <名称>   指定目标：codex-cli（默认）、codex-app、claude-cli 或 antigravity-cli（支持简写 codex / claude / agy）`, `Usage: agent-onboard install [options]
+  --target / --agent <名称>   指定目标：codex-cli（默认）、codex-app、claude-cli 或 antigravity-cli（支持简写 codex / claude / agy）
+  --version <版本号>          安装指定历史版本（仅支持 codex-cli / claude-cli，例如 --version 0.172.0）`, `Usage: agent-onboard install [options]
 
 Automatically race fast mirrors to install or upgrade required dependencies (portable Node.js LTS) and the selected target — modifying only user-level directories and PATH without touching ~/.codex, ~/.claude, ~/.gemini/config, or ~/.gemini/antigravity-cli (recommended dependencies git / pwsh / wt can be installed on demand via the GUI workbench).
 
 Options:
-  --target / --agent <name>   Target: codex-cli (default), codex-app, claude-cli, or antigravity-cli (shorthand: codex / claude / agy)`))
+  --target / --agent <name>   Target: codex-cli (default), codex-app, claude-cli, or antigravity-cli (shorthand: codex / claude / agy)
+  --version <version>         Install a specific historical version (supported for codex-cli / claude-cli, e.g. --version 0.172.0)`))
 }
 
 func printConfigureHelp(w io.Writer) {

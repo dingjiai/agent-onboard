@@ -199,6 +199,11 @@ func (c ComponentSpec) EffectiveDriver(goos string) DriverKind {
 	return c.Driver
 }
 
+// SupportsVersionHistory reports whether this component supports on-demand historical version installs.
+func (c ComponentSpec) SupportsVersionHistory() bool {
+	return c.Role == RoleApp && c.Driver == DriverNpm && strings.TrimSpace(c.NpmPackage) != ""
+}
+
 // DepRequirement declares a required runtime dependency and its minimum launch version floor.
 type DepRequirement struct {
 	ComponentID string

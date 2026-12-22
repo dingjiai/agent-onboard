@@ -24,7 +24,8 @@ import (
 
 // InstallOptions controls agent installation behavior.
 type InstallOptions struct {
-	Agent string
+	Agent   string
+	Version string
 }
 
 // ComponentProbe is the minimal read-only probe result injected by the coordinator.
@@ -306,6 +307,19 @@ func (r *Runner) warnBinaryShadowing(binaryName, binDir string, machineStore, us
 
 // RunInstallWithOptions detects missing components and installs required runtimes and the selected target.
 func (r *Runner) RunInstallWithOptions(ctx context.Context, adapter agent.Adapter) (*detect.Report, error) {
+	return r.RunInstallWithVersion(ctx, adapter, "")
+}
+
+// RunInstallWithVersion behaves like RunInstallWithOptions while optionally installing a
+// specific historical version for supported npm CLIs (codex-cli, claude-cli).
+func (r *Runner) RunInstallWithVersion(ctx context.Context, adapter agent.Adapter, version string) (*detect.Report, error) {
+	cleanVer := strings.TrimSpace(version)
+	if cleanVer != "" {
+		var err error
+		if cleanVer, err = validateVersionTarget(adapter.Meta().ID, cleanVer); err != nil {
+			return nil, err
+		}
+	}
 	var rep *detect.Report
 	err := r.withLock(func() error {
 		if adapter.Meta().Kind == catalog.TargetKindApp {
@@ -331,7 +345,8 @@ func (r *Runner) RunInstallWithOptions(ctx context.Context, adapter agent.Adapte
 		}
 		rep, _, _, _, err = r.installNpmTargetLocked(ctx, adapter, rep, dets[adapter.Meta().ID], npmInstallPolicy{
 			manageNodeDep:       true,
-			bestEffortCLIUpdate: true,
+			bestEffortCLIUpdate: cleanVer == "",
+			targetVersion:       cleanVer,
 		})
 		return err
 	})
@@ -412,6 +427,7 @@ type npmInstallPolicy struct {
 	upgradeManagedNode  bool
 	bestEffortCLIUpdate bool
 	takeover            *ComponentProbe
+	targetVersion       string
 }
 
 func (r *Runner) installNpmTargetLocked(
@@ -463,26 +479,29 @@ func (r *Runner) installNpmTargetLocked(
 		fetchedNpmMeta   *install.NpmLatestMeta
 		externalUpToDate bool
 		managedVersion   string
+		exactVersion     = strings.TrimSpace(policy.targetVersion)
 	)
-	if isExternalInstalled {
+	if exactVersion != "" {
+		if isExternalInstalled {
+			if policy.takeover == nil {
+				return rep, det, "", false, externalNpmInstallErr(meta, det.Location)
+			}
+			det.NeedsInstall, managedVersion = true, exactVersion
+		} else if det.Installed && !det.NeedsInstall && catalog.NormalizeVersion(det.Version) == exactVersion {
+			detail := i18n.Tf("当前已是目标版本（%s）", "Already on version (%s)", exactVersion)
+			r.UI.OK(meta.DisplayName + ": " + detail)
+			return rep, det, detail, true, nil
+		} else {
+			det.NeedsInstall = true
+		}
+	} else if isExternalInstalled {
 		if npmMeta, mErr := install.FetchLatestNpmMeta(ctx, dlClient, r.resolvedNpmRegistries(ctx, dlClient, proxyCfg), meta.NpmPackage); mErr == nil {
 			metaCopy := npmMeta
 			fetchedNpmMeta = &metaCopy
 			remoteVer := catalog.NormalizeVersion(npmMeta.Version)
 			if remoteVer != "" && catalog.IsUpdateAvailable(det.Version, remoteVer) {
 				if policy.takeover == nil {
-					locNote := ""
-					if loc := strings.TrimSpace(det.Location); loc != "" {
-						locNote = i18n.Tf("（位置：%s）", " (location: %s)", loc)
-					}
-					return rep, det, "", false, &ui.UserError{
-						Title: i18n.Tf("检测到外部安装的 %s", "Detected an external installation of %s", meta.DisplayName),
-						Cause: i18n.Tf("当前生效的是外部安装的副本%s，普通安装不会自动覆盖或切换默认入口。", "The active copy is an external installation%s; standard install will not overwrite or switch your default command automatically.", locNote),
-						Fix: []string{
-							i18n.T("若希望继续使用当前外部副本，请通过原安装方式（如全局 npm）更新。", "To keep using this external copy, update it through its original installation method (such as global npm)."),
-							i18n.Tf("若希望由 agent-onboard 接管，请在图形界面组件详情或运行 agent-onboard --cli 进入 %s 菜单后选择「[1]」切换为托管版。", "To switch to a managed copy, open component details in the GUI or run `agent-onboard --cli`, select %s, and choose [1] to switch to a managed copy.", meta.DisplayName),
-						},
-					}
+					return rep, det, "", false, externalNpmInstallErr(meta, det.Location)
 				}
 				det.NeedsInstall, managedVersion = true, remoteVer
 			} else if remoteVer != "" {
@@ -498,7 +517,7 @@ func (r *Runner) installNpmTargetLocked(
 		needNpmInstall := meta.NpmPackage != "" && (!det.Installed || det.NeedsInstall)
 		if fetchedNpmMeta != nil {
 			requiredEngine = strings.TrimSpace(fetchedNpmMeta.NodeEngine)
-		} else if needNpmInstall {
+		} else if needNpmInstall && exactVersion == "" {
 			if npmMeta, mErr := install.FetchLatestNpmMeta(ctx, dlClient, r.resolvedNpmRegistries(ctx, dlClient, proxyCfg), meta.NpmPackage); mErr == nil {
 				metaCopy := npmMeta
 				fetchedNpmMeta = &metaCopy
@@ -630,15 +649,20 @@ func (r *Runner) installNpmTargetLocked(
 
 	deps := r.installDeps(adapter, dlClient, proxyCfg.Ptr(), targetOS)
 	deps.UsingManagedNode = usingManagedNode
+	deps.TargetVersion = exactVersion
 
 	needInstall := !det.Installed || det.NeedsInstall
 	if needInstall {
-		srcLabel := strings.TrimSpace(meta.InstallSourceLabel)
-		if srcLabel == "" {
-			srcLabel = i18n.T("npm 软件源", "npm registry")
+		if exactVersion != "" {
+			r.UI.Info(i18n.Tf("正在安装 %s %s...", "Installing %s %s...", meta.DisplayName, exactVersion))
+		} else {
+			srcLabel := strings.TrimSpace(meta.InstallSourceLabel)
+			if srcLabel == "" {
+				srcLabel = i18n.T("npm 软件源", "npm registry")
+			}
+			r.UI.Info(i18n.Tf("正在通过 %s 安装 %s...", "Installing %s via %s...",
+				i18n.T(srcLabel, meta.DisplayName), i18n.T(meta.DisplayName, srcLabel)))
 		}
-		r.UI.Info(i18n.Tf("正在通过 %s 安装 %s...", "Installing %s via %s...",
-			i18n.T(srcLabel, meta.DisplayName), i18n.T(meta.DisplayName, srcLabel)))
 	}
 
 	if err := adapter.Install(ctx, deps, det, st); err != nil {
@@ -666,9 +690,12 @@ func (r *Runner) installNpmTargetLocked(
 		}
 		r.warnBinaryShadowing(meta.BinaryName, expectedBinDir, machineStore, userStore)
 		det.Installed, det.NeedsInstall = true, false
-		if managedVersion != "" {
+		if ver := managedVersion; ver != "" || exactVersion != "" {
+			if ver == "" {
+				ver = exactVersion
+			}
 			det.Managed = true
-			det.Version = managedVersion
+			det.Version = ver
 			if expectedBinDir != "" && meta.BinaryName != "" {
 				det.Location = filepath.Join(expectedBinDir, meta.BinaryName)
 			}
@@ -722,10 +749,45 @@ func (r *Runner) installNpmTargetLocked(
 	detail := i18n.T("安装并自检通过", "Installed and verified")
 	if managedVersion != "" {
 		detail = i18n.T("已通过托管安装更新至 ", "Updated via managed install to ") + managedVersion
+	} else if exactVersion != "" {
+		detail = i18n.Tf("已安装 %s", "Installed %s", exactVersion)
 	} else if strings.TrimSpace(det.Version) != "" {
 		detail = i18n.Tf("就绪（%s）", "Ready (%s)", catalog.NormalizeVersion(det.Version))
 	}
 	return rep, det, detail, false, nil
+}
+
+func validateVersionTarget(componentID, rawVersion string) (string, error) {
+	spec, ok := catalog.GetComponent(componentID)
+	if !ok || !spec.SupportsVersionHistory() {
+		return "", &ui.UserError{
+			Title: i18n.T("该组件暂不支持安装指定历史版本", "Installing a specific version is not supported for this component"),
+			Cause: i18n.T("当前仅支持为 Codex CLI 与 Claude Code CLI 安装指定历史版本。", "Installing a specific version is currently supported for Codex CLI and Claude Code CLI only."),
+		}
+	}
+	cleanVer, err := install.ValidateNpmVersion(rawVersion)
+	if err != nil {
+		return "", &ui.UserError{
+			Title: i18n.T("指定的版本号无效", "Invalid version specified"),
+			Cause: err.Error(),
+		}
+	}
+	return cleanVer, nil
+}
+
+func externalNpmInstallErr(meta agent.Meta, location string) *ui.UserError {
+	locNote := ""
+	if loc := strings.TrimSpace(location); loc != "" {
+		locNote = i18n.Tf("（位置：%s）", " (location: %s)", loc)
+	}
+	return &ui.UserError{
+		Title: i18n.Tf("检测到外部安装的 %s", "Detected an external installation of %s", meta.DisplayName),
+		Cause: i18n.Tf("当前生效的是外部安装的副本%s，普通安装不会自动覆盖或切换默认入口。", "The active copy is an external installation%s; standard install will not overwrite or switch your default command automatically.", locNote),
+		Fix: []string{
+			i18n.T("若希望继续使用当前外部副本，请通过原安装方式（如全局 npm）更新。", "To keep using this external copy, update it through its original installation method (such as global npm)."),
+			i18n.Tf("若希望由 agent-onboard 接管，请在图形界面组件详情或运行 agent-onboard --cli 进入 %s 菜单后选择「[1]」切换为托管版。", "To switch to a managed copy, open component details in the GUI or run `agent-onboard --cli`, select %s, and choose [1] to switch to a managed copy.", meta.DisplayName),
+		},
+	}
 }
 
 func nodeVersionMismatchErr(displayName, remoteVer, requiredEngine, currentNodeVer string) *ui.UserError {

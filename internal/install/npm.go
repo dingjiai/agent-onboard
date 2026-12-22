@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,12 +30,34 @@ import (
 )
 
 const (
-	managedNodeShimMarker     = "REM agent-onboard:managed-node"
-	managedNodeShShimMarker   = "# agent-onboard:managed-node"
-	utf8BOM                   = "\xef\xbb\xbf"
-	npmLatestProbeTimeout     = 8 * time.Second
-	maxNpmLatestMetadataBytes = 128 << 10
+	managedNodeShimMarker       = "REM agent-onboard:managed-node"
+	managedNodeShShimMarker     = "# agent-onboard:managed-node"
+	utf8BOM                     = "\xef\xbb\xbf"
+	npmLatestProbeTimeout       = 8 * time.Second
+	npmVersionsProbeTimeout     = 12 * time.Second
+	maxNpmLatestMetadataBytes   = 128 << 10
+	maxNpmVersionsMetadataBytes = 8 << 20
+
+	// DefaultNpmVersionsLimit is the default maximum number of recent stable npm versions returned.
+	DefaultNpmVersionsLimit = 30
 )
+
+// NpmVersionInfo describes one installable release returned by FetchNpmVersions.
+type NpmVersionInfo struct {
+	Version  string `json:"version"`
+	IsLatest bool   `json:"is_latest,omitempty"`
+}
+
+// ValidateNpmVersion trims whitespace, strips an optional leading v/V prefix,
+// and validates that raw is a strict SemVer version (without +build metadata).
+func ValidateNpmVersion(raw string) (string, error) {
+	trimmed := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(raw), "v"), "V")
+	sv, err := catalog.ParseSemVer(trimmed)
+	if err != nil || sv.Build != "" {
+		return "", fmt.Errorf(i18n.T("版本号格式无效：%q（请输入如 0.172.0 的标准版本号）", "invalid version format: %q (use a standard SemVer like 0.172.0)"), raw)
+	}
+	return sv.String(), nil
+}
 
 // NpmLatestMeta holds the remote version, optional engines.node constraint, and
 // resolved registry returned by FetchLatestNpmMeta.
@@ -55,12 +78,17 @@ func FetchLatestNpmVersion(ctx context.Context, client *http.Client, registries 
 	return meta.Version, meta.Registry, nil
 }
 
-// FetchLatestNpmMeta queries /<pkgName>/latest across registries in priority order
-// and returns the remote version, optional engines.node constraint, and winning registry.
-func FetchLatestNpmMeta(ctx context.Context, client *http.Client, registries []string, pkgName string) (NpmLatestMeta, error) {
+func queryNpmRegistries(
+	ctx context.Context,
+	client *http.Client,
+	registries []string,
+	pkgName string,
+	timeout time.Duration,
+	tryOnce func(ctx context.Context, client *http.Client, reg, pkg string) (bool, error),
+) (string, error) {
 	pkg := strings.TrimLeft(strings.TrimSpace(pkgName), "/")
 	if pkg == "" {
-		return NpmLatestMeta{}, errors.New(i18n.T("npm 包名不能为空", "npm package name cannot be empty"))
+		return "", errors.New(i18n.T("npm 包名不能为空", "npm package name cannot be empty"))
 	}
 	useDefaultPool := len(registries) == 0
 	var proxyCfg netutil.ProxyConfig
@@ -68,7 +96,7 @@ func FetchLatestNpmMeta(ctx context.Context, client *http.Client, registries []s
 		proxyCfg = netutil.ResolveProxy(ctx)
 	}
 	if client == nil {
-		client = netutil.NewHTTPClient(npmLatestProbeTimeout, proxyCfg)
+		client = netutil.NewHTTPClient(timeout, proxyCfg)
 		defer client.CloseIdleConnections()
 	}
 	if useDefaultPool {
@@ -82,11 +110,9 @@ func FetchLatestNpmMeta(ctx context.Context, client *http.Client, registries []s
 		if reg == "" {
 			continue
 		}
-		endpoint := reg + "/" + pkg + "/latest"
-		meta, err := fetchNpmLatestOnce(ctx, client, endpoint)
-		if err == nil && meta.Version != "" {
-			meta.Registry = reg
-			return meta, nil
+		ok, err := tryOnce(ctx, client, reg, pkg)
+		if ok {
+			return reg, nil
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", reg, err))
@@ -96,9 +122,148 @@ func FetchLatestNpmMeta(ctx context.Context, client *http.Client, registries []s
 		}
 	}
 	if len(errs) == 0 {
-		return NpmLatestMeta{}, fmt.Errorf(i18n.T("未配置可用的 npm 镜像源以查询 %s", "no npm registries configured to query %s"), pkg)
+		return "", fmt.Errorf(i18n.T("未配置可用的 npm 镜像源以查询 %s", "no npm registries configured to query %s"), pkg)
 	}
-	return NpmLatestMeta{}, fmt.Errorf(i18n.T("查询 %s 最新版本失败：%w", "failed to query latest version of %s: %w"), pkg, errors.Join(errs...))
+	return "", errors.Join(errs...)
+}
+
+// FetchLatestNpmMeta queries /<pkgName>/latest across registries in priority order
+// and returns the remote version, optional engines.node constraint, and winning registry.
+func FetchLatestNpmMeta(ctx context.Context, client *http.Client, registries []string, pkgName string) (NpmLatestMeta, error) {
+	var out NpmLatestMeta
+	reg, err := queryNpmRegistries(ctx, client, registries, pkgName, npmLatestProbeTimeout, func(ctx context.Context, c *http.Client, reg, pkg string) (bool, error) {
+		meta, err := fetchNpmLatestOnce(ctx, c, reg+"/"+pkg+"/latest")
+		if err == nil && meta.Version != "" {
+			out = meta
+			return true, nil
+		}
+		return false, err
+	})
+	if err != nil {
+		return NpmLatestMeta{}, fmt.Errorf(i18n.T("查询 %s 最新版本失败：%w", "failed to query latest version of %s: %w"), strings.TrimLeft(strings.TrimSpace(pkgName), "/"), err)
+	}
+	out.Registry = reg
+	return out, nil
+}
+
+func extractNpmNodeEngine(rawEngines json.RawMessage) string {
+	if len(rawEngines) == 0 {
+		return ""
+	}
+	var engMap map[string]any
+	if json.Unmarshal(rawEngines, &engMap) == nil {
+		if s, ok := engMap["node"].(string); ok {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
+func isNpmDeprecated(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var msg string
+	return json.Unmarshal(raw, &msg) == nil && strings.TrimSpace(msg) != ""
+}
+
+// FetchNpmVersions queries abbreviated npm packument metadata for pkgName across registries
+// in priority order and returns up to limit recent non-deprecated stable versions sorted descending.
+func FetchNpmVersions(ctx context.Context, client *http.Client, registries []string, pkgName string, limit int) ([]NpmVersionInfo, string, error) {
+	if limit <= 0 {
+		limit = DefaultNpmVersionsLimit
+	}
+	var out []NpmVersionInfo
+	reg, err := queryNpmRegistries(ctx, client, registries, pkgName, npmVersionsProbeTimeout, func(ctx context.Context, c *http.Client, reg, pkg string) (bool, error) {
+		versions, err := fetchNpmVersionsOnce(ctx, c, reg+"/"+pkg, limit)
+		if err == nil && len(versions) > 0 {
+			out = versions
+			return true, nil
+		}
+		return false, err
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf(i18n.T("查询 %s 历史版本列表失败：%w", "failed to query version history of %s: %w"), strings.TrimLeft(strings.TrimSpace(pkgName), "/"), err)
+	}
+	return out, reg, nil
+}
+
+func fetchNpmVersionsOnce(ctx context.Context, client *http.Client, endpoint string, limit int) ([]NpmVersionInfo, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, npmVersionsProbeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/vnd.npm.install-v1+json, application/json;q=0.9")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxNpmVersionsMetadataBytes+1))
+	if err != nil || len(body) > maxNpmVersionsMetadataBytes {
+		return nil, errors.New(i18n.T("读取 npm 历史版本列表失败或超出大小上限", "failed to read npm version history or response exceeded size limit"))
+	}
+	var raw struct {
+		DistTags map[string]string `json:"dist-tags"`
+		Versions map[string]struct {
+			Version    string          `json:"version"`
+			Deprecated json.RawMessage `json:"deprecated"`
+		} `json:"versions"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, fmt.Errorf(i18n.T("解析 npm 历史版本列表失败：%w", "failed to parse npm version history: %w"), err)
+	}
+	latestVer := ""
+	if lv, ok := raw.DistTags["latest"]; ok {
+		if sv, sErr := catalog.ParseSemVer(strings.TrimPrefix(strings.TrimSpace(lv), "v")); sErr == nil && sv.Build == "" {
+			latestVer = sv.String()
+		}
+	}
+	type parsedItem struct {
+		sv   catalog.SemVer
+		info NpmVersionInfo
+	}
+	items := make([]parsedItem, 0, len(raw.Versions))
+	for k, v := range raw.Versions {
+		if isNpmDeprecated(v.Deprecated) {
+			continue
+		}
+		verRaw := strings.TrimSpace(v.Version)
+		if verRaw == "" {
+			verRaw = strings.TrimSpace(k)
+		}
+		sv, sErr := catalog.ParseSemVer(verRaw)
+		if sErr != nil || !sv.IsStable() || sv.Build != "" {
+			continue
+		}
+		verStr := sv.String()
+		items = append(items, parsedItem{
+			sv: sv,
+			info: NpmVersionInfo{
+				Version:  verStr,
+				IsLatest: latestVer != "" && verStr == latestVer,
+			},
+		})
+	}
+	slices.SortFunc(items, func(a, b parsedItem) int {
+		return b.sv.Compare(a.sv)
+	})
+	if limit > 0 && len(items) > limit {
+		items = items[:limit]
+	}
+	out := make([]NpmVersionInfo, len(items))
+	for i, it := range items {
+		out[i] = it.info
+	}
+	if len(out) == 0 {
+		return nil, errors.New(i18n.T("npm 软件源未返回可用的正式版本", "npm registry returned no stable versions"))
+	}
+	return out, nil
 }
 
 func fetchNpmLatestOnce(ctx context.Context, client *http.Client, endpoint string) (NpmLatestMeta, error) {
@@ -132,18 +297,9 @@ func fetchNpmLatestOnce(ctx context.Context, client *http.Client, endpoint strin
 	if ver == "" {
 		return NpmLatestMeta{}, errors.New(i18n.T("npm 元数据缺少 version 字段", "npm metadata is missing the version field"))
 	}
-	var nodeEngine string
-	if len(raw.Engines) > 0 {
-		var engMap map[string]any
-		if json.Unmarshal(raw.Engines, &engMap) == nil {
-			if s, ok := engMap["node"].(string); ok {
-				nodeEngine = strings.TrimSpace(s)
-			}
-		}
-	}
 	return NpmLatestMeta{
 		Version:    ver,
-		NodeEngine: nodeEngine,
+		NodeEngine: extractNpmNodeEngine(raw.Engines),
 	}, nil
 }
 

@@ -233,6 +233,7 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("/assets/i18n.js", s.serveAuthAsset("application/javascript; charset=utf-8", i18nJS))
 	mux.HandleFunc("/assets/app.js", s.serveAuthAsset("application/javascript; charset=utf-8", appJS))
 	mux.HandleFunc("/api/inspect", s.withAuth(http.MethodGet, s.handleInspect))
+	mux.HandleFunc("/api/versions", s.withAuth(http.MethodGet, s.handleVersions))
 	mux.HandleFunc("/api/netcheck", s.withAuth(http.MethodGet, s.handleNetCheck))
 	mux.HandleFunc("/api/install", s.withAuth(http.MethodPost, s.handleInstall))
 	mux.HandleFunc("/api/configure", s.withAuth(http.MethodPost, s.handleConfigure))
@@ -1113,6 +1114,25 @@ func (s *Server) handleDetailVersion(w http.ResponseWriter, r *http.Request, id 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "inventory_id": inventoryID, "updates": updates})
 }
 
+func (s *Server) handleVersions(w http.ResponseWriter, r *http.Request) {
+	s.touchClient()
+	componentID := catalog.ResolveAlias(r.URL.Query().Get("component_id"))
+	if strings.TrimSpace(componentID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("缺少 component_id 参数", "Missing component_id")})
+		return
+	}
+	versions, err := s.eng.ListComponentVersions(r.Context(), componentID, 0)
+	if err != nil {
+		writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"component_id": componentID,
+		"versions":     versions,
+	})
+}
+
 func (s *Server) handleNetCheck(w http.ResponseWriter, r *http.Request) {
 	if s.closing.Load() {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": i18n.T("服务正在关闭", "Server is shutting down")})
@@ -1209,12 +1229,14 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 		ComponentIDs  []string `json:"component_ids"`
 		InventoryID   uint64   `json:"inventory_id"`
 		AllowTakeover bool     `json:"allow_takeover"`
+		Version       string   `json:"version"`
 	}
 	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
+	req.Version = strings.TrimSpace(req.Version)
 	single := strings.TrimSpace(req.ComponentID) != ""
-	if single && (req.TargetID != "" || req.ComponentIDs != nil || req.InventoryID == 0) || !single && (req.TargetID == "" || req.AllowTakeover) {
+	if single && (req.TargetID != "" || req.ComponentIDs != nil || req.InventoryID == 0) || !single && (req.TargetID == "" || req.AllowTakeover || req.Version != "") {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("安装参数无效", "Invalid install parameters")})
 		return
 	}
@@ -1245,6 +1267,13 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 		if !single {
 			s.hub.EmitInfo(i18n.T("开始安装或更新组件：", "Installing or updating components: ") + strings.Join(selected, ", "))
 			res, err = s.eng.RunInstallComponents(r.Context(), selected)
+		} else if req.Version != "" {
+			s.hub.EmitInfo(i18n.Tf("开始安装 %s（%s）...", "Installing %s (%s)...", item.ID, req.Version))
+			var takeover *engine.ComponentProbe
+			if req.AllowTakeover {
+				takeover = &engine.ComponentProbe{Location: item.Location, Version: item.Version}
+			}
+			res, err = s.eng.RunInstallComponentVersion(r.Context(), item.ID, req.Version, takeover)
 		} else {
 			s.hub.EmitInfo(i18n.T("开始安装或更新组件：", "Installing or updating component: ") + item.ID)
 			if req.AllowTakeover {

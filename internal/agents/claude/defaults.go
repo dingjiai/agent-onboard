@@ -207,6 +207,18 @@ func DefaultRules() []config.DefaultRule {
 			Tier:       2,
 		},
 		{
+			Key:        "disableAutoUpdater",
+			DisplayKey: "DISABLE_AUTOUPDATER",
+			Control:    config.PresetControlSwitch,
+			DefaultOff: true,
+			FileKey:    settingsFileName,
+			Path:       []string{"env", "DISABLE_AUTOUPDATER"},
+			Value:      "1",
+			DescZH:     "可选：关闭 Claude Code 内置自动更新（默认不写入；安装历史版本后可开启以防后台静默升级）。",
+			DescEN:     "Optional: disable Claude Code's built-in auto-updater (unset by default; enable to prevent silent background upgrades after installing an older version).",
+			Tier:       2,
+		},
+		{
 			Key:        "permissions.defaultMode",
 			DisplayKey: "permissions.defaultMode",
 			Control:    config.PresetControlSelect,

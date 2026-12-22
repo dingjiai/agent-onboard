@@ -1293,4 +1293,18 @@ func TestBatch3CLISymmetryHelpVersionLogin(t *testing.T) {
 	if err != nil || invCfgCLI.Command != CommandConfigure || invCfgCLI.ForceCLI || invCfgCLI.Configure.Model != "--cli" {
 		t.Fatalf("expected `configure --model --cli` to preserve --cli as value, got inv=%+v err=%v", invCfgCLI, err)
 	}
+
+	// 8. `install --version` parses cleanly for both trailing and leading target flags without colliding with root `--version`.
+	invVer, err := Parse([]string{"install", "--target", "codex", "--version", "0.172.0"})
+	if err != nil || invVer.Command != CommandInstall || invVer.Install.Agent != "codex" || invVer.Install.Version != "0.172.0" {
+		t.Fatalf("expected install --version 0.172.0, got inv=%+v err=%v", invVer, err)
+	}
+	invVerLead, err := Parse([]string{"--target", "claude", "install", "--version=v2.1.50"})
+	if err != nil || invVerLead.Command != CommandInstall || invVerLead.Install.Agent != "claude" || invVerLead.Install.Version != "v2.1.50" {
+		t.Fatalf("expected leading --target claude install --version=v2.1.50, got inv=%+v err=%v", invVerLead, err)
+	}
+	invRootVer, err := Parse([]string{"--version"})
+	if err != nil || invRootVer.Command != CommandVersion || !invRootVer.ShowVersion {
+		t.Fatalf("root --version must still resolve to CommandVersion, got inv=%+v err=%v", invRootVer, err)
+	}
 }

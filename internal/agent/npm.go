@@ -121,7 +121,8 @@ func (s NpmAgentSpec) InstallCLI(ctx context.Context, deps RuntimeDeps, det *Det
 		LogInfo:        deps.LogInfo,
 	}
 
-	if det != nil && det.Installed && !det.NeedsInstall {
+	targetVer := strings.TrimSpace(deps.TargetVersion)
+	if targetVer == "" && det != nil && det.Installed && !det.NeedsInstall {
 		_, reconciled, err := installer.ReconcileManagedInstall(deps.TargetOS, det.Location, deps.UsingManagedNode)
 		if err != nil {
 			return err
@@ -135,7 +136,13 @@ func (s NpmAgentSpec) InstallCLI(ctx context.Context, deps RuntimeDeps, det *Det
 	if appHome == "" {
 		return fmt.Errorf(i18n.T("未指定应用数据目录（AppHome），无法安装 %s", "App data directory (AppHome) is not set; cannot install %s"), s.cliLabel())
 	}
-	if err := installer.Install(ctx); err != nil {
+	var err error
+	if targetVer != "" {
+		err = installer.InstallVersion(ctx, targetVer)
+	} else {
+		err = installer.Install(ctx)
+	}
+	if err != nil {
 		return err
 	}
 
