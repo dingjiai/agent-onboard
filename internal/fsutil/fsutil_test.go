@@ -223,13 +223,30 @@ func TestEnsureAndRemoveStrictDescendant(t *testing.T) {
 }
 
 func TestRetryFileOpAndInstanceLock(t *testing.T) {
+	var fileTotal, dirTotal time.Duration
+	for _, d := range fileOpRetryDelays {
+		fileTotal += d
+	}
+	for _, d := range dirOpRetryDelays {
+		dirTotal += d
+	}
+	if fileTotal != 5050*time.Millisecond {
+		t.Fatalf("fileOpRetryDelays total = %v, want 5.05s", fileTotal)
+	}
+	if dirTotal < 13*time.Second || dirTotal > 16*time.Second {
+		t.Fatalf("dirOpRetryDelays total = %v, want within 13s..16s", dirTotal)
+	}
+
 	origCheck := isTransientFileLockFn
 	origDelays := fileOpRetryDelays
+	origDirDelays := dirOpRetryDelays
 	t.Cleanup(func() {
 		isTransientFileLockFn = origCheck
 		fileOpRetryDelays = origDelays
+		dirOpRetryDelays = origDirDelays
 	})
 	fileOpRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
+	dirOpRetryDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
 	tempErr := errors.New("sharing violation")
 	isTransientFileLockFn = func(err error) bool { return errors.Is(err, tempErr) }
 
@@ -243,6 +260,29 @@ func TestRetryFileOpAndInstanceLock(t *testing.T) {
 	})
 	if err != nil || attempts != 3 {
 		t.Fatalf("RetryFileOp expected 3 attempts nil err, got attempts=%d err=%v", attempts, err)
+	}
+
+	dirAttempts := 0
+	if err := retryFileOpWithDelays(nil, dirOpRetryDelays, func() error {
+		dirAttempts++
+		if dirAttempts < 4 {
+			return tempErr
+		}
+		return nil
+	}); err != nil || dirAttempts != 4 {
+		t.Fatalf("dir retry expected 4 attempts nil err, got attempts=%d err=%v", dirAttempts, err)
+	}
+
+	srcDir := filepath.Join(t.TempDir(), "stage")
+	dstDir := filepath.Join(filepath.Dir(srcDir), "final")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := RenameDirWithRetry(srcDir, dstDir); err != nil {
+		t.Fatalf("RenameDirWithRetry failed: %v", err)
+	}
+	if _, err := os.Stat(dstDir); err != nil {
+		t.Fatalf("expected renamed dir at %s: %v", dstDir, err)
 	}
 
 	appHome := filepath.Join(t.TempDir(), "app")

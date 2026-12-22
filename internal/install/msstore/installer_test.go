@@ -1553,3 +1553,128 @@ func TestFE3DigestHTTPSPreferenceXMLEscapeAndRedirects(t *testing.T) {
 		t.Fatalf("expected public FE3 endpoint to reject loopback FileLocation URLs, got (%q, %v)", u, err)
 	}
 }
+
+type mockExitCodeErr struct{ code int }
+
+func (e mockExitCodeErr) Error() string { return "exit status" }
+func (e mockExitCodeErr) ExitCode() int { return e.code }
+
+func TestCodexAppElevatedHResultAndMissingDepFallbackToFE3(t *testing.T) {
+	// 1. wrapAppxScript preserves full 32-bit HRESULT (including 0x8024xxxx etc.) via exit code.
+	script := wrapAppxScript("Add-AppxPackage -Path 'a.msix'")
+	for _, want := range []string{`0x[89a-fA-F][0-9a-fA-F]{7}`, `ToInt32($Matches[0], 16)`, `exit $hr`} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("wrapAppxScript missing %q: %s", want, script)
+		}
+	}
+
+	// 2. wrapAppxErr formats high-bit uint32 exit codes and signed ExitCode() errors as hex HRESULT.
+	if got := wrapAppxErr(nil, 0x80073cf3, "").Error(); !strings.Contains(got, "0x80073cf3") {
+		t.Fatalf("wrapAppxErr(0x80073cf3) = %q, want hex HRESULT", got)
+	}
+	if got := wrapAppxErr(nil, 0x80240017, "").Error(); !strings.Contains(got, "0x80240017") {
+		t.Fatalf("wrapAppxErr(0x80240017) = %q, want hex HRESULT", got)
+	}
+	signedHR := int(int32(-2147009293)) // 0x80073cf3 as signed int32
+	if got := wrapAppxErr(mockExitCodeErr{code: signedHR}, 0, "").Error(); !strings.Contains(got, "0x80073cf3") {
+		t.Fatalf("wrapAppxErr(signed ExitCode) = %q, want 0x80073cf3", got)
+	}
+
+	// 3. Bare OpenAI MSIX missing-dependency failure (0x80073cf3) must skip root OpenAI MSIX
+	//    and fall back to Tier 2 FE3 with -DependencyPath.
+	var rootHits, fe3Hits int
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/openai/windows-release.json":
+			_, _ = w.Write([]byte(`{"schemaVersion":1,"packageVersion":"26.1215.2850.0","packages":[{"architecture":"x64","downloadUrl":"` + srv.URL + `/openai/releases/26.1215.2850.0/ChatGPT-x64.msix"}]}`))
+		case r.URL.Path == "/openai/releases/26.1215.2850.0/ChatGPT-x64.msix":
+			_, _ = w.Write([]byte("BARE_OPENAI_MSIX"))
+		case r.URL.Path == "/openai/ChatGPT-x64.msix":
+			rootHits++
+			_, _ = w.Write([]byte("BARE_ROOT_MSIX"))
+		case strings.HasPrefix(r.URL.Path, "/v7.0/products"):
+			fe3Hits++
+			_, _ = w.Write([]byte(`{"Products":[{"DisplaySkuAvailabilities":[{"Sku":{"Properties":{"FulfillmentData":"{\"WuCategoryId\":\"12345678-aaaa-bbbb-cccc-1234567890ab\"}"}}}]}]}`))
+		case r.URL.Path == "/fe3":
+			b, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(b), "GetCookie") {
+				_, _ = w.Write([]byte(`<s:Envelope><s:Body><GetCookieResponse><GetCookieResult><EncryptedData>C</EncryptedData></GetCookieResult></GetCookieResponse></s:Body></s:Envelope>`))
+				return
+			}
+			_, _ = w.Write([]byte(`<s:Envelope><s:Body><SyncUpdatesResponse><SyncUpdatesResult><NewUpdates>
+<UpdateInfo><Xml>&lt;ExtendedProperties PackageMoniker="OpenAI.Codex_26.1215.2850.0_x64__2p2nqsd0c76g0" /&gt;&lt;UpdateIdentity UpdateID="uid-main" RevisionNumber="1" /&gt;</Xml></UpdateInfo>
+<UpdateInfo><Xml>&lt;ExtendedProperties PackageMoniker="Microsoft.VCLibs.140.00.UWPDesktop_14.0.33728.0_x64__8wekyb3d8bbwe" /&gt;&lt;UpdateIdentity UpdateID="uid-dep" RevisionNumber="2" /&gt;</Xml></UpdateInfo>
+</NewUpdates></SyncUpdatesResult></SyncUpdatesResponse></s:Body></s:Envelope>`))
+		case r.URL.Path == "/fe3/secured":
+			b, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(b), "uid-main") {
+				_, _ = w.Write([]byte(`<s:Envelope><s:Body><GetExtendedUpdateInfo2Response><GetExtendedUpdateInfo2Result><FileLocations><FileLocation><Url>` + srv.URL + `/cdn/codex.msix</Url></FileLocation></FileLocations></GetExtendedUpdateInfo2Result></GetExtendedUpdateInfo2Response></s:Body></s:Envelope>`))
+				return
+			}
+			_, _ = w.Write([]byte(`<s:Envelope><s:Body><GetExtendedUpdateInfo2Response><GetExtendedUpdateInfo2Result><FileLocations><FileLocation><Url>` + srv.URL + `/cdn/vclibs.appx</Url></FileLocation></FileLocations></GetExtendedUpdateInfo2Result></GetExtendedUpdateInfo2Response></s:Body></s:Envelope>`))
+		case strings.HasPrefix(r.URL.Path, "/cdn/"):
+			_, _ = w.Write([]byte("FE3_BINARY"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	var sawDepOnSecondCall bool
+	elevCalls := 0
+	inst := NewCodexAppInstaller(StoreAppInstaller{
+		AppHome:            t.TempDir(),
+		TargetOS:           "windows",
+		TargetArch:         "amd64",
+		DisplayCatalogBase: srv.URL,
+		FE3Endpoint:        srv.URL + "/fe3",
+		OpenAICDNBase:      srv.URL + "/openai",
+		HTTPClient:         srv.Client(),
+		IsElevatedFn:       func() bool { return false },
+		ElevatedRunner: func(_ context.Context, _ string, args []string) (uint32, error) {
+			elevCalls++
+			joined := strings.Join(args, " ")
+			if elevCalls == 1 {
+				if strings.Contains(joined, "-DependencyPath") {
+					t.Errorf("first OpenAI CDN attempt should not have -DependencyPath: %s", joined)
+				}
+				return 0x80073cf3, nil
+			}
+			sawDepOnSecondCall = strings.Contains(joined, "-DependencyPath")
+			return 0, nil
+		},
+	})
+	res, err := inst.Install(context.Background())
+	if err != nil || res.Channel != ChannelMicrosoftCDN {
+		t.Fatalf("expected FE3 fallback success after 0x80073cf3, got res=%+v err=%v", res, err)
+	}
+	if rootHits != 0 {
+		t.Fatalf("must not retry bare root OpenAI MSIX on 0x80073cf3, got rootHits=%d", rootHits)
+	}
+	if fe3Hits != 1 || !sawDepOnSecondCall {
+		t.Fatalf("expected FE3 fallback with -DependencyPath, got fe3Hits=%d sawDep=%v", fe3Hits, sawDepOnSecondCall)
+	}
+
+	// 4. Non-dependency local deploy error (e.g. 0x80073d02 app in use) must still short-circuit without FE3.
+	fe3Hits = 0
+	instSC := NewCodexAppInstaller(StoreAppInstaller{
+		AppHome:            t.TempDir(),
+		TargetOS:           "windows",
+		TargetArch:         "amd64",
+		DisplayCatalogBase: srv.URL,
+		FE3Endpoint:        srv.URL + "/fe3",
+		OpenAICDNBase:      srv.URL + "/openai",
+		HTTPClient:         srv.Client(),
+		IsElevatedFn:       func() bool { return false },
+		ElevatedRunner: func(context.Context, string, []string) (uint32, error) {
+			return 0x80073d02, nil
+		},
+	})
+	if _, err := instSC.Install(context.Background()); err == nil || !strings.Contains(err.Error(), "0x80073d02") {
+		t.Fatalf("expected short-circuit error containing 0x80073d02, got %v", err)
+	}
+	if fe3Hits != 0 {
+		t.Fatalf("non-dependency deploy error must short-circuit FE3, got fe3Hits=%d", fe3Hits)
+	}
+}

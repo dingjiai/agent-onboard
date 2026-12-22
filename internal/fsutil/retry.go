@@ -7,7 +7,7 @@ import (
 )
 
 // fileOpRetryDelays defines the exponential backoff delays between retries for
-// transient Windows antivirus/search-indexer file locks (8 total attempts, ~5.05s max).
+// transient Windows antivirus/search-indexer single-file locks (8 attempts, ~5.05s max).
 var fileOpRetryDelays = []time.Duration{
 	50 * time.Millisecond,
 	100 * time.Millisecond,
@@ -16,6 +16,23 @@ var fileOpRetryDelays = []time.Duration{
 	800 * time.Millisecond,
 	1500 * time.Millisecond,
 	2000 * time.Millisecond,
+}
+
+// dirOpRetryDelays defines a wider backoff schedule for whole-directory atomic
+// swaps where real-time AV scanners inspect thousands of freshly extracted files
+// (12 attempts, ~14.55s max).
+var dirOpRetryDelays = []time.Duration{
+	50 * time.Millisecond,
+	100 * time.Millisecond,
+	200 * time.Millisecond,
+	400 * time.Millisecond,
+	800 * time.Millisecond,
+	1500 * time.Millisecond,
+	2000 * time.Millisecond,
+	2000 * time.Millisecond,
+	2500 * time.Millisecond,
+	2500 * time.Millisecond,
+	2500 * time.Millisecond,
 }
 
 // isTransientFileLockFn is a package hook defaulting to the platform classifier.
@@ -30,6 +47,10 @@ func RetryFileOp(fn func() error) error {
 // RetryFileOpContext executes fn and retries with bounded exponential backoff on
 // transient file-lock errors, aborting early if ctx is canceled during backoff.
 func RetryFileOpContext(ctx context.Context, fn func() error) error {
+	return retryFileOpWithDelays(ctx, fileOpRetryDelays, fn)
+}
+
+func retryFileOpWithDelays(ctx context.Context, delays []time.Duration, fn func() error) error {
 	if fn == nil {
 		return nil
 	}
@@ -40,7 +61,7 @@ func RetryFileOpContext(ctx context.Context, fn func() error) error {
 	if err == nil || !isTransientFileLockFn(err) {
 		return err
 	}
-	for _, delay := range fileOpRetryDelays {
+	for _, delay := range delays {
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
@@ -59,6 +80,14 @@ func RetryFileOpContext(ctx context.Context, fn func() error) error {
 // RenameWithRetry wraps os.Rename with RetryFileOp for transient file-lock resilience.
 func RenameWithRetry(oldpath, newpath string) error {
 	return RetryFileOp(func() error {
+		return os.Rename(fixLongPlatformPath(oldpath), fixLongPlatformPath(newpath))
+	})
+}
+
+// RenameDirWithRetry wraps os.Rename with the wider directory-level backoff schedule
+// to tolerate real-time AV scans across freshly extracted runtime/CLI trees.
+func RenameDirWithRetry(oldpath, newpath string) error {
+	return retryFileOpWithDelays(context.Background(), dirOpRetryDelays, func() error {
 		return os.Rename(fixLongPlatformPath(oldpath), fixLongPlatformPath(newpath))
 	})
 }

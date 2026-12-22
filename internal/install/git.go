@@ -181,7 +181,7 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 		}
 	}
 
-	if err := replaceDirectoryAtomically(extractedRoot, paths.runtimeDir, fsutil.RenameWithRetry); err != nil {
+	if err := replaceDirectoryAtomically(extractedRoot, paths.runtimeDir, fsutil.RenameDirWithRetry); err != nil {
 		_ = fsutil.RemoveStrictDescendant(paths.appHome, paths.stageDir)
 		low := strings.ToLower(err.Error())
 		if runtime.GOOS == "windows" && (errors.Is(err, os.ErrPermission) || strings.Contains(low, "access is denied") || strings.Contains(low, "being used by another process")) {

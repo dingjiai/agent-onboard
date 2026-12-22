@@ -306,3 +306,91 @@ func TestNpmInstallStallDetectorFailsOverToNextRegistry(t *testing.T) {
 		t.Fatalf("non-monotonic disk progress must not trigger false stall kill, got err=%v", err)
 	}
 }
+
+func TestDirSizeBytesTracksOpenFileAndFailoverCleansCacacheTmp(t *testing.T) {
+	// 1. Live size must reflect bytes written to an still-open handle (Windows NTFS WIN32_FIND_DATA lag).
+	liveDir := t.TempDir()
+	f, err := os.Create(filepath.Join(liveDir, "streaming.tgz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	if _, err := f.Write(make([]byte, 4096)); err != nil {
+		t.Fatal(err)
+	}
+	if got := dirSizeBytes(liveDir); got != 4096 {
+		t.Fatalf("dirSizeBytes on open file after first write = %d, want 4096", got)
+	}
+	if _, err := f.Write(make([]byte, 8192)); err != nil {
+		t.Fatal(err)
+	}
+	if got := dirSizeBytes(liveDir); got != 12288 {
+		t.Fatalf("dirSizeBytes on open file after second write = %d, want 12288", got)
+	}
+
+	// 2. Failover (i > 0) must purge _cacache/tmp while keeping content-addressed cache entries.
+	appHome := t.TempDir()
+	nodeDir := RuntimeDir(appHome, "node")
+	if err := os.MkdirAll(filepath.Join(nodeDir, "node_modules", "npm", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{
+		filepath.Join(nodeDir, "node.exe"),
+		filepath.Join(nodeDir, "node"),
+		filepath.Join(nodeDir, "node_modules", "npm", "bin", "npm-cli.js"),
+	} {
+		if err := os.WriteFile(p, []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tmpPart := filepath.Join(appHome, "cache", "npm-cache", "_cacache", "tmp", "partial.tgz")
+	contentFile := filepath.Join(appHome, "cache", "npm-cache", "_cacache", "content-v2", "keep.bin")
+	var sawTmpCleaned, sawContentKept bool
+	inst := &NpmPackageInstaller{
+		AppHome:        appHome,
+		InstallDir:     ManagedInstallDir(appHome, "agents/codex-cli/npm"),
+		PackageName:    "@openai/codex",
+		BinaryName:     "codex",
+		DisplayNameStr: "Codex CLI",
+		AgentID:        "codex-cli",
+		NpmRegistries:  []string{"https://r1.example", "https://r2.example"},
+		PathStore:      &memTestPathStore{},
+		Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+			joined := strings.Join(args, " ")
+			if strings.Contains(joined, "r1.example") {
+				if err := os.MkdirAll(filepath.Dir(tmpPart), 0o755); err != nil {
+					return "", err
+				}
+				if err := os.WriteFile(tmpPart, make([]byte, 2048), 0o600); err != nil {
+					return "", err
+				}
+				if err := os.MkdirAll(filepath.Dir(contentFile), 0o755); err != nil {
+					return "", err
+				}
+				if err := os.WriteFile(contentFile, []byte("ok"), 0o600); err != nil {
+					return "", err
+				}
+				return "", errors.New("registry 1 stalled")
+			}
+			if strings.Contains(joined, "r2.example") {
+				_, tmpErr := os.Stat(tmpPart)
+				sawTmpCleaned = os.IsNotExist(tmpErr)
+				_, contentErr := os.Stat(contentFile)
+				sawContentKept = contentErr == nil
+				return "added 1 package", nil
+			}
+			return "codex-cli 0.175.0", nil
+		},
+	}
+	if err := inst.Install(context.Background()); err != nil {
+		t.Fatalf("Install failover failed: %v", err)
+	}
+	if !sawTmpCleaned {
+		t.Fatal("expected _cacache/tmp to be purged before second registry attempt")
+	}
+	if !sawContentKept {
+		t.Fatal("expected _cacache/content-v2 to be preserved across registry failover")
+	}
+}

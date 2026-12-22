@@ -519,6 +519,15 @@ func isShortCircuitDeployError(err error) bool {
 	return err != nil && (errors.Is(err, install.ErrElevationCanceled) || errors.As(err, &deployErr))
 }
 
+func isAppxMissingDepErr(err error) bool {
+	return errContainsAny(err,
+		"0x80073cf3",
+		"0x80073cfd",
+		"error_install_resolve_dependency_failed",
+		"error_install_prerequisite_failed",
+	)
+}
+
 func errContainsAny(err error, tokens ...string) bool {
 	if err == nil {
 		return false
@@ -706,7 +715,7 @@ func (c *StoreAppInstaller) tryOpenAICDN(ctx context.Context, res *InstallResult
 		}
 		return true, false, "", false, nil
 	} else {
-		if isShortCircuitDeployError(instErr) {
+		if isShortCircuitDeployError(instErr) && !isAppxMissingDepErr(instErr) {
 			return false, false, "", true, instErr
 		}
 		res.Attempts = append(res.Attempts, i18n.T("OpenAI CDN：", "OpenAI CDN: ")+instErr.Error())
@@ -1023,22 +1032,40 @@ func (c *StoreAppInstaller) deployAppxPackage(ctx context.Context, mainPath stri
 	return err
 }
 
+func formatAppxExitCode(code uint32) string {
+	if code >= 0x80000000 {
+		return fmt.Sprintf("HRESULT 0x%08x", code)
+	}
+	return i18n.Tf("退出码 %d", "exit code %d", code)
+}
+
 func wrapAppxErr(err error, code uint32, detail string) error {
 	detail = strings.TrimSpace(detail)
+	if code == 0 && err != nil {
+		var ec interface{ ExitCode() int }
+		if errors.As(err, &ec) {
+			if c := ec.ExitCode(); c != 0 {
+				code = uint32(c)
+			}
+		}
+	}
 	if err != nil {
 		if detail != "" {
 			return &localDeployError{err: fmt.Errorf(i18n.T("Add-AppxPackage 失败：%w (%s)", "Add-AppxPackage failed: %w (%s)"), err, detail)}
 		}
+		if code >= 0x80000000 {
+			return &localDeployError{err: fmt.Errorf(i18n.T("Add-AppxPackage 失败（%s）：%w", "Add-AppxPackage failed (%s): %w"), formatAppxExitCode(code), err)}
+		}
 		return &localDeployError{err: fmt.Errorf(i18n.T("Add-AppxPackage 失败：%w", "Add-AppxPackage failed: %w"), err)}
 	}
 	if detail != "" {
-		return &localDeployError{err: fmt.Errorf(i18n.T("Add-AppxPackage 失败（退出码 %d）：%s", "Add-AppxPackage failed (exit code %d): %s"), code, detail)}
+		return &localDeployError{err: fmt.Errorf(i18n.T("Add-AppxPackage 失败（%s）：%s", "Add-AppxPackage failed (%s): %s"), formatAppxExitCode(code), detail)}
 	}
-	return &localDeployError{err: fmt.Errorf(i18n.T("Add-AppxPackage 失败（退出码 %d）", "Add-AppxPackage failed (exit code %d)"), code)}
+	return &localDeployError{err: fmt.Errorf(i18n.T("Add-AppxPackage 失败（%s）", "Add-AppxPackage failed (%s)"), formatAppxExitCode(code))}
 }
 
 func wrapAppxScript(innerCmd string) string {
-	return cmdutil.PSModulePathPin + "$ProgressPreference='SilentlyContinue'; try { " + innerCmd + " } catch { [Console]::Error.WriteLine(($_ | Out-String).Trim()); exit 1 }"
+	return cmdutil.PSModulePathPin + "$ProgressPreference='SilentlyContinue'; try { " + innerCmd + " } catch { $msg = ($_ | Out-String).Trim(); [Console]::Error.WriteLine($msg); $hr = if ($_.Exception) { $_.Exception.HResult } else { 0 }; if ($msg -match '\\b0x[89a-fA-F][0-9a-fA-F]{7}\\b') { $hr = [Convert]::ToInt32($Matches[0], 16) }; if ($hr -eq 0) { $hr = 1 }; exit $hr }"
 }
 
 func (c *StoreAppInstaller) runDirectAppx(ctx context.Context, psExe, innerCmd string) error {

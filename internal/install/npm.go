@@ -341,6 +341,12 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 			return fmt.Errorf(i18n.T("创建 %s 暂存目录失败：%w", "failed to create %s staging directory: %w"), label, err)
 		}
 		if i > 0 {
+			tmpCache := filepath.Join(npmCacheDir, "_cacache", "tmp")
+			if appHome != "" {
+				_ = fsutil.RemoveStrictDescendant(appHome, tmpCache)
+			} else {
+				_ = fsutil.RemoveAllWithRetry(tmpCache)
+			}
 			if err := os.MkdirAll(npmCacheDir, 0o755); err != nil {
 				return fmt.Errorf(i18n.T("创建 npm 隔离缓存目录失败：%w", "failed to create isolated npm cache directory: %w"), err)
 			}
@@ -499,7 +505,7 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 		}
 	}
 
-	if err := replaceDirectoryAtomically(stageDir, installDir, fsutil.RenameWithRetry); err != nil {
+	if err := replaceDirectoryAtomically(stageDir, installDir, fsutil.RenameDirWithRetry); err != nil {
 		low := strings.ToLower(err.Error())
 		if runtime.GOOS == "windows" && (errors.Is(err, os.ErrPermission) || strings.Contains(low, "access is denied") || strings.Contains(low, "being used by another process")) {
 			return &ui.UserError{
@@ -924,13 +930,11 @@ func fileExists(path string) bool {
 
 func dirSizeBytes(root string) int64 {
 	var total int64
-	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || !d.Type().IsRegular() {
 			return nil
 		}
-		if fi, infoErr := d.Info(); infoErr == nil {
-			total += fi.Size()
-		}
+		total += fileLiveSize(p, d)
 		return nil
 	})
 	return total

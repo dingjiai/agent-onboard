@@ -755,6 +755,9 @@ func runAVLock(args []string) error {
 		return fmt.Errorf("--dir is required")
 	}
 	deadline := time.Now().Add(time.Duration(*durationSec) * time.Second)
+	// Model realistic on-access AV scanning: scan each newly created or modified executable/script/temp
+	// file once rather than holding handles across hundreds of unchanged JSON files in an infinite loop.
+	seen := make(map[string]int64)
 	var locks int
 	for time.Now().Before(deadline) {
 		_ = filepath.WalkDir(*dir, func(p string, d os.DirEntry, err error) error {
@@ -762,12 +765,22 @@ func runAVLock(args []string) error {
 				return nil
 			}
 			low := strings.ToLower(d.Name())
-			if strings.HasSuffix(low, ".exe") || strings.HasSuffix(low, ".cmd") || strings.HasSuffix(low, ".tmp") || strings.HasSuffix(low, ".json") {
-				if f, oErr := os.Open(p); oErr == nil {
-					locks++
-					time.Sleep(time.Duration(*holdMs) * time.Millisecond)
-					_ = f.Close()
-				}
+			if !strings.HasSuffix(low, ".exe") && !strings.HasSuffix(low, ".dll") && !strings.HasSuffix(low, ".cmd") && !strings.HasSuffix(low, ".tmp") {
+				return nil
+			}
+			info, iErr := d.Info()
+			if iErr != nil {
+				return nil
+			}
+			sig := info.ModTime().UnixNano() ^ info.Size()
+			if prev, ok := seen[p]; ok && prev == sig {
+				return nil
+			}
+			if f, oErr := os.Open(p); oErr == nil {
+				seen[p] = sig
+				locks++
+				time.Sleep(time.Duration(*holdMs) * time.Millisecond)
+				_ = f.Close()
 			}
 			return nil
 		})

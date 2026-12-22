@@ -141,7 +141,7 @@ Set-Content -LiteralPath '$stdResult' -Value (`$log -join "`n") -Encoding ASCII
             $r1 = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'codex-cli') -TimeoutSec 420
             $r2 = Invoke-BenchProcess -FilePath $exe -Arguments @('uninstall', '--target', 'codex-cli', '--yes') -TimeoutSec 120
             $ok = ($r1.ExitCode -eq 0) -and ($r2.ExitCode -eq 0)
-            return @{ Status = $(if ($ok) { 'PASS' } else { 'WARN' }); ExitCode = $r2.ExitCode; Summary = "under AV lock: install=$($r1.ExitCode) uninstall=$($r2.ExitCode)"; Output = ("INSTALL:`n" + $r1.Combined + "`nUNINSTALL:`n" + $r2.Combined) }
+            return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r2.ExitCode; Summary = "under AV lock: install=$($r1.ExitCode) uninstall=$($r2.ExitCode)"; Output = ("INSTALL:`n" + $r1.Combined + "`nUNINSTALL:`n" + $r2.Combined) }
         } finally {
             try { if (-not $avProc.HasExited) { $avProc.Kill() } } catch {}
         }
@@ -157,7 +157,7 @@ Set-Content -LiteralPath '$stdResult' -Value (`$log -join "`n") -Encoding ASCII
             $r = Invoke-BenchProcess -FilePath $avExe -Arguments @('update', '--manifest', "$($mock.HttpsBase)/update/manifest/0.2.99") -TimeoutSec 60
             $ver = Invoke-BenchProcess -FilePath $avExe -Arguments @('version') -TimeoutSec 15
             $ok = ($r.ExitCode -eq 0) -and ($ver.StdOut -match '0\.2\.99')
-            return @{ Status = $(if ($ok) { 'PASS' } else { 'WARN' }); ExitCode = $r.ExitCode; Summary = "selfupdate under AV lock ok=$ok"; Output = ($r.Combined + "`nVER:`n" + $ver.Combined) }
+            return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "selfupdate under AV lock ok=$ok"; Output = ($r.Combined + "`nVER:`n" + $ver.Combined) }
         } finally {
             try { if (-not $avProc.HasExited) { $avProc.Kill() } } catch {}
         }

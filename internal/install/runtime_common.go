@@ -126,7 +126,7 @@ func runBoundedVersionProbe(
 // replaceDirectoryAtomically swaps stageDir into targetDir without deleting targetDir first.
 func replaceDirectoryAtomically(stageDir, targetDir string, renameFn func(oldpath, newpath string) error) error {
 	if renameFn == nil {
-		renameFn = fsutil.RenameWithRetry
+		renameFn = fsutil.RenameDirWithRetry
 	}
 	if err := os.MkdirAll(filepath.Dir(targetDir), 0o755); err != nil {
 		return err
@@ -144,7 +144,7 @@ func replaceDirectoryAtomically(stageDir, targetDir string, renameFn func(oldpat
 	if err := renameFn(stageDir, targetDir); err != nil {
 		if hadExisting {
 			if rbErr := renameFn(oldDir, targetDir); rbErr != nil {
-				_ = fsutil.RenameWithRetry(oldDir, targetDir)
+				_ = fsutil.RenameDirWithRetry(oldDir, targetDir)
 			}
 		}
 		_ = fsutil.RemoveAllWithRetry(stageDir)

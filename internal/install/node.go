@@ -267,7 +267,7 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 
 	_, statErr := os.Stat(paths.runtimeDir)
 	hadExisting := statErr == nil
-	if err := replaceNodeDirFn(paths.stageDir, paths.runtimeDir, fsutil.RenameWithRetry); err != nil {
+	if err := replaceNodeDirFn(paths.stageDir, paths.runtimeDir, fsutil.RenameDirWithRetry); err != nil {
 		_ = fsutil.RemoveStrictDescendant(paths.appHome, archivePath)
 		low := strings.ToLower(err.Error())
 		if runtime.GOOS == "windows" && (errors.Is(err, os.ErrPermission) || strings.Contains(low, "access is denied") || strings.Contains(low, "being used by another process")) {

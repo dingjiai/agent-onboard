@@ -155,7 +155,7 @@ func (p *PwshInstaller) Install(ctx context.Context) error {
 		}
 	}
 
-	if err := replaceDirectoryAtomically(paths.stageDir, paths.runtimeDir, fsutil.RenameWithRetry); err != nil {
+	if err := replaceDirectoryAtomically(paths.stageDir, paths.runtimeDir, fsutil.RenameDirWithRetry); err != nil {
 		low := strings.ToLower(err.Error())
 		if runtime.GOOS == "windows" && (errors.Is(err, os.ErrPermission) || strings.Contains(low, "access is denied") || strings.Contains(low, "being used by another process")) {
 			return &ui.UserError{
