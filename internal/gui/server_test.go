@@ -3881,9 +3881,24 @@ func TestGUIPolishAssetContracts(t *testing.T) {
 		".dialog[open] > * { animation: aoDialogIn",
 		".dialog > .dialog-std { width: min(420px, 90vw); height: min(430px, calc(100vh - 2rem)); overflow: hidden; }",
 		".btn.is-saved",
+		"backdrop-filter:",
+		".log-drawer > .log-box { background: transparent; }",
+		"#btnRestartUpdate {",
+		"#btnRestartUpdate.is-ready {",
+		"@keyframes aoUpdateBreathe {",
+		"@keyframes aoUpdateReadyPulse {",
 	} {
 		if !strings.Contains(cssStr, wantCSS) {
 			t.Fatalf("app.css missing expected polish rule %q", wantCSS)
+		}
+	}
+	for _, rawLine := range strings.Split(strings.ReplaceAll(cssStr, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(trimmed, ".workspace {") && (!strings.Contains(trimmed, "linear-gradient(") || !strings.Contains(trimmed, "var(--canvas)")) {
+			t.Fatalf(".workspace rule must use linear-gradient referencing var(--canvas): %s", trimmed)
+		}
+		if strings.HasPrefix(trimmed, "#btnRestartUpdate") && strings.Contains(trimmed, "infinite") {
+			t.Fatalf("#btnRestartUpdate must use finite pulse iterations to avoid continuous idle repaints: %s", trimmed)
 		}
 	}
 
@@ -3921,6 +3936,7 @@ func TestGUIPolishAssetContracts(t *testing.T) {
 		"#FFE432",
 		"#FC413D",
 		"kindIconSVG",
+		"btn.classList.toggle('is-ready', state.updateReady)",
 	} {
 		if !strings.Contains(jsStr, wantJS) {
 			t.Fatalf("app.js missing expected polish logic %q", wantJS)

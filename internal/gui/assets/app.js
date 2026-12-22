@@ -439,10 +439,11 @@
 
   const setSelfUpdate = (ver, ready) => {
     state.updateVersion = ver || '';
-    state.updateReady = ready;
+    state.updateReady = Boolean(ver && ready);
     const btn = $('btnRestartUpdate');
     btn.hidden = !ver;
-    if (ver) btn.textContent = t(ready ? 'status.restartUpdateBtn' : 'status.downloadUpdateBtn', { ver });
+    btn.classList.toggle('is-ready', state.updateReady);
+    if (ver) btn.textContent = t(state.updateReady ? 'status.restartUpdateBtn' : 'status.downloadUpdateBtn', { ver });
   };
 
   const normalizeVer = (v) => String(v || '').trim().replace(/^[vV]+/, '');

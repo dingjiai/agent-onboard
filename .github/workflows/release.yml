@@ -395,7 +395,35 @@ jobs:
             throw "Failed to verify whether GitHub Release '$ver' already exists in '$repo' (exit $viewExit): $viewErr"
           }
 
-          $argsList = @('release', 'create', $ver) + $files + @('--repo', $repo, '--title', "agent-onboard $ver", '--generate-notes')
+          function Format-AssetMB([string]$RelPath) {
+            $bytes = (Get-Item -LiteralPath $RelPath).Length
+            return [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0:F2} MB', ($bytes / 1MB))
+          }
+
+          $x64ZipMB   = Format-AssetMB 'dist/agent-onboard-x64.zip'
+          $arm64ZipMB = Format-AssetMB 'dist/agent-onboard-arm64.zip'
+          $x64ExeMB   = Format-AssetMB 'dist/agent-onboard.exe'
+          $macArm64MB = Format-AssetMB 'dist/agent-onboard-darwin-arm64'
+          $macAmd64MB = Format-AssetMB 'dist/agent-onboard-darwin-amd64'
+          $linAmd64MB = Format-AssetMB 'dist/agent-onboard-linux-amd64'
+          $linArm64MB = Format-AssetMB 'dist/agent-onboard-linux-arm64'
+
+          $notesHeader = @(
+            '> **单文件绿色免安装 · 下载体积说明 / Portable Single-Binary Footprint**',
+            ('> Windows x64 推荐下载 **`agent-onboard-x64.zip`（{0}）**，解压即得单文件 `agent-onboard.exe`（未压缩裸二进制为 {1}，无安装包外壳、零外部运行时依赖、零后台常驻）。所有产物请对照 `checksums.txt` 核验 SHA-256。' -f $x64ZipMB, $x64ExeMB),
+            ('> For Windows x64, download **`agent-onboard-x64.zip` ({0})** — extracts directly to the standalone `agent-onboard.exe` ({1} uncompressed; no installer wrapper, external runtime, or background daemon). Verify SHA-256 against `checksums.txt`.' -f $x64ZipMB, $x64ExeMB),
+            '',
+            '| 平台 / Platform | 推荐产物 / Asset | 下载体积 / Download Size |',
+            '| :--- | :--- | ---: |',
+            ('| Windows x64 (`amd64`) | `agent-onboard-x64.zip` *(portable `.exe`)* | **{0}** |' -f $x64ZipMB),
+            ('| Windows ARM64 (`arm64`) | `agent-onboard-arm64.zip` *(portable `.exe`)* | **{0}** |' -f $arm64ZipMB),
+            ('| macOS Apple Silicon (`arm64`) | `agent-onboard-darwin-arm64` | {0} |' -f $macArm64MB),
+            ('| macOS Intel (`amd64`) | `agent-onboard-darwin-amd64` | {0} |' -f $macAmd64MB),
+            ('| Linux x64 (`amd64`) | `agent-onboard-linux-amd64` | {0} |' -f $linAmd64MB),
+            ('| Linux ARM64 (`arm64`) | `agent-onboard-linux-arm64` | {0} |' -f $linArm64MB)
+          ) -join "`n"
+
+          $argsList = @('release', 'create', $ver) + $files + @('--repo', $repo, '--title', "agent-onboard $ver", '--notes', $notesHeader, '--generate-notes')
           & gh @argsList
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

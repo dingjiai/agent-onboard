@@ -203,6 +203,10 @@ $releaseYmlText = [System.IO.File]::ReadAllText($releaseYmlPath, [System.Text.En
 if ($releaseYmlText.IndexOf('\Av(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', [System.StringComparison]::Ordinal) -lt 0) {
     throw ".github/workflows/release.yml is missing strict SemVer 2.0.0 tag validation regex."
 }
+if ($releaseYmlText.IndexOf('Format-AssetMB', [System.StringComparison]::Ordinal) -lt 0 -or
+    $releaseYmlText.IndexOf("'--notes', `$notesHeader, '--generate-notes'", [System.StringComparison]::Ordinal) -lt 0) {
+    throw ".github/workflows/release.yml is missing dynamic release notes archive size header (--notes + --generate-notes)."
+}
 
 $selfUpdateGoPath = Join-Path $repoRoot 'internal\selfupdate\update.go'
 $engineGoPath = Join-Path $repoRoot 'internal\engine\engine.go'
