@@ -77,6 +77,7 @@ func TestAntigravityPlatformKeyAndInstall(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	spec, _ := catalog.GetComponent(catalog.ComponentAntigravityCLI)
 	for _, tc := range []struct {
 		goos, arch, wantFile string
 		wantBytes            []byte
@@ -84,14 +85,25 @@ func TestAntigravityPlatformKeyAndInstall(t *testing.T) {
 		{"windows", "amd64", "agy.exe", winBin},
 		{"darwin", "arm64", "agy", unixBin},
 	} {
+		appHome := t.TempDir()
+		staleStage := filepath.Join(ManagedInstallDir(appHome, spec.ManagedSubdir), ".agy-stage-orphaned")
+		if err := os.MkdirAll(staleStage, 0o755); err != nil {
+			t.Fatalf("mkdir stale stage: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(staleStage, "payload"), []byte("partial"), 0o644); err != nil {
+			t.Fatalf("write stale payload: %v", err)
+		}
 		st, ps := state.New("test"), &agyTestPathStore{}
 		var lastDone int64
 		res, err := InstallAntigravityCLI(context.Background(), st, AntigravityInstallOptions{
-			AppHome: t.TempDir(), ManifestBaseURL: srv.URL + "/manifests", TargetOS: tc.goos, TargetArch: tc.arch, HTTPClient: srv.Client(), PathStore: ps,
+			AppHome: appHome, ManifestBaseURL: srv.URL + "/manifests", TargetOS: tc.goos, TargetArch: tc.arch, HTTPClient: srv.Client(), PathStore: ps,
 			Progress: func(done, _ int64) { lastDone = done },
 		})
 		if err != nil || res.Version != "1.5.29" || filepath.Base(res.BinaryPath) != tc.wantFile {
 			t.Fatalf("%s install = (%+v, %v)", tc.goos, res, err)
+		}
+		if _, err := os.Stat(staleStage); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s expected stale stage dir removed, stat err=%v", tc.goos, err)
 		}
 		if lastDone <= 0 {
 			t.Fatalf("%s expected progress callback to report downloaded bytes", tc.goos)

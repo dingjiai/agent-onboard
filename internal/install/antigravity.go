@@ -232,6 +232,13 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 	if err := os.MkdirAll(managedDir, 0o755); err != nil {
 		return nil, err
 	}
+	if entries, rErr := os.ReadDir(managedDir); rErr == nil {
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), ".agy-stage-") {
+				_ = os.RemoveAll(filepath.Join(managedDir, e.Name()))
+			}
+		}
+	}
 	stageDir, err := os.MkdirTemp(managedDir, ".agy-stage-*")
 	if err != nil {
 		return nil, err

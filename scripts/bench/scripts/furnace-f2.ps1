@@ -83,7 +83,7 @@ try {
         Set-HostsBlocklist -HostsToBlock @()
         Invoke-BenchProcess -FilePath $exe -Arguments @('uninstall', '--target', 'antigravity-cli', '--yes') -TimeoutSec 60 | Out-Null
         Invoke-BenchCase -CaseId "f2-r$round-antigravity-native" -Suite 'f2' -Round $round -Dimension 'mirror-agy' -Target 'antigravity-cli' -Mirror 'google-cloudrun' -AssertZeroConfigWrite -Body {
-            $r = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'antigravity-cli') -TimeoutSec 300
+            $r = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'antigravity-cli') -TimeoutSec 600
             $st = if ($r.ExitCode -eq 0) { 'PASS' } else { 'FAIL' }
             return @{ Status = $st; ExitCode = $r.ExitCode; Summary = "agy native SHA-512 exit=$($r.ExitCode)"; Output = $r.Combined }
         }

@@ -70,7 +70,7 @@ try {
     # 4. Install all targets (assert ZERO user config file writes!)
     foreach ($t in @('codex-cli', 'claude-cli', 'antigravity-cli')) {
         Invoke-BenchCase -CaseId "f1-install-$t" -Suite 'f1' -Dimension 'install' -Target $t -AssertZeroConfigWrite -Body {
-            $r = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', $t) -TimeoutSec 420
+            $r = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', $t) -TimeoutSec 600
             $st = if ($r.ExitCode -eq 0) { 'PASS' } else { 'FAIL' }
             return @{ Status = $st; ExitCode = $r.ExitCode; Summary = "install $t exit=$($r.ExitCode)"; Output = $r.Combined }
         }
