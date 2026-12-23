@@ -213,12 +213,30 @@ run_case "wsl-cli-reject-secret-k" "cli-guard" "" "" "direct" 1 1 0 "$EXE" confi
 run_case "wsl-cli-reject-all-uninstall" "cli-guard" "" "" "direct" 1 1 0 "$EXE" uninstall --all --yes
 run_case "wsl-cli-reject-restore" "cli-guard" "" "" "direct" 1 1 0 "$EXE" configure --target codex-cli --restore --yes
 run_case "wsl-cli-reject-workspace" "cli-guard" "" "" "direct" 1 1 0 "$EXE" workspace --target codex-cli
+run_case "wsl-cli-reject-ver-unsupported" "cli-guard" "" "" "direct" 1 1 0 "$EXE" install --target antigravity-cli --version 1.0.0
+run_case "wsl-cli-reject-ver-invalid" "cli-guard" "" "" "direct" 1 1 0 "$EXE" install --target codex-cli --version "bad/ver"
 run_case "wsl-doctor-clean-json" "inspect" "" "" "direct" 1 1 1 "$EXE" doctor --json
 
 # 3. Install all 3 Linux targets (assert ZERO user config writes!)
 run_case "wsl-install-codex-cli" "install" "codex-cli" "all-open-race" "direct" 1 1 1 "$EXE" install --target codex-cli
 run_case "wsl-install-claude-cli" "install" "claude-cli" "all-open-race" "direct" 1 1 1 "$EXE" install --target claude-cli
-run_case "wsl-install-antigravity-cli" "install" "antigravity-cli" "google-cloudrun" "direct" 1 1 1 timeout 300 "$EXE" install --target antigravity-cli
+run_case "wsl-install-antigravity-cli" "install" "antigravity-cli" "google-cloudrun" "direct" 1 1 1 timeout 600 "$EXE" install --target antigravity-cli
+
+# 3b. Historical pinned-version downgrade install (codex-cli & claude-cli, zero config writes)
+PINNED_CHECK_CMD='
+exe="$1"; target="$2"; ver="$3"
+"$exe" install --target "$target" --version "$ver" || exit $?
+doc_out="$("$exe" doctor --json --target "$target")" || { rc=$?; printf "%s\n" "$doc_out"; exit "$rc"; }
+python3 -c '\''import json,re,sys
+d=json.loads(sys.argv[1])
+a=d.get("report",{}).get("agents",{}).get(sys.argv[2],{})
+ok=bool(a.get("installed")) and bool(re.search(r"(?<![0-9.])"+re.escape(sys.argv[3])+r"(?![0-9.])", str(a.get("version",""))))
+sys.exit(0 if ok else 1)'\'' "$doc_out" "$target" "$ver" || { printf "version mismatch for %s (want %s):\n%s\n" "$target" "$ver" "$doc_out"; exit 1; }
+'
+run_case "wsl-install-codex-cli-pinned-version" "install-version" "codex-cli" "" "direct" 1 1 1 \
+  timeout 600 bash -c "$PINNED_CHECK_CMD" _ "$EXE" codex-cli 0.179.0
+run_case "wsl-install-claude-cli-pinned-version" "install-version" "claude-cli" "" "direct" 1 1 1 \
+  timeout 600 bash -c "$PINNED_CHECK_CMD" _ "$EXE" claude-cli 2.1.352
 
 # 4. Offline verbatim configure & pure in-memory verify across all 3 protocols
 run_case "wsl-configure-codex" "configure" "codex-cli" "" "direct" 1 0 1 env AGENT_ONBOARD_API_KEY="$SECRET_CODEX" "$EXE" configure --target codex-cli --yes --base-url "$MOCK_HTTP/mode/ok/v1" --model gpt-5.4
@@ -252,7 +270,7 @@ run_case "wsl-update-redirect-downgrade-reject" "selfupdate" "self" "" "direct" 
 
 # 7. Linux RC file edge case (no trailing newline + custom exports preserved on uninstall)
 printf 'export MY_CUSTOM_VAR="keep_me"' > "$HOME/.bashrc"
-run_case "wsl-rc-no-trailing-newline-install" "dirty-system" "codex-cli" "" "direct" 1 0 1 "$EXE" install --target codex-cli
+run_case "wsl-rc-no-trailing-newline-install" "dirty-system" "codex-cli" "" "direct" 1 0 1 timeout 120 "$EXE" install --target codex-cli --version 0.179.0
 if grep -q 'export MY_CUSTOM_VAR="keep_me"' "$HOME/.bashrc"; then
   record_result "wsl-rc-custom-export-preserved" "wsl" 1 "dirty-system" "bashrc" "" "direct" "PASS" 1 0 "custom export intact without swallowed line" "" "" "true"
 else
@@ -389,7 +407,7 @@ for round in $(seq 1 "$MIRROR_ROUNDS"); do
     done
     if start_proxy 18910 -block-hosts "$block_list"; then
       run_case "wsl-r${round}-node-${nh}" "mirror-node" "node+codex-cli" "$nh" "single-mirror" "$round" 1 1 \
-        env HTTP_PROXY="http://127.0.0.1:18910" HTTPS_PROXY="http://127.0.0.1:18910" timeout 240 "$EXE" install --target codex-cli
+        env HTTP_PROXY="http://127.0.0.1:18910" HTTPS_PROXY="http://127.0.0.1:18910" timeout 360 "$EXE" install --target codex-cli
     else
       record_result "wsl-r${round}-node-${nh}" "wsl" "$round" "mirror-node" "node+codex-cli" "$nh" "single-mirror" "FAIL" 0 -1 "fault-proxy failed to start on 18910" "proxy startup failure" "$ISOLATED_ROOT/proxy-18910.log" "true"
     fi
@@ -404,7 +422,7 @@ for round in $(seq 1 "$MIRROR_ROUNDS"); do
     done
     if start_proxy 18911 -block-hosts "$block_list"; then
       run_case "wsl-r${round}-npm-${npmh}-codex" "mirror-npm" "codex-cli" "$npmh" "single-mirror" "$round" 1 1 \
-        env HTTP_PROXY="http://127.0.0.1:18911" HTTPS_PROXY="http://127.0.0.1:18911" timeout 240 "$EXE" install --target codex-cli
+        env HTTP_PROXY="http://127.0.0.1:18911" HTTPS_PROXY="http://127.0.0.1:18911" timeout 360 "$EXE" install --target codex-cli
     else
       record_result "wsl-r${round}-npm-${npmh}-codex" "wsl" "$round" "mirror-npm" "codex-cli" "$npmh" "single-mirror" "FAIL" 0 -1 "fault-proxy failed to start on 18911" "proxy startup failure" "$ISOLATED_ROOT/proxy-18911.log" "true"
     fi

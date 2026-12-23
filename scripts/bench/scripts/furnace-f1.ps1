@@ -35,8 +35,10 @@ try {
         @{ id = 'f1-cli-reject-restore';  args = @('configure', '--target', 'codex-cli', '--restore', '--yes'); expectZero = $false; desc = 'reject retired --restore configure' },
         @{ id = 'f1-cli-reject-conflict'; args = @('uninstall', '--target', 'codex-cli', '--agent', 'claude'); expectZero = $false; desc = 'reject --target + --agent conflict' },
         @{ id = 'f1-cli-reject-devauth';  args = @('login', '--agent', 'claude', '--device-auth'); expectZero = $false; desc = 'reject --device-auth on claude' },
-        @{ id = 'f1-cli-reject-badauth';  args = @('configure', '--agent', 'claude', '--auth-mode', 'invalid'); expectZero = $false; desc = 'reject invalid --auth-mode' },
-        @{ id = 'f1-cli-reject-badagent'; args = @('doctor', '--agent', 'nonexistent-ai'); expectZero = $false; desc = 'reject unsupported agent' }
+        @{ id = 'f1-cli-reject-badauth';         args = @('configure', '--agent', 'claude', '--auth-mode', 'invalid'); expectZero = $false; desc = 'reject invalid --auth-mode' },
+        @{ id = 'f1-cli-reject-badagent';        args = @('doctor', '--agent', 'nonexistent-ai'); expectZero = $false; desc = 'reject unsupported agent' },
+        @{ id = 'f1-cli-reject-ver-unsupported'; args = @('install', '--target', 'antigravity-cli', '--version', '1.0.0'); expectZero = $false; desc = 'reject --version on unsupported target' },
+        @{ id = 'f1-cli-reject-ver-invalid';     args = @('install', '--target', 'codex-cli', '--version', 'bad/ver'); expectZero = $false; desc = 'reject invalid --version syntax' }
     )
     foreach ($nc in $negCases) {
         Invoke-BenchCase -CaseId $nc.id -Suite 'f1' -Dimension 'cli-guard' -AssertZeroConfigWrite -Body {
@@ -73,6 +75,42 @@ try {
             $r = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', $t) -TimeoutSec 600
             $st = if ($r.ExitCode -eq 0) { 'PASS' } else { 'FAIL' }
             return @{ Status = $st; ExitCode = $r.ExitCode; Summary = "install $t exit=$($r.ExitCode)"; Output = $r.Combined }
+        }
+    }
+
+    # 4b. Historical pinned-version downgrade install (codex-cli & claude-cli, zero config writes)
+    $pinnedCases = @(
+        @{ target = 'codex-cli';  ver = '0.179.0' },
+        @{ target = 'claude-cli'; ver = '2.1.352' }
+    )
+    foreach ($pc in $pinnedCases) {
+        Invoke-BenchCase -CaseId "f1-install-$($pc.target)-pinned-version" -Suite 'f1' -Dimension 'install-version' -Target $pc.target -AssertZeroConfigWrite -Body {
+            $r = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', $pc.target, '--version', $pc.ver) -TimeoutSec 600
+            $ok = ($r.ExitCode -eq 0)
+            $verMatch = $false
+            $outText = $r.Combined
+            $exitCode = $r.ExitCode
+            $docExit = -1
+            if ($ok) {
+                $dr = Invoke-BenchProcess -FilePath $exe -Arguments @('doctor', '--json', '--target', $pc.target) -TimeoutSec 60
+                $docExit = $dr.ExitCode
+                $outText = $outText + "`n--- doctor --json ---`n" + $dr.Combined
+                if ($dr.ExitCode -eq 0) {
+                    try {
+                        $obj = $dr.StdOut | ConvertFrom-Json
+                        $ag = $obj.report.agents.PSObject.Properties[$pc.target].Value
+                        $pat = '(?<![0-9.])' + [regex]::Escape($pc.ver) + '(?![0-9.])'
+                        $verMatch = ($null -ne $ag) -and ($ag.installed -eq $true) -and ("$($ag.version)" -match $pat)
+                    } catch { $verMatch = $false }
+                } else {
+                    $exitCode = $dr.ExitCode
+                }
+                if (-not $verMatch) {
+                    $ok = $false
+                    if ($exitCode -eq 0) { $exitCode = 1 }
+                }
+            }
+            return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $exitCode; Summary = "pinned $($pc.ver) exit=$($r.ExitCode) doctorExit=$docExit verMatch=$verMatch"; Output = $outText }
         }
     }
 
@@ -230,6 +268,7 @@ try {
             Start-Sleep -Milliseconds 300
         }
         $unauthCode = 0
+        $unauthVerCode = 0
         if ($foundUrl) {
             try {
                 $resp = Invoke-WebRequest -Uri ($foundUrl + '/api/inspect') -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop
@@ -239,11 +278,19 @@ try {
                     $unauthCode = [int]$_.Exception.Response.StatusCode
                 }
             }
+            try {
+                $respV = Invoke-WebRequest -Uri ($foundUrl + '/api/versions?component_id=codex-cli') -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop
+                $unauthVerCode = [int]$respV.StatusCode
+            } catch {
+                if ($_.Exception.Response) {
+                    $unauthVerCode = [int]$_.Exception.Response.StatusCode
+                }
+            }
         }
         try { if (-not $p.HasExited) { $p.Kill() } } catch {}
         Get-Process -Name 'msedge', 'msedgewebview2' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-        $ok = ($foundUrl -match '^http://127\.0\.0\.1:\d+') -and ($unauthCode -eq 401 -or $unauthCode -eq 403)
-        return @{ Status = $(if ($ok) { 'PASS' } else { 'WARN' }); Summary = "gui.url=$foundUrl unauthHTTP=$unauthCode" }
+        $ok = ($foundUrl -match '^http://127\.0\.0\.1:\d+') -and ($unauthCode -eq 401 -or $unauthCode -eq 403) -and ($unauthVerCode -eq 401 -or $unauthVerCode -eq 403)
+        return @{ Status = $(if ($ok) { 'PASS' } else { 'WARN' }); Summary = "gui.url=$foundUrl unauthHTTP=$unauthCode unauthVerHTTP=$unauthVerCode" }
     }
 
     # 11. Single-target uninstall sequence (zero config touches!) + self uninstall (standalone + sibling preservation)
