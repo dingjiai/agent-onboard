@@ -66,7 +66,7 @@ func (s NpmAgentSpec) DetectCLI(ctx context.Context, deps RuntimeDeps) *DetectRe
 
 	lookFn := deps.LookToolFn
 	if lookFn == nil {
-		lookFn = detect.LookTool
+		lookFn = detect.LookToolForAppHome(deps.AppHome)
 	}
 
 	label := s.cliLabel()

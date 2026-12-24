@@ -176,7 +176,7 @@ func (r *Runner) collectDoctor(ctx context.Context, opts DoctorOptions, prefligh
 	if r.ProbeComponentFn == nil {
 		baseLook := dOpts.LookToolFn
 		if baseLook == nil {
-			baseLook = detect.LookTool
+			baseLook = detect.LookToolForAppHome(r.AppHome)
 		}
 		memoizedLook = memoizeLookTool(baseLook)
 		dOpts.LookToolFn = memoizedLook

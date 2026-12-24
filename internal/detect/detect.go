@@ -13,6 +13,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/redact"
@@ -641,7 +642,38 @@ func evaluateClockSkew(dateHeader string, statusCode int, localNow time.Time) Cl
 }
 
 func LookTool(ctx context.Context, name string, extraDirs []string, versionArg string) (string, string, bool) {
-	return lookToolMatching(ctx, name, extraDirs, versionArg, nil)
+	return lookToolMatching(ctx, name, extraDirs, versionArg, "", nil)
+}
+
+// LookToolForAppHome returns a LookTool function that prepends the managed Node
+// runtime directory under appHome to the version-probe subprocess PATH when
+// probing managed CLIs inside appHome, so #!/usr/bin/env node shims (e.g. codex
+// on Linux/macOS) work before shell reload without affecting global CLIs.
+func LookToolForAppHome(appHome string) func(ctx context.Context, name string, extraDirs []string, versionArg string) (string, string, bool) {
+	trimmed := strings.TrimSpace(appHome)
+	if trimmed == "" {
+		return LookTool
+	}
+	return func(ctx context.Context, name string, extraDirs []string, versionArg string) (string, string, bool) {
+		return lookToolMatching(ctx, name, extraDirs, versionArg, trimmed, nil)
+	}
+}
+
+func managedNodeProbeEnv(appHome string) []string {
+	nodeRoot := filepath.Join(appHome, "runtimes", "node")
+	var dirs []string
+	for _, candidate := range []string{filepath.Join(nodeRoot, "bin"), nodeRoot} {
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			dirs = append(dirs, candidate)
+		}
+	}
+	if len(dirs) == 0 {
+		return nil
+	}
+	if cur := os.Getenv("PATH"); cur != "" {
+		dirs = append(dirs, cur)
+	}
+	return []string{"PATH=" + strings.Join(dirs, string(os.PathListSeparator))}
 }
 
 // HasToolFast checks whether a runnable binary exists in extraDirs or PATH using
@@ -681,7 +713,7 @@ func HasToolFast(name string, extraDirs []string) bool {
 func LookBestNode(ctx context.Context, extraDirs []string) (string, string, bool) {
 	var bestPath, bestVer string
 	bestMajor := -1
-	path, ver, ok := lookToolMatching(ctx, "node", extraDirs, "-v", func(p, v string) bool {
+	path, ver, ok := lookToolMatching(ctx, "node", extraDirs, "-v", "", func(p, v string) bool {
 		major := ParseNodeMajor(v)
 		if major > bestMajor {
 			bestPath, bestVer, bestMajor = p, v, major
@@ -697,7 +729,7 @@ func LookBestNode(ctx context.Context, extraDirs []string) (string, string, bool
 	return "", "", false
 }
 
-func lookToolMatching(ctx context.Context, name string, extraDirs []string, versionArg string, accept func(path, ver string) bool) (string, string, bool) {
+func lookToolMatching(ctx context.Context, name string, extraDirs []string, versionArg string, appHome string, accept func(path, ver string) bool) (string, string, bool) {
 	dirs := append([]string{}, extraDirs...)
 	for _, entry := range filepath.SplitList(os.Getenv("PATH")) {
 		if d := strings.TrimSpace(strings.Trim(strings.TrimSpace(entry), `"`)); d != "" {
@@ -734,8 +766,12 @@ func lookToolMatching(ctx context.Context, name string, extraDirs []string, vers
 		if versionArg != "" {
 			args = []string{versionArg}
 		}
+		var extraEnv []string
+		if appHome != "" && fsutil.IsSameOrDescendant(appHome, clean) {
+			extraEnv = managedNodeProbeEnv(appHome)
+		}
 		qCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
-		ver, err := cmdutil.RunVersionProbe(qCtx, clean, args, nil)
+		ver, err := cmdutil.RunVersionProbe(qCtx, clean, args, extraEnv)
 		cancel()
 		if err != nil || (versionArg != "" && strings.TrimSpace(ver) == "") {
 			continue

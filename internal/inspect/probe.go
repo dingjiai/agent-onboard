@@ -239,7 +239,7 @@ func (r *Runner) probeComponentRaw(
 		return res
 	}
 
-	lookFn := detect.LookTool
+	lookFn := detect.LookToolForAppHome(r.AppHome)
 	if lookOverride != nil {
 		lookFn = lookOverride
 	} else if r.DetectOpts != nil && r.DetectOpts.LookToolFn != nil {

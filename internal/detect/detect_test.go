@@ -170,6 +170,64 @@ func TestEnvHelpersAndLookTool(t *testing.T) {
 	}
 }
 
+func TestLookToolForAppHomePrependsManagedNodePath(t *testing.T) {
+	appHome := t.TempDir()
+	cliDir := filepath.Join(appHome, "agents", "codex-cli", "npm", "bin")
+	if err := os.MkdirAll(cliDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if runtime.GOOS == "windows" {
+		nodeDir := filepath.Join(appHome, "runtimes", "node")
+		if err := os.MkdirAll(nodeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(nodeDir, "ao-test-node.cmd"), []byte("@echo off\r\necho codex-cli 0.179.0\r\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cliDir, "fakecodex.cmd"), []byte("@echo off\r\ncall ao-test-node.cmd\r\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		nodeBinDir := filepath.Join(appHome, "runtimes", "node", "bin")
+		if err := os.MkdirAll(nodeBinDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(nodeBinDir, "ao-test-node"), []byte("#!/bin/sh\necho codex-cli 0.179.0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cliDir, "fakecodex"), []byte("#!/usr/bin/env ao-test-node\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Without managed node in PATH, plain LookTool cannot execute the shim.
+	if _, _, ok := LookTool(context.Background(), "fakecodex", []string{cliDir}, "--version"); ok {
+		t.Fatalf("expected plain LookTool to fail when managed node dir is absent from PATH")
+	}
+
+	// LookToolForAppHome injects <appHome>/runtimes/node(/bin) into probe PATH for managed CLIs.
+	gotPath, gotVer, ok := LookToolForAppHome(appHome)(context.Background(), "fakecodex", []string{cliDir}, "--version")
+	if !ok || gotPath == "" || !strings.Contains(gotVer, "0.179.0") {
+		t.Fatalf("LookToolForAppHome unexpected: ok=%v path=%q ver=%q", ok, gotPath, gotVer)
+	}
+
+	// Non-managed global CLIs outside appHome must not receive the managed Node PATH override.
+	globalDir := t.TempDir()
+	if runtime.GOOS == "windows" {
+		if err := os.WriteFile(filepath.Join(globalDir, "fakecodex.cmd"), []byte("@echo off\r\ncall ao-test-node.cmd\r\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if err := os.WriteFile(filepath.Join(globalDir, "fakecodex"), []byte("#!/usr/bin/env ao-test-node\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, ok := LookToolForAppHome(appHome)(context.Background(), "fakecodex", []string{globalDir}, "--version"); ok {
+		t.Fatalf("expected LookToolForAppHome not to inject managed node PATH for global CLI outside appHome")
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
