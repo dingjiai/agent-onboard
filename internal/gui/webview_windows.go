@@ -831,6 +831,78 @@ func acquireGUIInstanceLock(appHome string) (release func(), alreadyRunning bool
 	}), false, nil
 }
 
+func guiReopenEventName(appHome string) string {
+	return guiMutexName(appHome) + "-reopen"
+}
+
+func startGUIBrowserReopenWatcher(appHome string, onReopen func()) (func(), error) {
+	namePtr, err := windows.UTF16PtrFromString(guiReopenEventName(appHome))
+	if err != nil {
+		return nil, err
+	}
+	// Auto-reset, initially non-signaled event scoped to the current user session (Local\).
+	reopenEv, createErr := windows.CreateEvent(nil, 0, 0, namePtr)
+	runtime.KeepAlive(namePtr)
+	if createErr != nil && !errors.Is(createErr, windows.ERROR_ALREADY_EXISTS) {
+		if reopenEv != 0 {
+			_ = windows.CloseHandle(reopenEv)
+		}
+		return nil, createErr
+	}
+	if errors.Is(createErr, windows.ERROR_ALREADY_EXISTS) {
+		_ = windows.ResetEvent(reopenEv)
+	}
+	// Manual-reset anonymous stop event; placed at index 0 so shutdown takes priority.
+	stopEv, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		_ = windows.CloseHandle(reopenEv)
+		return nil, err
+	}
+
+	done := make(chan struct{})
+	handles := []windows.Handle{stopEv, reopenEv}
+	go func() {
+		defer close(done)
+		for {
+			ev, waitErr := windows.WaitForMultipleObjects(handles, false, windows.INFINITE)
+			if waitErr != nil {
+				return
+			}
+			switch ev {
+			case windows.WAIT_OBJECT_0:
+				return
+			case windows.WAIT_OBJECT_0 + 1:
+				if onReopen != nil {
+					onReopen()
+				}
+			default:
+				return
+			}
+		}
+	}()
+
+	return sync.OnceFunc(func() {
+		_ = windows.SetEvent(stopEv)
+		<-done
+		_ = windows.CloseHandle(reopenEv)
+		_ = windows.CloseHandle(stopEv)
+	}), nil
+}
+
+func signalExistingGUIBrowserReopen(appHome string) bool {
+	namePtr, err := windows.UTF16PtrFromString(guiReopenEventName(appHome))
+	if err != nil {
+		return false
+	}
+	h, err := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, namePtr)
+	runtime.KeepAlive(namePtr)
+	if err != nil || h == 0 {
+		return false
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	return windows.SetEvent(h) == nil
+}
+
 func activateExistingGUIWindow() bool {
 	classPtr, err := windows.UTF16PtrFromString(nativeWindowClass)
 	if err != nil {

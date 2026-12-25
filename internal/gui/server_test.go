@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -4144,5 +4145,497 @@ func TestServerCloseClosesListenerWithoutServe(t *testing.T) {
 	if err == nil {
 		_ = conn.Close()
 		t.Fatalf("expected listener at %s to be closed after Server.Close()", addr)
+	}
+}
+
+func newNoRedirectClient() *http.Client {
+	return &http.Client{
+		Timeout: 5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+func TestBrowserReopenProtectsUnconsumedInitialNonce(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+	var clockMu sync.Mutex
+	curNow := time.Date(2026, 12, 25, 18, 0, 0, 0, time.UTC)
+	srv.nowFn = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curNow
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		curNow = curNow.Add(d)
+		clockMu.Unlock()
+	}
+
+	var opened []string
+	srv.launchBrowserFn = func(u string) (func(), error) {
+		opened = append(opened, u)
+		return func() {}, nil
+	}
+	client := newNoRedirectClient()
+
+	// Mark launch window for initial browser cold start; initial nonce has not yet been consumed.
+	srv.markNonceLaunchWindow(srv.now())
+	initialURL := srv.URL()
+
+	// Duplicate launch 2s later while first browser is still starting must NOT rotate nonce or open a second window.
+	advance(2 * time.Second)
+	if srv.handleBrowserReopen() {
+		t.Fatalf("handleBrowserReopen() = true while initial nonce is still unconsumed within startup window")
+	}
+	if len(opened) != 0 {
+		t.Fatalf("expected 0 extra browser launches, got %d", len(opened))
+	}
+	if got := srv.URL(); got != initialURL {
+		t.Fatalf("initial nonce URL was mutated: got %q want %q", got, initialURL)
+	}
+
+	// First browser now hits initialURL and must receive 303 + session cookie (never 401).
+	resp, err := client.Get(initialURL)
+	if err != nil {
+		t.Fatalf("GET initialURL: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("initial browser GET status = %d, want 303", resp.StatusCode)
+	}
+	var gotCookie bool
+	for _, c := range resp.Cookies() {
+		if c.Name == sessionCookieName && c.Value == srv.Token() {
+			gotCookie = true
+		}
+	}
+	if !gotCookie {
+		t.Fatalf("expected %s session cookie from initial nonce login", sessionCookieName)
+	}
+
+	// Replaying initialURL must still be rejected as one-time nonce.
+	replay, err := client.Get(initialURL)
+	if err != nil {
+		t.Fatalf("replay GET initialURL: %v", err)
+	}
+	_ = replay.Body.Close()
+	if replay.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("replay status = %d, want 401", replay.StatusCode)
+	}
+
+	// Sub-case: if an initial browser crashed without ever consuming its nonce, recovery is allowed after reopenNonceTTL.
+	srv2, _, _ := newTestGUIServer(t)
+	now2 := time.Date(2026, 12, 25, 19, 0, 0, 0, time.UTC)
+	srv2.nowFn = func() time.Time { return now2 }
+	var recovered []string
+	srv2.launchBrowserFn = func(u string) (func(), error) {
+		recovered = append(recovered, u)
+		return func() {}, nil
+	}
+	srv2.markNonceLaunchWindow(now2)
+	now2 = now2.Add(reopenNonceTTL + time.Second)
+	if !srv2.handleBrowserReopen() {
+		t.Fatalf("expected reopen recovery after unconsumed initial nonce exceeded TTL")
+	}
+	if len(recovered) != 1 {
+		t.Fatalf("expected 1 recovery browser launch, got %d", len(recovered))
+	}
+	_ = srv2.Close()
+}
+
+func TestBrowserReopenRotatesShortLivedNonceAndInvalidatesOld(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+	var clockMu sync.Mutex
+	curNow := time.Date(2026, 12, 25, 18, 10, 0, 0, time.UTC)
+	srv.nowFn = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curNow
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		curNow = curNow.Add(d)
+		clockMu.Unlock()
+	}
+
+	var opened []string
+	srv.launchBrowserFn = func(u string) (func(), error) {
+		opened = append(opened, u)
+		return func() {}, nil
+	}
+	client := newNoRedirectClient()
+
+	// Consume initial nonce (simulating first browser opened and authenticated).
+	initialURL := srv.URL()
+	resp, err := client.Get(initialURL)
+	if err != nil {
+		t.Fatalf("initial GET: %v", err)
+	}
+	cookies := resp.Cookies()
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("initial GET status = %d, want 303", resp.StatusCode)
+	}
+
+	// Simulate browser closed, then user reopens 1s later.
+	advance(1 * time.Second)
+	if !srv.handleBrowserReopen() {
+		t.Fatalf("expected reopen after consumed nonce to succeed")
+	}
+	if len(opened) != 1 || opened[0] == initialURL {
+		t.Fatalf("expected fresh rotated URL, got %v (initial %q)", opened, initialURL)
+	}
+	firstReopenURL := opened[0]
+
+	// Old initial nonce remains rejected, while previously issued session cookie remains valid.
+	rOld, err := client.Get(initialURL)
+	if err != nil {
+		t.Fatalf("GET old nonce: %v", err)
+	}
+	_ = rOld.Body.Close()
+	if rOld.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("old nonce status = %d, want 401", rOld.StatusCode)
+	}
+	reqWithCookie, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/", nil)
+	for _, c := range cookies {
+		reqWithCookie.AddCookie(c)
+	}
+	rCookie, err := client.Do(reqWithCookie)
+	if err != nil {
+		t.Fatalf("GET with existing cookie: %v", err)
+	}
+	_ = rCookie.Body.Close()
+	if rCookie.StatusCode != http.StatusOK {
+		t.Fatalf("existing session cookie status = %d, want 200", rCookie.StatusCode)
+	}
+
+	// Let firstReopenURL expire after reopenNonceTTL (15s) without consuming it.
+	advance(reopenNonceTTL)
+	rExp, err := client.Get(firstReopenURL)
+	if err != nil {
+		t.Fatalf("GET expired reopen nonce: %v", err)
+	}
+	_ = rExp.Body.Close()
+	if rExp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expired reopen nonce status = %d, want 401", rExp.StatusCode)
+	}
+
+	// Reopen again after expiry: new nonce works once and fails on replay.
+	advance(1 * time.Second)
+	if !srv.handleBrowserReopen() {
+		t.Fatalf("expected second reopen after expired nonce to succeed")
+	}
+	if len(opened) != 2 || opened[1] == firstReopenURL {
+		t.Fatalf("expected second distinct rotated URL, got %v", opened)
+	}
+	secondReopenURL := opened[1]
+
+	r2, err := client.Get(secondReopenURL)
+	if err != nil {
+		t.Fatalf("GET secondReopenURL: %v", err)
+	}
+	_ = r2.Body.Close()
+	if r2.StatusCode != http.StatusSeeOther {
+		t.Fatalf("secondReopenURL status = %d, want 303", r2.StatusCode)
+	}
+	r2Replay, err := client.Get(secondReopenURL)
+	if err != nil {
+		t.Fatalf("replay GET secondReopenURL: %v", err)
+	}
+	_ = r2Replay.Body.Close()
+	if r2Replay.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("secondReopenURL replay status = %d, want 401", r2Replay.StatusCode)
+	}
+}
+
+func TestBrowserReopenDebounceAndIdleSemantics(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+	var clockMu sync.Mutex
+	curNow := time.Date(2026, 12, 25, 18, 20, 0, 0, time.UTC)
+	srv.nowFn = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curNow
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		curNow = curNow.Add(d)
+		clockMu.Unlock()
+	}
+
+	var shouldFail bool
+	var launchedURLs []string
+	srv.launchBrowserFn = func(u string) (func(), error) {
+		launchedURLs = append(launchedURLs, u)
+		if shouldFail {
+			return nil, errors.New("browser spawn failed")
+		}
+		return func() {}, nil
+	}
+	client := newNoRedirectClient()
+
+	// 1. Before any client ever connected (everConnected == false), a failed reopen after TTL
+	//    must NOT flip everConnected or set lastHeartbeat, and must invalidate its unused nonce.
+	srv.markNonceLaunchWindow(srv.now())
+	advance(reopenNonceTTL + time.Second)
+	shouldFail = true
+	if srv.handleBrowserReopen() {
+		t.Fatalf("expected failed browser launch to return false")
+	}
+	if len(launchedURLs) != 1 {
+		t.Fatalf("expected 1 failed launch attempt, got %d", len(launchedURLs))
+	}
+	failedURL := launchedURLs[0]
+	srv.clientMu.Lock()
+	ever, lastHB := srv.everConnected, srv.lastHeartbeat
+	srv.clientMu.Unlock()
+	if ever || !lastHB.IsZero() {
+		t.Fatalf("failed reopen mutated idle state: everConnected=%v lastHeartbeat=%v", ever, lastHB)
+	}
+	// The nonce generated for the failed launch must already be invalidated (401).
+	rFail, err := client.Get(failedURL)
+	if err != nil {
+		t.Fatalf("GET failedURL: %v", err)
+	}
+	_ = rFail.Body.Close()
+	if rFail.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("failed launch nonce must be invalidated, got %d want 401", rFail.StatusCode)
+	}
+
+	// 2. Within 500ms debounce window, rapid reopen signals must NOT launch another browser.
+	shouldFail = false
+	advance(100 * time.Millisecond)
+	if srv.handleBrowserReopen() {
+		t.Fatalf("reopen inside 500ms debounce window should be suppressed")
+	}
+	if len(launchedURLs) != 1 {
+		t.Fatalf("debounced reopen should not spawn browser, got %d", len(launchedURLs))
+	}
+
+	// 3. Past 500ms debounce (even though <15s!), retry succeeds because failed nonce was invalidated.
+	//    Since everConnected is still false, successful launch must NOT forge everConnected=true.
+	advance(500 * time.Millisecond)
+	if !srv.handleBrowserReopen() {
+		t.Fatalf("expected retry after 500ms debounce to succeed")
+	}
+	if len(launchedURLs) != 2 {
+		t.Fatalf("expected 2 total launches, got %d", len(launchedURLs))
+	}
+	srv.clientMu.Lock()
+	everAfterRetry, lastHBAfterRetry := srv.everConnected, srv.lastHeartbeat
+	srv.clientMu.Unlock()
+	if everAfterRetry || !lastHBAfterRetry.IsZero() {
+		t.Fatalf("reopen before first connection must not forge everConnected: ever=%v lastHB=%v", everAfterRetry, lastHBAfterRetry)
+	}
+
+	// 4. Consume nonce + visit / so everConnected becomes true with a known heartbeat timestamp.
+	rLogin, err := client.Get(launchedURLs[1])
+	if err != nil {
+		t.Fatalf("GET retry URL: %v", err)
+	}
+	cookies := rLogin.Cookies()
+	_ = rLogin.Body.Close()
+	if rLogin.StatusCode != http.StatusSeeOther {
+		t.Fatalf("retry login status = %d, want 303", rLogin.StatusCode)
+	}
+	reqHome, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/", nil)
+	for _, c := range cookies {
+		reqHome.AddCookie(c)
+	}
+	rHome, err := client.Do(reqHome)
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	_ = rHome.Body.Close()
+
+	oldHB := time.Date(2026, 12, 25, 18, 20, 10, 0, time.UTC)
+	srv.clientMu.Lock()
+	srv.lastHeartbeat = oldHB
+	srv.clientMu.Unlock()
+
+	// Failed reopen while everConnected==true must NOT refresh lastHeartbeat.
+	advance(1 * time.Second)
+	shouldFail = true
+	if srv.handleBrowserReopen() {
+		t.Fatalf("expected failed reopen to return false")
+	}
+	srv.clientMu.Lock()
+	hbAfterFail := srv.lastHeartbeat
+	srv.clientMu.Unlock()
+	if !hbAfterFail.Equal(oldHB) {
+		t.Fatalf("failed reopen changed lastHeartbeat: got %v want %v", hbAfterFail, oldHB)
+	}
+
+	// Successful reopen while everConnected==true refreshes lastHeartbeat to curNow.
+	advance(1 * time.Second)
+	shouldFail = false
+	if !srv.handleBrowserReopen() {
+		t.Fatalf("expected successful reopen to return true")
+	}
+	srv.clientMu.Lock()
+	hbAfterOK := srv.lastHeartbeat
+	srv.clientMu.Unlock()
+	if !hbAfterOK.Equal(srv.now()) {
+		t.Fatalf("successful reopen did not refresh lastHeartbeat: got %v want %v", hbAfterOK, srv.now())
+	}
+}
+
+func TestServeSecondInstanceBrowserFallbackSignalsIPCWithoutLaunchingBrowser(t *testing.T) {
+	runSecondInstance := func(t *testing.T, signalOK bool) int {
+		t.Helper()
+		root := t.TempDir()
+		appHome := filepath.Join(root, "app")
+		_ = os.MkdirAll(appHome, 0o700)
+		// Seed a valid gui.url to prove the second instance never launches it directly.
+		_ = os.WriteFile(filepath.Join(appHome, "gui.url"), []byte("http://127.0.0.1:43210"), 0o600)
+
+		eng := &engine.Engine{
+			AppHome: appHome,
+			UI:      ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+		}
+		auto := false
+		srv, err := NewServer(Options{
+			Engine:              eng,
+			ListenAddr:          "127.0.0.1:0",
+			IdleShutdownTimeout: -1,
+			NoOpen:              false,
+			EnableAutoUpdate:    &auto,
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		defer func() { _ = srv.Close() }()
+
+		var signalCalls int
+		srv.acquireLockFn = func(string) (func(), bool, error) { return nil, true, nil }
+		srv.activateNativeFn = func() bool { return false }
+		srv.signalReopenFn = func(gotHome string) bool {
+			if gotHome != appHome {
+				t.Errorf("signalReopenFn appHome = %q, want %q", gotHome, appHome)
+			}
+			signalCalls++
+			return signalOK
+		}
+		srv.launchBrowserFn = func(u string) (func(), error) {
+			t.Fatalf("second instance must never launch browser directly (got %q)", u)
+			return nil, nil
+		}
+
+		if err := srv.Serve(context.Background()); err != nil {
+			t.Fatalf("Serve: %v", err)
+		}
+		return signalCalls
+	}
+
+	if n := runSecondInstance(t, true); n != 1 {
+		t.Fatalf("signalReopenFn calls (ok=true) = %d, want 1", n)
+	}
+	if n := runSecondInstance(t, false); n != 1 {
+		t.Fatalf("signalReopenFn calls (ok=false) = %d, want 1", n)
+	}
+}
+
+func TestServerBrowserCleanAccumulatesAndRunsAllOnClose(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+	var counts [3]atomic.Int32
+	for i := range counts {
+		idx := i
+		srv.setBrowserClean(func() { counts[idx].Add(1) })
+	}
+	if err := srv.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	for i := range counts {
+		if got := counts[i].Load(); got != 1 {
+			t.Fatalf("cleanup[%d] called %d times, want 1", i, got)
+		}
+	}
+	// Cleanup registered after Close() must execute immediately.
+	var late atomic.Int32
+	srv.setBrowserClean(func() { late.Add(1) })
+	if got := late.Load(); got != 1 {
+		t.Fatalf("post-Close cleanup called %d times, want 1", got)
+	}
+}
+
+func TestBrowserReopenConcurrentCloseNoDeadlockAndCleansInFlightProfile(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+	now := time.Date(2026, 12, 25, 18, 30, 0, 0, time.UTC)
+	srv.nowFn = func() time.Time { return now }
+	srv.nonceMu.Lock()
+	srv.nonceUsed = true
+	srv.nonceMu.Unlock()
+
+	launchEntered := make(chan struct{})
+	releaseLaunch := make(chan struct{})
+	var inFlightCleaned atomic.Int32
+
+	srv.launchBrowserFn = func(string) (func(), error) {
+		close(launchEntered)
+		<-releaseLaunch
+		return func() { inFlightCleaned.Add(1) }, nil
+	}
+
+	watcherDone := make(chan struct{})
+	reopenTrigger := make(chan struct{}, 1)
+	stopCh := make(chan struct{})
+	stopEntered := make(chan struct{})
+	var stopCalls atomic.Int32
+	srv.startReopenWatchFn = func(_ string, onReopen func()) (func(), error) {
+		go func() {
+			defer close(watcherDone)
+			for {
+				select {
+				case <-stopCh:
+					return
+				case <-reopenTrigger:
+					onReopen()
+				}
+			}
+		}()
+		return sync.OnceFunc(func() {
+			stopCalls.Add(1)
+			close(stopCh)
+			close(stopEntered)
+			<-watcherDone
+		}), nil
+	}
+
+	srv.startBrowserReopenWatcher()
+	reopenTrigger <- struct{}{}
+	<-launchEntered
+
+	// Start Close() while reopen callback is blocked inside launchBrowserFn,
+	// and wait until Close() has actually entered stopReopen() before releasing.
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- srv.Close() }()
+	select {
+	case <-stopEntered:
+	case <-time.After(3 * time.Second):
+		close(releaseLaunch)
+		t.Fatalf("Close did not enter stopReopen() while reopen launch was in flight")
+	}
+
+	// Release the in-flight launch; Close() must finish promptly with zero deadlock
+	// and must still run the cleanup returned by the in-flight launch.
+	close(releaseLaunch)
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("Close returned error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("Close deadlocked waiting for reopen watcher")
+	}
+
+	if got := inFlightCleaned.Load(); got != 1 {
+		t.Fatalf("in-flight cleanup called %d times, want 1", got)
+	}
+	if got := stopCalls.Load(); got != 1 {
+		t.Fatalf("stopReopen called %d times, want 1", got)
+	}
+	if srv.handleBrowserReopen() {
+		t.Fatalf("handleBrowserReopen must return false after Close")
 	}
 }

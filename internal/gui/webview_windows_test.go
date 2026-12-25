@@ -2,7 +2,21 @@
 
 package gui
 
-import "testing"
+import (
+	"context"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/dingjiai/agent-onboard/internal/engine"
+	"github.com/dingjiai/agent-onboard/internal/ui"
+)
 
 func TestGUIInstanceLockAcquireConflictAndRestartRelease(t *testing.T) {
 	appHome := t.TempDir()
@@ -147,5 +161,185 @@ func TestWin32WindowStateAllowClose(t *testing.T) {
 func TestCompactWindowDimensions(t *testing.T) {
 	if nativeLogicalWidth != 490 || nativeLogicalHeight != 588 {
 		t.Fatalf("compact logical window size = %dx%d, want 490x588", nativeLogicalWidth, nativeLogicalHeight)
+	}
+}
+
+func TestGUIBrowserReopenWatcherSignalCloseAndIdempotentStop(t *testing.T) {
+	appHome := t.TempDir()
+
+	// No watcher yet -> signaling must return false and must not create the event.
+	if signalExistingGUIBrowserReopen(appHome) {
+		t.Fatalf("expected signalExistingGUIBrowserReopen == false before watcher starts")
+	}
+
+	hitCh := make(chan struct{}, 8)
+	stop, err := startGUIBrowserReopenWatcher(appHome, func() {
+		select {
+		case hitCh <- struct{}{}:
+		default:
+		}
+	})
+	if err != nil {
+		t.Fatalf("startGUIBrowserReopenWatcher: %v", err)
+	}
+
+	for i := 0; i < 2; i++ {
+		if !signalExistingGUIBrowserReopen(appHome) {
+			t.Fatalf("signal #%d returned false", i+1)
+		}
+		select {
+		case <-hitCh:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for reopen callback #%d", i+1)
+		}
+	}
+
+	// Concurrently hammer signals while stopping watcher: must exit cleanly with no deadlock.
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			_ = signalExistingGUIBrowserReopen(appHome)
+		}
+	}()
+	stop()
+	// Repeated stop() must be idempotent and never double-close handles.
+	stop()
+	stop()
+	wg.Wait()
+
+	// Once stopped, kernel event handle is closed so subsequent signals return false.
+	if signalExistingGUIBrowserReopen(appHome) {
+		t.Fatalf("expected signalExistingGUIBrowserReopen == false after stop()")
+	}
+}
+
+func TestServeBrowserFallbackWindowsReopenEndToEnd(t *testing.T) {
+	appHome := filepath.Join(t.TempDir(), "app")
+	if err := os.MkdirAll(appHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	newSrv := func() *Server {
+		eng := &engine.Engine{
+			AppHome: appHome,
+			UI:      ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+		}
+		auto := false
+		s, err := NewServer(Options{
+			Engine:              eng,
+			ListenAddr:          "127.0.0.1:0",
+			IdleShutdownTimeout: -1,
+			NoOpen:              false,
+			EnableAutoUpdate:    &auto,
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		return s
+	}
+
+	srv1 := newSrv()
+	srv1.canRunNativeFn = func() bool { return false }
+	launchedCh := make(chan string, 4)
+	watcherReady := make(chan struct{})
+	var cleanCount atomic.Int32
+	srv1.launchBrowserFn = func(u string) (func(), error) {
+		launchedCh <- u
+		return func() { cleanCount.Add(1) }, nil
+	}
+	srv1.startReopenWatchFn = func(home string, onReopen func()) (func(), error) {
+		stop, err := startGUIBrowserReopenWatcher(home, onReopen)
+		if err == nil {
+			close(watcherReady)
+		}
+		return stop, err
+	}
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	err1Ch := make(chan error, 1)
+	go func() { err1Ch <- srv1.Serve(ctx1) }()
+
+	// Wait for instance 1 initial browser launch AND real Win32 reopen event creation.
+	var initialURL string
+	select {
+	case initialURL = <-launchedCh:
+	case <-time.After(3 * time.Second):
+		cancel1()
+		t.Fatalf("timed out waiting for instance 1 browser launch")
+	}
+	select {
+	case <-watcherReady:
+	case <-time.After(3 * time.Second):
+		cancel1()
+		t.Fatalf("timed out waiting for instance 1 reopen event watcher")
+	}
+
+	// Consume instance 1 initial nonce (simulating browser logged in, then closed).
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Get(initialURL)
+	if err != nil {
+		cancel1()
+		t.Fatalf("GET initialURL: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		cancel1()
+		t.Fatalf("initial login status = %d, want 303", resp.StatusCode)
+	}
+
+	// Start instance 2 on the same AppHome using real Windows Mutex + Named Event.
+	// It must NOT call launchBrowserFn; instead it must wake instance 1 to launch a fresh nonce URL.
+	srv2 := newSrv()
+	srv2.activateNativeFn = func() bool { return false }
+	srv2.launchBrowserFn = func(u string) (func(), error) {
+		t.Fatalf("instance 2 must not launch browser directly (got %q)", u)
+		return nil, nil
+	}
+	if err := srv2.Serve(context.Background()); err != nil {
+		cancel1()
+		t.Fatalf("instance 2 Serve: %v", err)
+	}
+
+	var reopenURL string
+	select {
+	case reopenURL = <-launchedCh:
+	case <-time.After(3 * time.Second):
+		cancel1()
+		t.Fatalf("timed out waiting for instance 1 to reopen after instance 2 IPC signal")
+	}
+	if reopenURL == initialURL {
+		cancel1()
+		t.Fatalf("reopenURL reused initialURL %q", initialURL)
+	}
+
+	// The reopened URL must authenticate cleanly (303, never 401).
+	resp2, err := client.Get(reopenURL)
+	if err != nil {
+		cancel1()
+		t.Fatalf("GET reopenURL: %v", err)
+	}
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusSeeOther {
+		cancel1()
+		t.Fatalf("reopen login status = %d, want 303", resp2.StatusCode)
+	}
+
+	cancel1()
+	if err := <-err1Ch; err != nil {
+		t.Fatalf("instance 1 Serve returned error: %v", err)
+	}
+	// Both the initial and reopened browser cleanups must have executed on Close().
+	if got := cleanCount.Load(); got != 2 {
+		t.Fatalf("accumulated browser cleanups = %d, want 2", got)
+	}
+	// After Close(), instance 1 must have released both the named event and instance lock.
+	if signalExistingGUIBrowserReopen(appHome) {
+		t.Fatalf("named reopen event still open after instance 1 Close()")
 	}
 }

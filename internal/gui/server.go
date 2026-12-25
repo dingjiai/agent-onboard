@@ -57,6 +57,8 @@ const (
 	selfUpdateCheckTimeout    = 30 * time.Second
 	selfUpdateDownloadTimeout = 5 * time.Minute
 	maxLogHistoryLines        = 200
+	reopenNonceTTL            = 15 * time.Second
+	reopenDebounceWindow      = 500 * time.Millisecond
 
 	envGUIPos       = "AGENT_ONBOARD_GUI_POS"
 	envNoAutoUpdate = "AGENT_ONBOARD_NO_AUTO_UPDATE"
@@ -93,30 +95,43 @@ type Options struct {
 }
 
 type Server struct {
-	eng              *engine.Engine
-	token            string
-	nonce            string
-	nonceUsed        atomic.Bool
-	listenAddr       string
-	boundAddr        string
-	openFn           func(url string) (func(), error)
-	idleTimeout      time.Duration
-	noOpen           bool
-	enableAutoUpdate bool
-	autoUpdateDelay  time.Duration
-	restartSpawner   func(exePath string, x, y int, hasPos bool) error
-	pickFolderFn     func(ownerHWND uintptr, initialDir, title string) (dir string, cancelled bool, err error)
-	currentExeFn     func() (string, error)
-	httpServer       *http.Server
-	listener         net.Listener
-	browserClean     func()
-	nativeMode       bool
-	nativeMu         sync.Mutex
-	nativeWin        nativeWindow
-	nativeDone       chan struct{}
-	shutdownOnce     sync.Once
-	shutdownCh       chan struct{}
-	cancelRun        context.CancelFunc
+	eng                *engine.Engine
+	token              string
+	nonceMu            sync.Mutex
+	nonce              string
+	nonceUsed          bool
+	nonceIssuedAt      time.Time
+	nonceExpiresAt     time.Time
+	listenAddr         string
+	boundAddr          string
+	openFn             func(url string) (func(), error)
+	idleTimeout        time.Duration
+	noOpen             bool
+	enableAutoUpdate   bool
+	autoUpdateDelay    time.Duration
+	restartSpawner     func(exePath string, x, y int, hasPos bool) error
+	pickFolderFn       func(ownerHWND uintptr, initialDir, title string) (dir string, cancelled bool, err error)
+	currentExeFn       func() (string, error)
+	nowFn              func() time.Time
+	canRunNativeFn     func() bool
+	acquireLockFn      func(string) (func(), bool, error)
+	activateNativeFn   func() bool
+	signalReopenFn     func(string) bool
+	startReopenWatchFn func(string, func()) (func(), error)
+	launchBrowserFn    func(string) (func(), error)
+	httpServer         *http.Server
+	listener           net.Listener
+	browserClean       []func()
+	stopReopen         func()
+	nativeMode         bool
+	nativeMu           sync.Mutex
+	nativeWin          nativeWindow
+	nativeDone         chan struct{}
+	reopenMu           sync.Mutex
+	lastReopenAt       time.Time
+	shutdownOnce       sync.Once
+	shutdownCh         chan struct{}
+	cancelRun          context.CancelFunc
 
 	opMu                sync.Mutex
 	opBusy              atomic.Bool
@@ -208,10 +223,12 @@ func NewServer(opts Options) (*Server, error) {
 		pickFolderFn = pickWorkspaceFolder
 	}
 
+	now := time.Now()
 	s := &Server{
 		eng:              opts.Engine,
 		token:            token,
 		nonce:            nonce,
+		nonceIssuedAt:    now,
 		listenAddr:       addr,
 		boundAddr:        ln.Addr().String(),
 		openFn:           opts.OpenBrowser,
@@ -224,7 +241,7 @@ func NewServer(opts Options) (*Server, error) {
 		listener:         ln,
 		shutdownCh:       make(chan struct{}),
 		hub:              newLogHub(maxLogHistoryLines),
-		startedAt:        time.Now(),
+		startedAt:        now,
 	}
 
 	mux := http.NewServeMux()
@@ -301,10 +318,155 @@ func NewServer(opts Options) (*Server, error) {
 	return s, nil
 }
 
-func (s *Server) URL() string     { return fmt.Sprintf("http://%s/?nonce=%s", s.boundAddr, s.nonce) }
+func (s *Server) now() time.Time {
+	if s != nil && s.nowFn != nil {
+		return s.nowFn()
+	}
+	return time.Now()
+}
+
+func (s *Server) URL() string {
+	s.nonceMu.Lock()
+	n := s.nonce
+	s.nonceMu.Unlock()
+	return fmt.Sprintf("http://%s/?nonce=%s", s.boundAddr, n)
+}
 func (s *Server) BaseURL() string { return "http://" + s.boundAddr }
 func (s *Server) Token() string   { return s.token }
 func (s *Server) isBusy() bool    { return s.opBusy.Load() }
+
+func (s *Server) markNonceLaunchWindow(now time.Time) {
+	s.nonceMu.Lock()
+	if !s.nonceUsed && s.nonceExpiresAt.IsZero() {
+		s.nonceIssuedAt = now
+	}
+	s.nonceMu.Unlock()
+}
+
+func (s *Server) consumeNonce(candidate string) bool {
+	now := s.now()
+	s.nonceMu.Lock()
+	defer s.nonceMu.Unlock()
+	if s.nonceUsed {
+		return false
+	}
+	if !s.nonceExpiresAt.IsZero() && !now.Before(s.nonceExpiresAt) {
+		return false
+	}
+	if !s.validSecret(candidate, s.nonce) {
+		return false
+	}
+	s.nonceUsed = true
+	return true
+}
+
+func (s *Server) rotateReopenNonce(now time.Time) (freshURL string, newNonce string, ok bool) {
+	s.nonceMu.Lock()
+	defer s.nonceMu.Unlock()
+	// Protect an unconsumed nonce while a recently launched browser window is still starting up.
+	if !s.nonceUsed {
+		stillFresh := (!s.nonceExpiresAt.IsZero() && now.Before(s.nonceExpiresAt)) ||
+			(s.nonceExpiresAt.IsZero() && !s.nonceIssuedAt.IsZero() && now.Sub(s.nonceIssuedAt) < reopenNonceTTL)
+		if stillFresh {
+			return "", "", false
+		}
+	}
+	nonceBytes := make([]byte, 32)
+	if _, err := rand.Read(nonceBytes); err != nil {
+		return "", "", false
+	}
+	next := hex.EncodeToString(nonceBytes)
+	s.nonce = next
+	s.nonceUsed = false
+	s.nonceIssuedAt = now
+	s.nonceExpiresAt = now.Add(reopenNonceTTL)
+	if s.eng != nil && s.eng.UI != nil {
+		s.eng.UI.RegisterSecret(next)
+	}
+	return fmt.Sprintf("http://%s/?nonce=%s", s.boundAddr, next), next, true
+}
+
+func (s *Server) invalidateNonceIfMatch(expected string) {
+	s.nonceMu.Lock()
+	if !s.nonceUsed && s.validSecret(expected, s.nonce) {
+		s.nonceUsed = true
+	}
+	s.nonceMu.Unlock()
+}
+
+func (s *Server) refreshHeartbeatIfConnected(now time.Time) {
+	s.clientMu.Lock()
+	if s.everConnected {
+		s.lastHeartbeat = now
+	}
+	s.clientMu.Unlock()
+}
+
+func (s *Server) openBrowserWindow(targetURL string) (func(), error) {
+	if s.openFn != nil {
+		return s.openFn(targetURL)
+	}
+	if s.launchBrowserFn != nil {
+		return s.launchBrowserFn(targetURL)
+	}
+	return LaunchAppWindow(targetURL)
+}
+
+func (s *Server) handleBrowserReopen() bool {
+	if s.closing.Load() {
+		return false
+	}
+	s.reopenMu.Lock()
+	defer s.reopenMu.Unlock()
+	if s.closing.Load() {
+		return false
+	}
+	now := s.now()
+	if !s.lastReopenAt.IsZero() && now.Sub(s.lastReopenAt) < reopenDebounceWindow {
+		return false
+	}
+	freshURL, nextNonce, ok := s.rotateReopenNonce(now)
+	if !ok {
+		return false
+	}
+	s.lastReopenAt = now
+
+	cleanup, err := s.openBrowserWindow(freshURL)
+	if err != nil {
+		s.invalidateNonceIfMatch(nextNonce)
+		if s.eng != nil && s.eng.UI != nil {
+			s.eng.UI.Warn(i18n.T("重新唤起 GUI 浏览器窗口失败：", "Failed to reopen GUI browser window: ") + redact.ScrubLogText(err.Error(), append(s.eng.UI.Secrets(), s.token)...))
+		}
+		return false
+	}
+	s.setBrowserClean(cleanup)
+	s.refreshHeartbeatIfConnected(s.now())
+	return true
+}
+
+func (s *Server) startBrowserReopenWatcher() {
+	if s.eng == nil || strings.TrimSpace(s.eng.AppHome) == "" || s.closing.Load() {
+		return
+	}
+	startFn := s.startReopenWatchFn
+	if startFn == nil {
+		startFn = startGUIBrowserReopenWatcher
+	}
+	stop, err := startFn(s.eng.AppHome, func() {
+		s.handleBrowserReopen()
+	})
+	if err != nil || stop == nil {
+		return
+	}
+	s.nativeMu.Lock()
+	if s.closing.Load() {
+		s.nativeMu.Unlock()
+		stop()
+		return
+	}
+	s.stopReopen = stop
+	s.nativeMu.Unlock()
+}
 
 func (s *Server) guiURLFilePath() string {
 	if s.eng == nil || strings.TrimSpace(s.eng.AppHome) == "" {
@@ -363,7 +525,7 @@ func (s *Server) setBrowserClean(cleanup func()) {
 		cleanup()
 		return
 	}
-	s.browserClean = cleanup
+	s.browserClean = append(s.browserClean, cleanup)
 	s.nativeMu.Unlock()
 }
 
@@ -406,8 +568,8 @@ func (s *Server) Close() error {
 		nativeDone := s.nativeDone
 		s.nativeMode = false
 		s.nativeDone = nil
-		browserClean := s.browserClean
-		s.browserClean = nil
+		stopReopen := s.stopReopen
+		s.stopReopen = nil
 		releaseLock := s.releaseInstanceLock
 		s.releaseInstanceLock = nil
 		guiURLPath := s.guiURLPath
@@ -416,6 +578,9 @@ func (s *Server) Close() error {
 
 		if cancelRun != nil {
 			cancelRun()
+		}
+		if stopReopen != nil {
+			stopReopen()
 		}
 		if win != nil {
 			win.Close()
@@ -449,8 +614,16 @@ func (s *Server) Close() error {
 		}
 		s.stageMu.Unlock()
 
-		if browserClean != nil {
-			browserClean()
+		// Drain accumulated browser cleanups after stopReopen() has returned so
+		// any cleanup registered by an in-flight reopen callback is included.
+		s.nativeMu.Lock()
+		browserCleans := s.browserClean
+		s.browserClean = nil
+		s.nativeMu.Unlock()
+		for _, fn := range browserCleans {
+			if fn != nil {
+				fn()
+			}
 		}
 		if guiURLPath != "" {
 			_ = os.Remove(guiURLPath)
@@ -518,17 +691,27 @@ func (s *Server) Serve(ctx context.Context) error {
 	}()
 	defer func() { _ = s.Close() }()
 
+	ownsInstanceLock := false
 	if !s.noOpen && s.openFn == nil {
-		if release, alreadyRunning, lockErr := acquireGUIInstanceLock(s.eng.AppHome); lockErr == nil {
+		acquireLock := s.acquireLockFn
+		if acquireLock == nil {
+			acquireLock = acquireGUIInstanceLock
+		}
+		if release, alreadyRunning, lockErr := acquireLock(s.eng.AppHome); lockErr == nil {
 			if alreadyRunning {
-				if !activateExistingGUIWindow() {
-					if existingURL, ok := readExistingGUIURL(s.eng.AppHome); ok {
-						if _, err := LaunchAppWindow(existingURL); err != nil && s.eng.UI != nil {
-							s.eng.UI.Warn(i18n.T("唤起已有 GUI 实例失败：", "Failed to open existing GUI instance: ") + redact.ScrubLogText(err.Error(), append(s.eng.UI.Secrets(), s.token)...))
-						}
-					} else if s.eng.UI != nil {
-						s.eng.UI.Warn(i18n.T("检测到已有 GUI 实例正在运行，但无法读取其本地地址", "Another GUI instance is already running, but its local URL could not be read"))
-					}
+				activateNative := s.activateNativeFn
+				if activateNative == nil {
+					activateNative = activateExistingGUIWindow
+				}
+				signalReopen := s.signalReopenFn
+				if signalReopen == nil {
+					signalReopen = signalExistingGUIBrowserReopen
+				}
+				if !activateNative() && !signalReopen(s.eng.AppHome) && s.eng.UI != nil {
+					s.eng.UI.Warn(i18n.T(
+						"检测到已有 GUI 实例正在启动或运行中，已跳过重复启动",
+						"Another GUI instance is already starting or running; skipping duplicate launch",
+					))
 				}
 				return nil
 			}
@@ -542,6 +725,7 @@ func (s *Server) Serve(ctx context.Context) error {
 			}
 			s.releaseInstanceLock = release
 			s.nativeMu.Unlock()
+			ownsInstanceLock = true
 		}
 	}
 	if !s.closing.Load() {
@@ -561,7 +745,11 @@ func (s *Server) Serve(ctx context.Context) error {
 		go s.runBackgroundAutoUpdate(runCtx)
 	}
 
-	useNative := !s.noOpen && s.openFn == nil && canRunNativeWebView()
+	canNative := canRunNativeWebView
+	if s.canRunNativeFn != nil {
+		canNative = s.canRunNativeFn
+	}
+	useNative := !s.noOpen && s.openFn == nil && canNative()
 	if useNative {
 		doneCh := make(chan struct{})
 		s.nativeMu.Lock()
@@ -642,21 +830,17 @@ func (s *Server) Serve(ctx context.Context) error {
 
 	if !s.noOpen {
 		s.writeGUIURLFile()
+		s.markNonceLaunchWindow(s.now())
 		scrubOpenErr := func(err error) error {
 			return fmt.Errorf(i18n.T("启动图形界面窗口失败：%s", "failed to open GUI window: %s"), redact.ScrubLogText(err.Error(), s.eng.UI.Secrets()...))
 		}
-		if s.openFn != nil {
-			cleanup, err := s.openFn(s.URL())
-			if err != nil {
-				return scrubOpenErr(err)
-			}
-			s.setBrowserClean(cleanup)
-		} else {
-			cleanup, err := LaunchAppWindow(s.URL())
-			if err != nil {
-				return scrubOpenErr(err)
-			}
-			s.setBrowserClean(cleanup)
+		cleanup, err := s.openBrowserWindow(s.URL())
+		if err != nil {
+			return scrubOpenErr(err)
+		}
+		s.setBrowserClean(cleanup)
+		if s.openFn == nil && ownsInstanceLock {
+			s.startBrowserReopenWatcher()
 		}
 	}
 	if s.idleTimeout > 0 {
@@ -773,7 +957,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if qNonce := strings.TrimSpace(r.URL.Query().Get("nonce")); qNonce != "" {
-		if r.Method != http.MethodGet || !s.validSecret(qNonce, s.nonce) || !s.nonceUsed.CompareAndSwap(false, true) {
+		if r.Method != http.MethodGet || !s.consumeNonce(qNonce) {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
 		}
