@@ -655,11 +655,6 @@ func (s *Server) cleanupStaleOldBinaryLocked(ctx context.Context) {
 	if s == nil || s.appHome == "" {
 		return
 	}
-	lk, err := fsutil.AcquireInstanceLock(s.appHome)
-	if err != nil {
-		return
-	}
-	defer func() { _ = lk.Release() }()
 	exeFn := s.currentExeFn
 	if exeFn == nil {
 		exeFn = os.Executable
@@ -673,6 +668,16 @@ func (s *Server) cleanupStaleOldBinaryLocked(ctx context.Context) {
 		resolved = filepath.Clean(eval)
 	}
 	oldPath := resolved + ".old"
+	// Check existence before acquiring the instance lock so normal read-only
+	// startups never create AppHome or a Unix lock file when no .old file exists.
+	if info, err := os.Lstat(oldPath); err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	lk, err := fsutil.AcquireInstanceLock(s.appHome)
+	if err != nil {
+		return
+	}
+	defer func() { _ = lk.Release() }()
 	if info, err := os.Lstat(oldPath); err == nil && info.Mode().IsRegular() {
 		_ = fsutil.RetryFileOpContext(ctx, func() error {
 			if rmErr := os.Remove(oldPath); rmErr != nil && !os.IsNotExist(rmErr) {
