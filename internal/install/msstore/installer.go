@@ -810,6 +810,32 @@ func cleanupStaleVersionedCache(cacheDir, appID, keepFile string) {
 	}
 }
 
+func findExistingVersionedCache(cacheDir, stem, preferredExt string) (string, bool) {
+	candidates := []string{preferredExt, ".msixbundle", ".appxbundle", ".msix", ".appx"}
+	seen := make(map[string]struct{}, len(candidates))
+	for _, candExt := range candidates {
+		low := strings.ToLower(strings.TrimSpace(candExt))
+		if low == "" {
+			continue
+		}
+		if _, dup := seen[low]; dup {
+			continue
+		}
+		seen[low] = struct{}{}
+		name := stem + candExt
+		full := filepath.Join(cacheDir, name)
+		fi, err := os.Stat(full)
+		if err != nil || fi.IsDir() || fi.Size() <= 0 {
+			continue
+		}
+		if _, partErr := os.Stat(full + ".part"); !os.IsNotExist(partErr) {
+			continue
+		}
+		return name, true
+	}
+	return "", false
+}
+
 func initialMSIXExt(rawURL string, isBundle bool, fallback string) string {
 	low := strings.ToLower(rawURL)
 	switch {
@@ -902,7 +928,15 @@ func (c *StoreAppInstaller) downloadAndInstallMSIX(ctx context.Context, mainPkg 
 	_, hasVersion := parseDotVersionParts(safeVer)
 	var fileName string
 	if hasVersion {
-		fileName = fmt.Sprintf("%s-%s-%s%s", c.appID(), safeVer, normArch, ext)
+		stem := fmt.Sprintf("%s-%s-%s", c.appID(), safeVer, normArch)
+		fileName = stem + ext
+		// Preserve an already-reconciled package extension (e.g. .msix -> .msixbundle)
+		// across UAC-cancel retries before sweeping older cached versions.
+		if strings.TrimSpace(mainPkg.FileDigest) != "" {
+			if existingName, ok := findExistingVersionedCache(cacheDir, stem, ext); ok {
+				fileName = existingName
+			}
+		}
 	} else {
 		sum := sha256.Sum256([]byte(mainPkg.URL))
 		fileName = fmt.Sprintf("%s-url-%s-%s%s", c.appID(), hex.EncodeToString(sum[:4]), normArch, ext)

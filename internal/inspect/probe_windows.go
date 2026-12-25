@@ -8,8 +8,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/catalog"
+	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/install"
@@ -24,12 +26,42 @@ func probeSystemPwsh(managedDir string) ComponentProbeResult {
 	res := ComponentProbeResult{ID: catalog.ComponentPwsh}
 	if found, err := exec.LookPath("pwsh.exe"); err == nil && strings.TrimSpace(found) != "" {
 		res.Installed, res.Location = true, filepath.Clean(found)
-		if ver, ok := detect.ReadPEProductVersion(res.Location); ok {
-			res.Version = ver
-		}
+		res.Version = resolveSystemPwshVersion(res.Location, detect.DetectAppxPackageFast, cmdutil.RunVersionProbe)
 		res.Managed = managedDir != "" && fsutil.IsSameOrDescendant(managedDir, res.Location)
 	}
 	return res
+}
+
+func resolveSystemPwshVersion(
+	loc string,
+	detectAppx func(detect.AppxMatchOptions) (detect.AppxPackageInfo, bool),
+	runProbe func(context.Context, string, []string, []string) (string, error),
+) string {
+	if ver, ok := detect.ReadPEProductVersion(loc); ok && ver != "" {
+		return ver
+	}
+	if detectAppx != nil && strings.Contains(strings.ToLower(loc), `\windowsapps\`) {
+		if pkg, ok := detectAppx(detect.AppxMatchOptions{ExactName: "Microsoft.PowerShell"}); ok {
+			// Prefer ArchVersion over BundleVersion (Store _~_ bundle versions can be year-based like 2026.x).
+			rawVer := strings.TrimSpace(pkg.ArchVersion)
+			if rawVer == "" {
+				rawVer = strings.TrimSpace(pkg.BundleVersion)
+			}
+			if pv, ok := catalog.ParseVersion(rawVer); ok {
+				return pv.Normalized
+			}
+		}
+	}
+	if runProbe != nil {
+		pCtx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		defer cancel()
+		if raw, err := runProbe(pCtx, loc, []string{"--version"}, nil); err == nil {
+			if pv, ok := catalog.ParseVersion(raw); ok {
+				return pv.Normalized
+			}
+		}
+	}
+	return ""
 }
 
 func probeSystemGit(ctx context.Context, appHome string, st *state.State) ComponentProbeResult {

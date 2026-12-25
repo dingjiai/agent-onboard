@@ -16,7 +16,7 @@ import (
 
 var (
 	reGitWindowsVer = regexp.MustCompile(`\b(\d+)\.(\d+)\.(\d+)\.windows\.(\d+)\b`)
-	reSimpleSemVer  = regexp.MustCompile(`\b(\d+\.\d+(?:\.\d+)?)\b`)
+	reSimpleSemVer  = regexp.MustCompile(`\b(\d+\.\d+(?:\.\d+){0,2})\b`)
 )
 
 // ProbeGitBashVersion extracts a concise SemVer version (e.g. "2.56.1") for a detected

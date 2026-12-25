@@ -317,9 +317,10 @@ func (r *Runner) TestConfigDirect(ctx context.Context, adapter agent.Adapter, re
 			tempCfg.AuthMode = config.AuthMode(apiErr.AuthMode)
 		}
 		statusCode, chatErrMsg, quotaLikely := classifyStageBError(err, r.secretList())
+		authStatusEligible := statusCode == http.StatusOK || statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity
 		authFailed := statusCode == http.StatusUnauthorized ||
 			(statusCode == http.StatusForbidden && !quotaLikely) ||
-			(!quotaLikely && provider.IsAuthFailureMessage(strings.ToLower(chatErrMsg)))
+			(!quotaLikely && authStatusEligible && provider.IsAuthFailureMessage(strings.ToLower(chatErrMsg)))
 		gatewayOK := len(probeRes.Models) > 0 || quotaLikely
 		if authFailed || !gatewayOK {
 			return nil, err

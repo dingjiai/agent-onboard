@@ -156,9 +156,10 @@ func TestWave5DetectGitBashRejectsWSLSystem32AndFindsManagedPortableGit(t *testi
 
 func TestExtractFirstSemVerPreservesGitWindowsQuadVersion(t *testing.T) {
 	cases := map[string]string{
-		"git version 2.56.1.windows.2":                       "2.56.1.2",
-		"git version 2.56.1.windows.1\n":                     "2.56.1.1",
-		"2.49.0.windows.1":                                   "2.49.0.1",
+		"git version 2.56.1.windows.2":   "2.56.1.2",
+		"git version 2.56.1.windows.1\n": "2.56.1.1",
+		"2.49.0.windows.1":               "2.49.0.1",
+		"2.56.1.2":                       "2.56.1.2",
 		"GNU bash, version 5.2.37(1)-release (x86_64-pc-ms)": "5.2.37",
 		"": "",
 	}

@@ -7,12 +7,14 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/install"
@@ -1676,5 +1678,67 @@ func TestCodexAppElevatedHResultAndMissingDepFallbackToFE3(t *testing.T) {
 	}
 	if fe3Hits != 0 {
 		t.Fatalf("non-dependency deploy error must short-circuit FE3, got fe3Hits=%d", fe3Hits)
+	}
+}
+
+func TestDownloadAndInstallMSIXReusesReconciledBundleCacheAfterRetry(t *testing.T) {
+	// Build a minimal valid ZIP containing AppxMetadata/AppxBundleManifest.xml so
+	// reconcileMSIXPackageExt renames the downloaded .msix file to .msixbundle.
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	f, err := zw.Create("AppxMetadata/AppxBundleManifest.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte(`<Bundle xmlns="http://schemas.microsoft.com/appx/2013/bundle"/>`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	bundleBytes := zipBuf.Bytes()
+	sha1Sum := sha1.Sum(bundleBytes)
+	digest := base64.StdEncoding.EncodeToString(sha1Sum[:])
+
+	var downloads atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		downloads.Add(1)
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(bundleBytes)))
+		_, _ = w.Write(bundleBytes)
+	}))
+	defer srv.Close()
+
+	appHome := t.TempDir()
+	cacheDir := filepath.Join(appHome, "cache", "codex-app")
+	var deployCalls int
+	inst := NewCodexAppInstaller(StoreAppInstaller{
+		AppHome:      appHome,
+		TargetOS:     "windows",
+		TargetArch:   "amd64",
+		HTTPClient:   srv.Client(),
+		IsElevatedFn: func() bool { return false },
+		ElevatedRunner: func(_ context.Context, _ string, args []string) (uint32, error) {
+			deployCalls++
+			if deployCalls == 1 {
+				// Simulate user cancelling UAC on first attempt.
+				return 1223, errors.New("cancelled by user")
+			}
+			return 0, nil
+		},
+	})
+	mainPkg := resolvedPackage{
+		URL:        srv.URL + "/pkg.msix",
+		FileDigest: digest,
+		IsBundle:   false,
+	}
+
+	if err := inst.downloadAndInstallMSIX(context.Background(), mainPkg, nil, cacheDir, "26.1215.2850.0"); err == nil {
+		t.Fatal("expected first attempt to fail on simulated UAC cancel")
+	}
+	if err := inst.downloadAndInstallMSIX(context.Background(), mainPkg, nil, cacheDir, "26.1215.2850.0"); err != nil {
+		t.Fatalf("expected second attempt to succeed, got %v", err)
+	}
+	if downloads.Load() != 1 {
+		t.Fatalf("expected reconciled .msixbundle cache to be reused on retry (downloads=1), got downloads=%d", downloads.Load())
 	}
 }

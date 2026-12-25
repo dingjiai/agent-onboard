@@ -278,3 +278,26 @@ func TestStateRejectsOversizedAndSymlinkFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestFallbackFromDiskForOSUnixNodePathExcludesBareDir(t *testing.T) {
+	dir := t.TempDir()
+	nodeDir := filepath.Join(dir, "runtimes", "node")
+	if err := os.MkdirAll(filepath.Join(nodeDir, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, targetOS := range []string{"linux", "darwin"} {
+		st := FallbackFromDiskForOS(dir, targetOS, "0.2.0", nil)
+		rt := st.Runtimes["node"]
+		want := filepath.Join(nodeDir, "bin")
+		if rt == nil || len(rt.PathEntries) != 1 || rt.PathEntries[0] != want {
+			t.Fatalf("%s node PathEntries = %v, want [%s]", targetOS, rt.PathEntries, want)
+		}
+	}
+
+	stWin := FallbackFromDiskForOS(dir, "windows", "0.2.0", nil)
+	rtWin := stWin.Runtimes["node"]
+	if rtWin == nil || len(rtWin.PathEntries) != 1 || rtWin.PathEntries[0] != nodeDir {
+		t.Fatalf("windows node PathEntries = %v, want [%s]", rtWin.PathEntries, nodeDir)
+	}
+}

@@ -814,3 +814,38 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return fn(req)
 }
+
+func TestTestConfigDirectDoesNotMisclassify429TokenRateLimitAsAuthFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/models" {
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4"}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"message":"该令牌请求频率超限，请稍后重试"}}`))
+	}))
+	defer srv.Close()
+
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect}
+	r := &Runner{
+		UI:            ui.NewPrinter(nil, nil, nil),
+		AppHome:       t.TempDir(),
+		AgentHomes:    map[string]string{"codex": t.TempDir()},
+		TargetOS:      "windows",
+		HTTPClient:    srv.Client(),
+		ProxyOverride: &direct,
+	}
+	res, err := r.TestConfigDirect(context.Background(), codex.NewCLI(), DirectConfigureOptions{
+		Agent:   "codex",
+		BaseURL: srv.URL + "/v1",
+		APIKey:  "sk-rate-limit-test-key",
+		Model:   "gpt-5.4",
+	})
+	if err != nil {
+		t.Fatalf("HTTP 429 rate-limit message containing 令牌 must not be misclassified as hard auth failure, got err=%v", err)
+	}
+	if res == nil || !res.GatewayOK || res.ChatOK || res.ChatStatusCode != http.StatusTooManyRequests || len(res.Models) != 1 {
+		t.Fatalf("unexpected TestConfigDirect result: %+v", res)
+	}
+}

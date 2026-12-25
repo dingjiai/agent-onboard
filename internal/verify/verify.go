@@ -491,6 +491,7 @@ func parseSSEReply(body []byte, secrets ...string) (string, string, string, stri
 		}
 		var evt struct {
 			ID         string          `json:"id"`
+			ResponseID string          `json:"responseId"`
 			Type       string          `json:"type"`
 			Index      int             `json:"index"`
 			Text       string          `json:"text"`
@@ -510,6 +511,15 @@ func parseSSEReply(body []byte, secrets ...string) (string, string, string, stri
 				Type string `json:"type"`
 				Text string `json:"text"`
 			} `json:"content_block"`
+			Candidates []struct {
+				FinishReason string `json:"finishReason"`
+				Content      struct {
+					Parts []struct {
+						Text    string `json:"text"`
+						Thought bool   `json:"thought"`
+					} `json:"parts"`
+				} `json:"content"`
+			} `json:"candidates"`
 		}
 		if json.Unmarshal([]byte(payload), &evt) != nil {
 			continue
@@ -521,10 +531,28 @@ func parseSSEReply(body []byte, secrets ...string) (string, string, string, stri
 			switch {
 			case evt.ID != "":
 				id = evt.ID
+			case evt.ResponseID != "":
+				id = evt.ResponseID
 			case evt.Response != nil && evt.Response.ID != "":
 				id = evt.Response.ID
 			case evt.Message != nil && evt.Message.ID != "":
 				id = evt.Message.ID
+			}
+		}
+		if len(evt.Candidates) > 0 {
+			matched = true
+			for _, cand := range evt.Candidates {
+				if strings.EqualFold(strings.TrimSpace(cand.FinishReason), "MAX_TOKENS") {
+					truncReason = strings.TrimSpace(cand.FinishReason)
+				}
+				for _, p := range cand.Content.Parts {
+					if p.Thought {
+						continue
+					}
+					if p.Text != "" {
+						parts = append(parts, p.Text)
+					}
+				}
 			}
 		}
 		switch evt.Type {

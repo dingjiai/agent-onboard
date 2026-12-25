@@ -3,6 +3,7 @@
 package inspect
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -42,5 +43,72 @@ func TestDeriveGitExeCandidates(t *testing.T) {
 	directGit := deriveGitExeCandidates(`C:\Program Files\Git\cmd\git.exe`)
 	if len(directGit) != 1 || directGit[0] != `C:\Program Files\Git\cmd\git.exe` {
 		t.Fatalf("git.exe candidates = %v, want [C:\\Program Files\\Git\\cmd\\git.exe]", directGit)
+	}
+}
+
+func TestResolveSystemPwshVersionFallbacks(t *testing.T) {
+	stubPath := filepath.Join(t.TempDir(), "Microsoft", "WindowsApps", "pwsh.exe")
+	if err := os.MkdirAll(filepath.Dir(stubPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stubPath, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 0-byte WindowsApps stub hits Appx fast path (prefers ArchVersion over year-based BundleVersion)
+	// and never spawns a subprocess.
+	got := resolveSystemPwshVersion(
+		stubPath,
+		func(opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+			if opts.ExactName != "Microsoft.PowerShell" {
+				t.Fatalf("ExactName = %q, want Microsoft.PowerShell", opts.ExactName)
+			}
+			return detect.AppxPackageInfo{ArchVersion: "7.5.1.0", BundleVersion: "2026.100.0.0"}, true
+		},
+		func(context.Context, string, []string, []string) (string, error) {
+			t.Fatal("Appx fast path must short-circuit without calling runProbe")
+			return "", nil
+		},
+	)
+	if got != "7.5.1.0" {
+		t.Fatalf("resolveSystemPwshVersion(WindowsApps Appx) = %q, want 7.5.1.0", got)
+	}
+
+	// 2. Non-WindowsApps shim (e.g. Scoop) falls back to --version probe.
+	shimPath := filepath.Join(t.TempDir(), "scoop", "shims", "pwsh.exe")
+	if err := os.MkdirAll(filepath.Dir(shimPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shimPath, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gotShim := resolveSystemPwshVersion(
+		shimPath,
+		func(detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+			t.Fatal("non-WindowsApps path must not query Appx")
+			return detect.AppxPackageInfo{}, false
+		},
+		func(_ context.Context, bin string, args []string, _ []string) (string, error) {
+			if bin != shimPath || len(args) != 1 || args[0] != "--version" {
+				t.Fatalf("unexpected probe invocation: bin=%q args=%v", bin, args)
+			}
+			return "PowerShell 7.5.2\n", nil
+		},
+	)
+	if gotShim != "7.5.2" {
+		t.Fatalf("resolveSystemPwshVersion(shim --version) = %q, want 7.5.2", gotShim)
+	}
+
+	// 3. Unparseable Appx + unparseable --version output safely returns empty string.
+	if bad := resolveSystemPwshVersion(
+		stubPath,
+		func(detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+			return detect.AppxPackageInfo{ArchVersion: "not-a-version"}, true
+		},
+		func(context.Context, string, []string, []string) (string, error) {
+			return "fatal shim error", nil
+		},
+	); bad != "" {
+		t.Fatalf("resolveSystemPwshVersion(unparseable) = %q, want empty", bad)
 	}
 }

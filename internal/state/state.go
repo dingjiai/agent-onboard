@@ -263,8 +263,9 @@ func FallbackFromDiskForOS(appHome, targetOS, toolVersion string, targetIDs []st
 		rt.InstallDir = nodeDir
 		if !isWinPath(nodeDir) {
 			s.AddRuntimePathEntry("node", filepath.Join(nodeDir, "bin"))
+		} else {
+			s.AddRuntimePathEntry("node", nodeDir)
 		}
-		s.AddRuntimePathEntry("node", nodeDir)
 	}
 
 	gitDir := filepath.Join(appHome, "runtimes", "git")

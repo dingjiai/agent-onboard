@@ -414,3 +414,28 @@ func TestProbeReplyTextStripsANSIAndScrubsSecrets(t *testing.T) {
 		t.Fatalf("ReplyText damaged legitimate multiline UTF-8 reply: %q", res.ReplyText)
 	}
 }
+
+func TestParseSSEReplyAndProbeGeminiSSEStream(t *testing.T) {
+	gemSSE := "data: {\"responseId\":\"gem-sse-1\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"internal reasoning\",\"thought\":true}]}}]}\n\n" +
+		"data: {\"responseId\":\"gem-sse-1\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"你好\"},{\"text\":\"世界\"}]},\"finishReason\":\"STOP\"}]}\n\n"
+	id, reply, sseErr, truncReason, ok := parseSSEReply([]byte(gemSSE))
+	if !ok || sseErr != "" || truncReason != "" || id != "gem-sse-1" || reply != "你好世界" {
+		t.Fatalf("parseSSEReply(Gemini SSE) = (id=%q reply=%q err=%q trunc=%q ok=%v), want (gem-sse-1, 你好世界, \"\", \"\", true)", id, reply, sseErr, truncReason, ok)
+	}
+
+	gemTruncSSE := "data: {\"responseId\":\"gem-sse-2\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"thinking only\",\"thought\":true}]},\"finishReason\":\"MAX_TOKENS\"}]}\n\n"
+	id2, reply2, sseErr2, truncReason2, ok2 := parseSSEReply([]byte(gemTruncSSE))
+	if !ok2 || sseErr2 != "" || id2 != "gem-sse-2" || reply2 != "" || truncReason2 != "MAX_TOKENS" {
+		t.Fatalf("parseSSEReply(Gemini MAX_TOKENS SSE) = (id=%q reply=%q err=%q trunc=%q ok=%v)", id2, reply2, sseErr2, truncReason2, ok2)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(gemSSE))
+	}))
+	defer srv.Close()
+	res, err := ProbeGeminiGenerateContentWithAuth(context.Background(), srv.Client(), srv.URL, "sk-gem-sse", "gemini-2.5-pro", config.AuthModeXAPIKey)
+	if err != nil || res.ReplyText != "你好世界" {
+		t.Fatalf("ProbeGeminiGenerateContentWithAuth(SSE) = (%+v, %v), want ReplyText=你好世界", res, err)
+	}
+}

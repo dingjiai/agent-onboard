@@ -651,3 +651,34 @@ func TestSanitizeRawBaseURLUnicodeCaseFoldingNoPanic(t *testing.T) {
 		t.Fatalf("NormalizeGeminiBaseURL unicode path = %q, expected /v1beta/models/... stripped cleanly", gotGemini)
 	}
 }
+
+func TestProbeAnthropicModelsPreservesBearerAfterXAPIKey401AndBearer404(t *testing.T) {
+	const key = "sk-anthropic-bearer-only-relay"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer "+key {
+			// Relay accepts Bearer, but does not implement /v1/models.
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"message":"not found"}}`))
+			return
+		}
+		// Rejects x-api-key with 401.
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"message":"invalid x-api-key"}}`))
+	}))
+	defer srv.Close()
+
+	got, err := ProbeModelsWithOptions(context.Background(), srv.Client(), ProbeModelsOptions{
+		Protocol: ProtocolAnthropicMessages,
+		BaseURL:  srv.URL,
+		APIKey:   key,
+	})
+	if err != nil {
+		t.Fatalf("ProbeModelsWithOptions unexpected error: %v", err)
+	}
+	if got.AuthMode != AuthModeBearer {
+		t.Fatalf("AuthMode = %q, want %q when x-api-key returned 401 and Bearer returned 404", got.AuthMode, AuthModeBearer)
+	}
+	if !IsAuthFailureMessage("missing x-goog-api-key header") {
+		t.Fatal("IsAuthFailureMessage must recognize x-goog-api-key")
+	}
+}

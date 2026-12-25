@@ -762,7 +762,7 @@ func IsAuthFailureMessage(lowerMsg string) bool {
 		"unauthorized", "forbidden", "invalid api key", "incorrect api key",
 		"api key not valid", "api_key_invalid",
 		"invalid token", "missing authorization", "authorization header",
-		"bearer", "x-api-key", "access denied", "authentication",
+		"bearer", "x-api-key", "x-goog-api-key", "access denied", "authentication",
 		"令牌", "密钥", "鉴权", "认证", "无权限",
 	} {
 		if strings.Contains(lowerMsg, pat) {
@@ -827,8 +827,10 @@ func probeAnthropicModels(ctx context.Context, httpClient *http.Client, opts Pro
 		lastUnauthStatus int
 		lastUnauthMsg    string
 		lastUnauthReqID  string
+		degradeMode      = authOrder[0]
 	)
 	for _, mode := range authOrder {
+		degradeMode = mode
 		res, proxyCfg, reqErr := DoJSONProbe(ctx, JSONProbeOptions{
 			HTTPClient:   httpClient,
 			ProxyConfig:  opts.ProxyConfig,
@@ -884,7 +886,7 @@ func probeAnthropicModels(ctx context.Context, httpClient *http.Client, opts Pro
 	return &ModelsResult{
 		ResolvedBaseURL: base,
 		URLCorrected:    isBaseURLCorrected(opts.BaseURL, base),
-		AuthMode:        authOrder[0],
+		AuthMode:        degradeMode,
 		Models:          nil,
 		SelectedModel:   selectProbeModel(opts, nil, meta.DefaultModel),
 	}, nil
