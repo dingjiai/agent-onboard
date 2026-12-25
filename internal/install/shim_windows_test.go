@@ -104,7 +104,17 @@ func TestPinNpmCmdExecutionSpecialPathCodepagesAndExitCode(t *testing.T) {
 		t.Helper()
 		cmd := exec.Command(cmdExe)
 		cmd.Dir = npmDir
-		cmd.Env = append(os.Environ(), extraEnv...)
+		// Strip ambient dp0/_prog inherited when tests are launched from a Windows npm .cmd shim.
+		baseEnv := os.Environ()
+		filtered := make([]string, 0, len(baseEnv)+len(extraEnv))
+		for _, kv := range baseEnv {
+			k, _, _ := strings.Cut(kv, "=")
+			if strings.EqualFold(k, "dp0") || strings.EqualFold(k, "_prog") {
+				continue
+			}
+			filtered = append(filtered, kv)
+		}
+		cmd.Env = append(filtered, extraEnv...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{
 			CreationFlags: windows.CREATE_NO_WINDOW,
 			CmdLine:       fmt.Sprintf(`"%s" /d %s /s /c "%s"`, cmdExe, vFlag, inner),

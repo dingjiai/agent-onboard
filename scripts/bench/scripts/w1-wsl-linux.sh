@@ -271,10 +271,10 @@ run_case "wsl-update-redirect-downgrade-reject" "selfupdate" "self" "" "direct" 
 # 7. Linux RC file edge case (no trailing newline + custom exports preserved on uninstall)
 printf 'export MY_CUSTOM_VAR="keep_me"' > "$HOME/.bashrc"
 run_case "wsl-rc-no-trailing-newline-install" "dirty-system" "codex-cli" "" "direct" 1 0 1 timeout 120 "$EXE" install --target codex-cli --version 0.179.0
-if grep -q 'export MY_CUSTOM_VAR="keep_me"' "$HOME/.bashrc"; then
-  record_result "wsl-rc-custom-export-preserved" "wsl" 1 "dirty-system" "bashrc" "" "direct" "PASS" 1 0 "custom export intact without swallowed line" "" "" "true"
+if grep -q '^export MY_CUSTOM_VAR="keep_me"$' "$HOME/.bashrc" && grep -q 'agent-onboard' "$HOME/.bashrc"; then
+  record_result "wsl-rc-custom-export-preserved" "wsl" 1 "dirty-system" "bashrc" "" "direct" "PASS" 1 0 "custom export intact on its own line and managed PATH appended" "" "" "true"
 else
-  record_result "wsl-rc-custom-export-preserved" "wsl" 1 "dirty-system" "bashrc" "" "direct" "FAIL" 1 1 "custom export corrupted!" "missing export in .bashrc" "" "true"
+  record_result "wsl-rc-custom-export-preserved" "wsl" 1 "dirty-system" "bashrc" "" "direct" "FAIL" 1 1 "custom export corrupted or managed PATH not appended!" "bashrc check failed" "" "true"
 fi
 
 # 8. Linux Interactive Citizen-Menu PTY test (zero-arg TTY render + clean quit + zero config write)

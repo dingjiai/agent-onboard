@@ -772,6 +772,75 @@ func TestAntigravityWriteMergesModelsListAndGuardsLegacyLaunchEnv(t *testing.T) 
 		}
 	})
 
+	t.Run("empty_model_removes_only_defaultModelId_and_preserves_models_list", func(t *testing.T) {
+		t.Cleanup(SetTestHooks(func(string) bool { return false }, func(string) (string, bool) { return "", false }))
+		dir := t.TempDir()
+		w := NewWriter(dir)
+		if err := os.MkdirAll(filepath.Dir(w.gatewayConfigPath()), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		seed := `{
+  "models": {
+    "extraSetting": "keep-me",
+    "defaultModelId": "deepseek-r1",
+    "list": [
+      {"modelId": "deepseek-r1", "displayName": "My DeepSeek"},
+      {"modelId": "claude-sonnet-4-5", "displayName": "Claude"}
+    ]
+  }
+}`
+		if err := os.WriteFile(w.gatewayConfigPath(), []byte(seed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(config.WriteOptions{
+			BaseURL:  "https://relay.example.com",
+			APIKey:   "sk-rotate-key-12345",
+			AuthMode: config.AuthModeBearer,
+			Model:    "",
+		}); err != nil {
+			t.Fatalf("Write with empty model: %v", err)
+		}
+		raw, err := os.ReadFile(w.gatewayConfigPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		modelsObj, ok := doc["models"].(map[string]any)
+		if !ok {
+			t.Fatalf("expected models object preserved when rotating key with empty model, got %+v", doc["models"])
+		}
+		if _, hasDefault := modelsObj["defaultModelId"]; hasDefault {
+			t.Fatalf("expected defaultModelId removed when Model is empty, got %+v", modelsObj)
+		}
+		if modelsObj["extraSetting"] != "keep-me" {
+			t.Fatalf("expected extraSetting preserved, got %+v", modelsObj)
+		}
+		list, _ := modelsObj["list"].([]any)
+		if len(list) != 2 {
+			t.Fatalf("expected both custom models.list entries preserved, got %+v", modelsObj["list"])
+		}
+	})
+
+	t.Run("empty_model_rejects_non_object_models_type_conflict", func(t *testing.T) {
+		t.Cleanup(SetTestHooks(func(string) bool { return false }, func(string) (string, bool) { return "", false }))
+		dir := t.TempDir()
+		w := NewWriter(dir)
+		_ = os.MkdirAll(filepath.Dir(w.gatewayConfigPath()), 0o700)
+		_ = os.WriteFile(w.gatewayConfigPath(), []byte(`{"models":"invalid"}`), 0o600)
+
+		var ue *ui.UserError
+		if _, err := w.Write(config.WriteOptions{
+			BaseURL: "https://relay.example.com",
+			APIKey:  "sk-conflict-empty-model",
+			Model:   "",
+		}); !errors.As(err, &ue) {
+			t.Fatalf("expected *ui.UserError on non-object models with empty Model, got %T (%v)", err, err)
+		}
+	})
+
 	t.Run("launch_env_ignores_stale_legacy_env_when_gateway_enabled", func(t *testing.T) {
 		t.Cleanup(SetTestHooks(func(string) bool { return false }, func(string) (string, bool) { return "", false }))
 		dir := t.TempDir()

@@ -602,11 +602,60 @@ func TestRemovePathsElevatedPinsPSModulePathAndEscapesSmartQuotes(t *testing.T) 
 	if !strings.Contains(gotScript, `'C:\O’’''Brien\$(Write-Output PWNED)\dir'`) {
 		t.Fatalf("removePathsElevated must double Unicode smart quotes:\n%s", gotScript)
 	}
-	if !strings.Contains(gotScript, `-not ((Get-Item -LiteralPath $p -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)`) {
-		t.Fatalf("removePathsElevated must gate Remove-Item -Recurse on ReparsePoint:\n%s", gotScript)
+	if strings.Contains(gotScript, "Remove-Item") {
+		t.Fatalf("removePathsElevated must not use PS 5.1 Remove-Item -Recurse (follows nested junctions):\n%s", gotScript)
 	}
-	if !strings.Contains(gotScript, `[IO.Directory]::Delete($p)`) || !strings.Contains(gotScript, `[IO.File]::Delete($p)`) {
-		t.Fatalf("removePathsElevated must unlink reparse points non-recursively:\n%s", gotScript)
+	if !strings.Contains(gotScript, `[IO.FileAttributes]::ReparsePoint`) ||
+		!strings.Contains(gotScript, `[IO.Directory]::Delete($t)`) ||
+		!strings.Contains(gotScript, `[IO.File]::Delete($t)`) {
+		t.Fatalf("removePathsElevated must recursively guard ReparsePoint and unlink non-recursively:\n%s", gotScript)
+	}
+
+	// Execute the generated PowerShell script non-elevated against a real temp tree
+	// containing a nested NTFS junction and a ReadOnly file to prove PS 5.1 does not
+	// traverse into the junction target.
+	root := t.TempDir()
+	victimDir := filepath.Join(root, "victim")
+	victimFile := filepath.Join(victimDir, "keep.txt")
+	targetDir := filepath.Join(root, "pkg")
+	nestedSub := filepath.Join(targetDir, "sub")
+	roFile := filepath.Join(nestedSub, "readonly.txt")
+	nestedJunction := filepath.Join(nestedSub, "link-to-victim")
+	for _, d := range []string{victimDir, nestedSub} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(victimFile, []byte("must-survive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(roFile, []byte("ro"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(roFile, 0o600) })
+	if out, err := exec.Command("cmd.exe", "/c", "mklink", "/J", nestedJunction, victimDir).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J failed: %v (%s)", err, string(out))
+	}
+
+	var capturedExe string
+	var capturedArgs []string
+	runElevatedWaitFn = func(_ context.Context, exe string, args []string) (uint32, error) {
+		capturedExe = exe
+		capturedArgs = append([]string(nil), args...)
+		return 0, nil
+	}
+	if err := removePathsElevated(context.Background(), []string{targetDir}); err != nil {
+		t.Fatalf("removePathsElevated(targetDir): %v", err)
+	}
+	if out, err := exec.Command(capturedExe, capturedArgs...).CombinedOutput(); err != nil {
+		t.Fatalf("PS 5.1 Remove-SafePath execution failed: %v\n%s", err, string(out))
+	}
+	if _, err := os.Stat(targetDir); !os.IsNotExist(err) {
+		t.Fatalf("expected targetDir %s removed, stat err=%v", targetDir, err)
+	}
+	data, err := os.ReadFile(victimFile)
+	if err != nil || string(data) != "must-survive" {
+		t.Fatalf("nested junction target was corrupted or deleted! data=%q err=%v", string(data), err)
 	}
 }
 

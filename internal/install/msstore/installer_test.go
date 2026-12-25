@@ -1742,3 +1742,44 @@ func TestDownloadAndInstallMSIXReusesReconciledBundleCacheAfterRetry(t *testing.
 		t.Fatalf("expected reconciled .msixbundle cache to be reused on retry (downloads=1), got downloads=%d", downloads.Load())
 	}
 }
+
+func TestDownloadAndInstallMSIXRemovesPartOnUnverifiedFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1024")
+		_, _ = w.Write([]byte("partial-prefix-bytes"))
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		}
+	}))
+	defer srv.Close()
+
+	appHome := t.TempDir()
+	cacheDir := filepath.Join(appHome, "cache", "codex-app")
+	inst := NewCodexAppInstaller(StoreAppInstaller{
+		AppHome:    appHome,
+		TargetOS:   "windows",
+		TargetArch: "amd64",
+		HTTPClient: srv.Client(),
+	})
+	mainPkg := resolvedPackage{
+		URL:        srv.URL + "/ChatGPT-x64.msix",
+		FileDigest: "", // Unverified mutable URL without FE3 FileDigest
+	}
+	if err := inst.downloadAndInstallMSIX(context.Background(), mainPkg, nil, cacheDir, ""); err == nil {
+		t.Fatal("expected download error on truncated response")
+	}
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatalf("ReadDir(%s): %v", cacheDir, err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".part") {
+			t.Fatalf("unverified MSIX failure must not leave stale .part file behind: %s", e.Name())
+		}
+	}
+}

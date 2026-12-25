@@ -621,7 +621,7 @@ func probeGeminiModels(ctx context.Context, httpClient *http.Client, opts ProbeM
 					}, nil
 				}
 			}
-			if probeRes.HasErrorPayload && IsAuthFailureMessage(strings.ToLower(probeRes.ErrorMessage)) {
+			if probeRes.HasErrorPayload && !IsQuotaLikelyError(status, probeRes.ErrorMessage) && IsAuthFailureMessage(strings.ToLower(probeRes.ErrorMessage)) {
 				authFailures++
 				lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID
 				continue
@@ -632,7 +632,7 @@ func probeGeminiModels(ctx context.Context, httpClient *http.Client, opts ProbeM
 			authFailures++
 			lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = status, probeRes.ErrorMessage, probeRes.RequestID
 			continue
-		case (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) && IsAuthFailureMessage(strings.ToLower(probeRes.ErrorMessage)):
+		case (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) && !IsQuotaLikelyError(status, probeRes.ErrorMessage) && IsAuthFailureMessage(strings.ToLower(probeRes.ErrorMessage)):
 			authFailures++
 			lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID
 			continue
@@ -725,7 +725,7 @@ func probeOpenAIModels(ctx context.Context, httpClient *http.Client, opts ProbeM
 					SelectedModel:   selectProbeModel(opts, parsed, meta.DefaultModel),
 				}, nil
 			}
-			if probeRes.HasErrorPayload && IsAuthFailureMessage(strings.ToLower(probeRes.ErrorMessage)) {
+			if probeRes.HasErrorPayload && !IsQuotaLikelyError(status, probeRes.ErrorMessage) && IsAuthFailureMessage(strings.ToLower(probeRes.ErrorMessage)) {
 				return nil, buildUnauthorizedError(http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID)
 			}
 			continue
@@ -857,7 +857,7 @@ func probeAnthropicModels(ctx context.Context, httpClient *http.Client, opts Pro
 					SelectedModel:   selectProbeModel(opts, parsed, meta.DefaultModel),
 				}, nil
 			}
-			if res.HasErrorPayload && IsAuthFailureMessage(strings.ToLower(res.ErrorMessage)) {
+			if res.HasErrorPayload && !IsQuotaLikelyError(status, res.ErrorMessage) && IsAuthFailureMessage(strings.ToLower(res.ErrorMessage)) {
 				authFailures++
 				lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = http.StatusUnauthorized, res.ErrorMessage, res.RequestID
 				continue
@@ -869,7 +869,7 @@ func probeAnthropicModels(ctx context.Context, httpClient *http.Client, opts Pro
 			lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = status, res.ErrorMessage, res.RequestID
 			continue
 
-		case (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) && IsAuthFailureMessage(strings.ToLower(res.ErrorMessage)):
+		case (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) && !IsQuotaLikelyError(status, res.ErrorMessage) && IsAuthFailureMessage(strings.ToLower(res.ErrorMessage)):
 			authFailures++
 			lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = http.StatusUnauthorized, res.ErrorMessage, res.RequestID
 			continue

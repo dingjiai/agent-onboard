@@ -31,6 +31,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/redact"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
+	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -96,6 +97,7 @@ type Options struct {
 
 type Server struct {
 	eng                *engine.Engine
+	appHome            string
 	token              string
 	nonceMu            sync.Mutex
 	nonce              string
@@ -223,9 +225,17 @@ func NewServer(opts Options) (*Server, error) {
 		pickFolderFn = pickWorkspaceFolder
 	}
 
+	appHome := strings.TrimSpace(opts.Engine.AppHome)
+	if appHome == "" {
+		if h, err := state.AppHome(); err == nil {
+			appHome = strings.TrimSpace(h)
+		}
+	}
+
 	now := time.Now()
 	s := &Server{
 		eng:              opts.Engine,
+		appHome:          appHome,
 		token:            token,
 		nonce:            nonce,
 		nonceIssuedAt:    now,
@@ -394,6 +404,12 @@ func (s *Server) invalidateNonceIfMatch(expected string) {
 	s.nonceMu.Unlock()
 }
 
+func (s *Server) hasActiveReopenNonce(now time.Time) bool {
+	s.nonceMu.Lock()
+	defer s.nonceMu.Unlock()
+	return !s.nonceUsed && !s.nonceExpiresAt.IsZero() && now.Before(s.nonceExpiresAt)
+}
+
 func (s *Server) refreshHeartbeatIfConnected(now time.Time) {
 	s.clientMu.Lock()
 	if s.everConnected {
@@ -445,14 +461,14 @@ func (s *Server) handleBrowserReopen() bool {
 }
 
 func (s *Server) startBrowserReopenWatcher() {
-	if s.eng == nil || strings.TrimSpace(s.eng.AppHome) == "" || s.closing.Load() {
+	if s.appHome == "" || s.closing.Load() {
 		return
 	}
 	startFn := s.startReopenWatchFn
 	if startFn == nil {
 		startFn = startGUIBrowserReopenWatcher
 	}
-	stop, err := startFn(s.eng.AppHome, func() {
+	stop, err := startFn(s.appHome, func() {
 		s.handleBrowserReopen()
 	})
 	if err != nil || stop == nil {
@@ -469,10 +485,10 @@ func (s *Server) startBrowserReopenWatcher() {
 }
 
 func (s *Server) guiURLFilePath() string {
-	if s.eng == nil || strings.TrimSpace(s.eng.AppHome) == "" {
+	if s.appHome == "" {
 		return ""
 	}
-	return filepath.Join(s.eng.AppHome, "gui.url")
+	return filepath.Join(s.appHome, "gui.url")
 }
 
 func (s *Server) writeGUIURLFile() {
@@ -498,21 +514,6 @@ func (s *Server) writeGUIURLFile() {
 	}
 	s.guiURLPath = p
 	s.nativeMu.Unlock()
-}
-
-func readExistingGUIURL(appHome string) (string, bool) {
-	if strings.TrimSpace(appHome) == "" {
-		return "", false
-	}
-	raw, err := os.ReadFile(filepath.Join(appHome, "gui.url"))
-	if err != nil {
-		return "", false
-	}
-	u := strings.TrimSpace(string(raw))
-	if !loopbackGUIURLPattern.MatchString(u) {
-		return "", false
-	}
-	return u, true
 }
 
 func (s *Server) setBrowserClean(cleanup func()) {
@@ -650,11 +651,11 @@ func (s *Server) Close() error {
 // file created by a previous Windows self-update, guarded by the non-blocking
 // shared instance lock so it never races concurrent CLI self-updates or sweeps
 // unrelated runtime/cache directories.
-func (s *Server) cleanupStaleOldBinaryLocked() {
-	if s == nil || s.eng == nil || strings.TrimSpace(s.eng.AppHome) == "" {
+func (s *Server) cleanupStaleOldBinaryLocked(ctx context.Context) {
+	if s == nil || s.appHome == "" {
 		return
 	}
-	lk, err := fsutil.AcquireInstanceLock(s.eng.AppHome)
+	lk, err := fsutil.AcquireInstanceLock(s.appHome)
 	if err != nil {
 		return
 	}
@@ -667,9 +668,18 @@ func (s *Server) cleanupStaleOldBinaryLocked() {
 	if err != nil || strings.TrimSpace(exePath) == "" {
 		return
 	}
-	oldPath := filepath.Clean(exePath) + ".old"
+	resolved := filepath.Clean(exePath)
+	if eval, evalErr := filepath.EvalSymlinks(resolved); evalErr == nil && strings.TrimSpace(eval) != "" {
+		resolved = filepath.Clean(eval)
+	}
+	oldPath := resolved + ".old"
 	if info, err := os.Lstat(oldPath); err == nil && info.Mode().IsRegular() {
-		_ = os.Remove(oldPath)
+		_ = fsutil.RetryFileOpContext(ctx, func() error {
+			if rmErr := os.Remove(oldPath); rmErr != nil && !os.IsNotExist(rmErr) {
+				return rmErr
+			}
+			return nil
+		})
 	}
 }
 
@@ -697,7 +707,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		if acquireLock == nil {
 			acquireLock = acquireGUIInstanceLock
 		}
-		if release, alreadyRunning, lockErr := acquireLock(s.eng.AppHome); lockErr == nil {
+		if release, alreadyRunning, lockErr := acquireLock(s.appHome); lockErr == nil {
 			if alreadyRunning {
 				activateNative := s.activateNativeFn
 				if activateNative == nil {
@@ -707,7 +717,7 @@ func (s *Server) Serve(ctx context.Context) error {
 				if signalReopen == nil {
 					signalReopen = signalExistingGUIBrowserReopen
 				}
-				if !activateNative() && !signalReopen(s.eng.AppHome) && s.eng.UI != nil {
+				if !activateNative() && !signalReopen(s.appHome) && s.eng.UI != nil {
 					s.eng.UI.Warn(i18n.T(
 						"检测到已有 GUI 实例正在启动或运行中，已跳过重复启动",
 						"Another GUI instance is already starting or running; skipping duplicate launch",
@@ -729,7 +739,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		}
 	}
 	if !s.closing.Load() {
-		s.cleanupStaleOldBinaryLocked()
+		s.cleanupStaleOldBinaryLocked(runCtx)
 	}
 
 	errCh := make(chan error, 1)
@@ -872,17 +882,21 @@ func (s *Server) watchIdleShutdown(ctx context.Context) {
 			if s.opBusy.Load() {
 				continue
 			}
+			now := s.now()
+			if s.hasActiveReopenNonce(now) {
+				continue
+			}
 			s.clientMu.Lock()
 			ever, sse, lastHB := s.everConnected, s.sseClients, s.lastHeartbeat
 			s.clientMu.Unlock()
 			if !ever {
-				if !s.startedAt.IsZero() && time.Since(s.startedAt) > startupGrace {
+				if !s.startedAt.IsZero() && now.Sub(s.startedAt) > startupGrace {
 					go func() { _ = s.Close() }()
 					return
 				}
 				continue
 			}
-			if sse == 0 && !lastHB.IsZero() && time.Since(lastHB) > s.idleTimeout {
+			if sse == 0 && !lastHB.IsZero() && now.Sub(lastHB) > s.idleTimeout {
 				go func() { _ = s.Close() }()
 				return
 			}

@@ -493,6 +493,11 @@ func (r *Runner) installNpmTargetLocked(
 			}
 			det.NeedsInstall, managedVersion = true, exactVersion
 		} else if det.Installed && !det.NeedsInstall && catalog.NormalizeVersion(det.Version) == exactVersion {
+			deps := r.installDeps(adapter, dlClient, proxyCfg.Ptr(), targetOS)
+			deps.UsingManagedNode = rep.NodeFound && fsutil.SamePath(install.NodeBinaryPath(managedNodeDir, targetOS), rep.NodePath)
+			if err := adapter.Install(ctx, deps, det, st); err != nil {
+				return rep, det, "", false, err
+			}
 			detail := i18n.Tf("当前已是目标版本（%s）", "Already on version (%s)", exactVersion)
 			r.UI.OK(meta.DisplayName + ": " + detail)
 			return rep, det, detail, true, nil

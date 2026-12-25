@@ -973,6 +973,9 @@ func (c *StoreAppInstaller) downloadAndInstallMSIX(ctx context.Context, mainPkg 
 				HTTPClient: wrapMSStoreHTTPClient(c.httpClient(), mainPkg.URL),
 				Progress:   c.Progress,
 			}); err != nil {
+				if !hasVersion || strings.TrimSpace(mainPkg.FileDigest) == "" {
+					_ = os.Remove(mainPath + ".part")
+				}
 				return fmt.Errorf(i18n.T("下载 MSIX 失败：%w", "failed to download MSIX: %w"), err)
 			}
 			if strings.TrimSpace(mainPkg.FileDigest) != "" {

@@ -511,11 +511,24 @@ func removePathsElevated(ctx context.Context, paths []string) error {
 	if len(paths) == 0 {
 		return nil
 	}
-	stmts := make([]string, 0, len(paths)+1)
-	stmts = append(stmts, "$ErrorActionPreference='Stop'")
+	const removeSafeFn = "function Remove-SafePath([string]$t) { " +
+		"$it = Get-Item -LiteralPath $t -Force -ErrorAction SilentlyContinue; " +
+		"if (-not $it) { return }; " +
+		"if ($it.Attributes -band [IO.FileAttributes]::ReparsePoint) { " +
+		"if ($it.Attributes -band [IO.FileAttributes]::ReadOnly) { try { $it.Attributes = $it.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly) } catch {} }; " +
+		"if ($it.Attributes -band [IO.FileAttributes]::Directory) { [IO.Directory]::Delete($t) } else { [IO.File]::Delete($t) }; " +
+		"return }; " +
+		"if ($it.PSIsContainer) { " +
+		"foreach ($c in @(Get-ChildItem -LiteralPath $t -Force)) { if ($null -ne $c) { Remove-SafePath $c.FullName } }; " +
+		"if ($it.Attributes -band [IO.FileAttributes]::ReadOnly) { try { $it.Attributes = $it.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly) } catch {} }; " +
+		"[IO.Directory]::Delete($t, $false) " +
+		"} else { " +
+		"if ($it.Attributes -band [IO.FileAttributes]::ReadOnly) { try { $it.Attributes = $it.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly) } catch {} }; " +
+		"[IO.File]::Delete($t) } }"
+	stmts := make([]string, 0, len(paths)+2)
+	stmts = append(stmts, "$ErrorActionPreference='Stop'", removeSafeFn)
 	for _, p := range paths {
-		q := cmdutil.QuotePowerShellLiteral(p)
-		stmts = append(stmts, "$p = "+q+"; if (Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue) { if (-not ((Get-Item -LiteralPath $p -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { Remove-Item -LiteralPath $p -Recurse -Force } elseif ((Get-Item -LiteralPath $p -Force).Attributes -band [IO.FileAttributes]::Directory) { [IO.Directory]::Delete($p) } else { [IO.File]::Delete($p) } }")
+		stmts = append(stmts, "Remove-SafePath "+cmdutil.QuotePowerShellLiteral(p))
 	}
 	psExe := cmdutil.ResolveSystemExe(nil, `WindowsPowerShell\v1.0\powershell.exe`)
 	code, err := RunElevatedWait(ctx, psExe, []string{"-NoProfile", "-NonInteractive", "-Command", cmdutil.PSModulePathPin + strings.Join(stmts, "; ")})

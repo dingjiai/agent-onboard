@@ -682,3 +682,31 @@ func TestProbeAnthropicModelsPreservesBearerAfterXAPIKey401AndBearer404(t *testi
 		t.Fatal("IsAuthFailureMessage must recognize x-goog-api-key")
 	}
 }
+
+func TestProbeModelsDoesNotMisclassifyQuotaErrorWithTokenWordingAs401(t *testing.T) {
+	const quotaPayload = `{"error":{"message":"该令牌额度已用尽"}}`
+	for _, proto := range []Protocol{ProtocolOpenAIResponses, ProtocolAnthropicMessages, ProtocolGeminiGenerateContent} {
+		for _, status := range []int{http.StatusOK, http.StatusBadRequest, http.StatusUnprocessableEntity} {
+			t.Run(fmt.Sprintf("%s_%d", proto, status), func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(status)
+					_, _ = w.Write([]byte(quotaPayload))
+				}))
+				defer srv.Close()
+
+				res, err := ProbeModelsWithOptions(context.Background(), srv.Client(), ProbeModelsOptions{
+					Protocol: proto,
+					BaseURL:  srv.URL,
+					APIKey:   "sk-quota-token-wording-test",
+				})
+				if err != nil {
+					t.Fatalf("Stage A must degrade quota error (not return 401 auth failure) for %s status=%d, got err=%v", proto, status, err)
+				}
+				if res == nil {
+					t.Fatalf("expected degraded ModelsResult for %s status=%d", proto, status)
+				}
+			})
+		}
+	}
+}

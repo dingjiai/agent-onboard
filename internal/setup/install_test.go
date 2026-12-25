@@ -794,12 +794,16 @@ func TestRunInstallComponentVersionDowngradeAndTakeover(t *testing.T) {
 		t.Fatalf("downgrade failed: res=%+v err=%v spec=%q", res, err, installedSpec)
 	}
 
-	// Same managed version short-circuits as Skipped.
+	// Same managed version short-circuits as Skipped while still reconciling managed PATH.
 	installedSpec = ""
 	curDet.Version = "0.172.0"
-	res, err = newRunner().RunInstallComponentVersion(context.Background(), catalog.ComponentCodexCLI, "0.172.0", nil)
+	rSame := newRunner()
+	res, err = rSame.RunInstallComponentVersion(context.Background(), catalog.ComponentCodexCLI, "0.172.0", nil)
 	if err != nil || len(res.Results) != 1 || !res.Results[0].Skipped || installedSpec != "" {
 		t.Fatalf("expected same-version skip, got res=%+v err=%v spec=%q", res, err, installedSpec)
+	}
+	if ps := rSame.PathStore.(*memSetupPathStore); !strings.Contains(ps.val, filepath.Dir(managedCodexBin)) {
+		t.Fatalf("expected same-version skip to reconcile managed PATH with %q, got %q", filepath.Dir(managedCodexBin), ps.val)
 	}
 
 	// External copy refuses without takeover and succeeds with explicit takeover.

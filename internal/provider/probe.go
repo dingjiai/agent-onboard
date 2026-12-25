@@ -384,7 +384,7 @@ func IsQuotaLikelyError(statusCode int, upstreamMsg string) bool {
 	}
 	switch statusCode {
 	case 0, http.StatusOK, http.StatusBadRequest, http.StatusForbidden,
-		http.StatusTooManyRequests, http.StatusInternalServerError:
+		http.StatusUnprocessableEntity, http.StatusTooManyRequests, http.StatusInternalServerError:
 	default:
 		return false
 	}

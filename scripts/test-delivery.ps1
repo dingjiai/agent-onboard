@@ -381,6 +381,7 @@ try {
     }
     $requiredFunctions = @(
         'Get-Prop',
+        'Get-UriText',
         'Move-FileWithRetry',
         'Test-LoopbackHttpUrl',
         'Assert-SafeResponseUri',
@@ -536,6 +537,7 @@ Set-StrictMode -Version Latest
 `$isFile = (Test-Path Variable:PSCommandPath) -and (`$null -ne `$PSCommandPath -and `$PSCommandPath -ne '') -and (`$null -ne `$MyInvocation.MyCommand.Path -and `$MyInvocation.MyCommand.Path -eq `$PSCommandPath)
 Set-StrictMode -Off
 $($fnMap['Get-Prop'])
+$($fnMap['Get-UriText'])
 $($fnMap['Test-LoopbackHttpUrl'])
 $($fnMap['Assert-SafeResponseUri'])
 $($fnMap['Compare-AsciiOrdinal'])
@@ -834,6 +836,7 @@ if (`$Mode -ne 'FullLanguage') {
 param([string]`$LiveHttpUrl)
 `$ErrorActionPreference = 'Stop'
 $($fnMap['Get-Prop'])
+$($fnMap['Get-UriText'])
 $($fnMap['Test-LoopbackHttpUrl'])
 $($fnMap['Assert-SafeResponseUri'])
 `$p = @{ Uri = `$LiveHttpUrl; TimeoutSec = 10 }

@@ -4054,7 +4054,42 @@ func TestGUIVersionsEndpointAndVersionInstallValidation(t *testing.T) {
 	}
 }
 
+func readExistingGUIURL(appHome string) (string, bool) {
+	if strings.TrimSpace(appHome) == "" {
+		return "", false
+	}
+	raw, err := os.ReadFile(filepath.Join(appHome, "gui.url"))
+	if err != nil {
+		return "", false
+	}
+	u := strings.TrimSpace(string(raw))
+	if !loopbackGUIURLPattern.MatchString(u) {
+		return "", false
+	}
+	return u, true
+}
+
 func TestServeCleansOnlyStaleOldBinaryUnderInstanceLock(t *testing.T) {
+	newUnserved := func(t *testing.T) (*Server, string) {
+		t.Helper()
+		appHome := filepath.Join(t.TempDir(), "app")
+		eng := &engine.Engine{
+			Version: "0.2.33-test",
+			AppHome: appHome,
+			UI:      ui.NewPrinter(nil, io.Discard, io.Discard),
+		}
+		srv, err := NewServer(Options{
+			Engine:              eng,
+			NoOpen:              true,
+			IdleShutdownTimeout: -1,
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		t.Cleanup(func() { _ = srv.Close() })
+		return srv, appHome
+	}
+
 	runServeOnce := func(t *testing.T, srv *Server) {
 		t.Helper()
 		ctx, cancel := context.WithCancel(context.Background())
@@ -4098,11 +4133,11 @@ func TestServeCleansOnlyStaleOldBinaryUnderInstanceLock(t *testing.T) {
 	}
 
 	t.Run("skips_cleanup_when_instance_lock_held", func(t *testing.T) {
-		srv, _, _ := newTestGUIServer(t)
-		exePath, oldPath, npmCacheFile, rtStageFile := seed(t, srv.eng.AppHome)
+		srv, appHome := newUnserved(t)
+		exePath, oldPath, npmCacheFile, rtStageFile := seed(t, appHome)
 		srv.currentExeFn = func() (string, error) { return exePath, nil }
 
-		lk, err := fsutil.AcquireInstanceLock(srv.eng.AppHome)
+		lk, err := fsutil.AcquireInstanceLock(appHome)
 		if err != nil {
 			t.Fatalf("AcquireInstanceLock: %v", err)
 		}
@@ -4118,8 +4153,8 @@ func TestServeCleansOnlyStaleOldBinaryUnderInstanceLock(t *testing.T) {
 	})
 
 	t.Run("removes_only_current_exe_old_when_lock_free_and_preserves_caches", func(t *testing.T) {
-		srv, _, _ := newTestGUIServer(t)
-		exePath, oldPath, npmCacheFile, rtStageFile := seed(t, srv.eng.AppHome)
+		srv, appHome := newUnserved(t)
+		exePath, oldPath, npmCacheFile, rtStageFile := seed(t, appHome)
 		srv.currentExeFn = func() (string, error) { return exePath, nil }
 
 		runServeOnce(t, srv)
@@ -4133,10 +4168,41 @@ func TestServeCleansOnlyStaleOldBinaryUnderInstanceLock(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("resolves_symlink_exe_before_removing_stale_old", func(t *testing.T) {
+		srv, appHome := newUnserved(t)
+		exePath, oldPath, _, _ := seed(t, appHome)
+		linkPath := filepath.Join(appHome, "agent-onboard-link.exe")
+		if err := os.Symlink(exePath, linkPath); err != nil {
+			t.Skipf("os.Symlink unavailable in current environment: %v", err)
+		}
+		srv.currentExeFn = func() (string, error) { return linkPath, nil }
+
+		runServeOnce(t, srv)
+
+		if _, sErr := os.Stat(oldPath); !os.IsNotExist(sErr) {
+			t.Fatalf("expected resolved %s removed when launched via symlink %s, stat err=%v", oldPath, linkPath, sErr)
+		}
+		if _, sErr := os.Stat(exePath); sErr != nil {
+			t.Fatalf("expected target %s preserved, stat err=%v", exePath, sErr)
+		}
+	})
 }
 
 func TestServerCloseClosesListenerWithoutServe(t *testing.T) {
-	srv, _, _ := newTestGUIServer(t)
+	eng := &engine.Engine{
+		Version: "0.2.33-test",
+		AppHome: filepath.Join(t.TempDir(), "app"),
+		UI:      ui.NewPrinter(nil, io.Discard, io.Discard),
+	}
+	srv, err := NewServer(Options{
+		Engine:              eng,
+		NoOpen:              true,
+		IdleShutdownTimeout: -1,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
 	addr := srv.listener.Addr().String()
 	if err := srv.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -4144,7 +4210,7 @@ func TestServerCloseClosesListenerWithoutServe(t *testing.T) {
 	conn, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
 	if err == nil {
 		_ = conn.Close()
-		t.Fatalf("expected listener at %s to be closed after Server.Close()", addr)
+		t.Fatalf("expected listener at %s to be closed after Server.Close() without Serve()", addr)
 	}
 }
 
@@ -4637,5 +4703,124 @@ func TestBrowserReopenConcurrentCloseNoDeadlockAndCleansInFlightProfile(t *testi
 	}
 	if srv.handleBrowserReopen() {
 		t.Fatalf("handleBrowserReopen must return false after Close")
+	}
+}
+
+func TestServeResolvesDefaultAppHomeWhenEngineAppHomeEmpty(t *testing.T) {
+	isoBase := t.TempDir()
+	t.Setenv("LOCALAPPDATA", isoBase)
+	t.Setenv("XDG_DATA_HOME", isoBase)
+	t.Setenv("HOME", isoBase)
+	t.Setenv("AGENT_ONBOARD_HOME", "")
+
+	wantHome, err := state.AppHome()
+	if err != nil || strings.TrimSpace(wantHome) == "" {
+		t.Fatalf("state.AppHome() = (%q, %v)", wantHome, err)
+	}
+	binDir := filepath.Join(wantHome, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exePath := filepath.Join(binDir, "agent-onboard.exe")
+	oldPath := exePath + ".old"
+	_ = os.WriteFile(exePath, []byte("cur"), 0o600)
+	_ = os.WriteFile(oldPath, []byte("old"), 0o600)
+
+	// Production GUI startup constructs Engine with empty AppHome.
+	eng := &engine.Engine{
+		Version: "0.2.33-test",
+		UI:      ui.NewPrinter(nil, io.Discard, io.Discard),
+	}
+	disableAuto := false
+	srv, err := NewServer(Options{
+		Engine:              eng,
+		IdleShutdownTimeout: -1,
+		EnableAutoUpdate:    &disableAuto,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	if srv.appHome != wantHome {
+		t.Fatalf("srv.appHome = %q, want %q", srv.appHome, wantHome)
+	}
+
+	var lockHome, watchHome string
+	watcherStarted := make(chan struct{}, 1)
+	srv.currentExeFn = func() (string, error) { return exePath, nil }
+	srv.canRunNativeFn = func() bool { return false }
+	srv.acquireLockFn = func(home string) (func(), bool, error) {
+		lockHome = home
+		return func() {}, false, nil
+	}
+	srv.launchBrowserFn = func(string) (func(), error) { return func() {}, nil }
+	srv.startReopenWatchFn = func(home string, _ func()) (func(), error) {
+		watchHome = home
+		select {
+		case watcherStarted <- struct{}{}:
+		default:
+		}
+		return func() {}, nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Serve(ctx) }()
+
+	select {
+	case <-watcherStarted:
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatalf("startReopenWatchFn was not invoked when eng.AppHome was empty")
+	}
+
+	if lockHome != wantHome {
+		t.Fatalf("acquireLockFn received %q, want %q", lockHome, wantHome)
+	}
+	if watchHome != wantHome {
+		t.Fatalf("startReopenWatchFn received %q, want %q", watchHome, wantHome)
+	}
+	if _, ok := readExistingGUIURL(wantHome); !ok {
+		t.Fatalf("expected gui.url written under resolved default AppHome %q", wantHome)
+	}
+	if _, sErr := os.Stat(oldPath); !os.IsNotExist(sErr) {
+		t.Fatalf("expected %s cleaned on Serve even when eng.AppHome was empty, stat err=%v", oldPath, sErr)
+	}
+
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("Serve returned error: %v", err)
+	}
+}
+
+func TestWatchIdleShutdownWaitsForActiveReopenNonce(t *testing.T) {
+	eng := &engine.Engine{
+		Version: "0.2.33-test",
+		AppHome: filepath.Join(t.TempDir(), "app"),
+		UI:      ui.NewPrinter(nil, io.Discard, io.Discard),
+	}
+	srv, err := NewServer(Options{
+		Engine:              eng,
+		NoOpen:              true,
+		IdleShutdownTimeout: 8 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	t0 := time.Date(2026, 12, 25, 22, 0, 0, 0, time.UTC)
+	if !srv.consumeNonce(srv.nonce) {
+		t.Fatal("initial nonce must consume")
+	}
+	if _, _, ok := srv.rotateReopenNonce(t0); !ok {
+		t.Fatal("rotateReopenNonce failed")
+	}
+	// At t0 + 10s (> 8s idleTimeout, < 15s reopenNonceTTL), reopen nonce is still active.
+	if !srv.hasActiveReopenNonce(t0.Add(10 * time.Second)) {
+		t.Fatal("expected active reopen nonce at +10s to suppress premature idle shutdown")
+	}
+	// Once TTL elapses (+15s), reopen nonce is no longer active so idle shutdown may proceed.
+	if srv.hasActiveReopenNonce(t0.Add(reopenNonceTTL)) {
+		t.Fatal("expected expired reopen nonce at +15s to allow idle shutdown")
 	}
 }

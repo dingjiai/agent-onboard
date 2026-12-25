@@ -882,8 +882,29 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 			return nil, mErr
 		}
 		gwDoc["models"] = modelsObj
-	} else {
-		delete(gwDoc, "models")
+	} else if existingModels, exists := gwDoc["models"]; exists && existingModels != nil {
+		modelsObj, ok := existingModels.(map[string]any)
+		if !ok {
+			return nil, &ui.UserError{
+				Title: i18n.T("现有 config.json 中存在类型冲突，无法安全合并", "Type conflict in existing config.json; cannot merge safely"),
+				Cause: i18n.T(`配置项 "models" 已存在但不是对象结构。`, `Config key "models" already exists but is not an object.`),
+				Fix:   []string{i18n.T("请检查并修复 config.json 中的 models 字段后重试。", "Inspect and fix the models field in config.json and retry.")},
+			}
+		}
+		prevDefault, _ := modelsObj["defaultModelId"].(string)
+		delete(modelsObj, "defaultModelId")
+		if rawList, ok := modelsObj["list"].([]any); ok && len(rawList) == 1 && strings.TrimSpace(prevDefault) != "" {
+			if m, ok := rawList[0].(map[string]any); ok && len(m) == 1 {
+				if id, _ := m["modelId"].(string); strings.EqualFold(strings.TrimSpace(id), strings.TrimSpace(prevDefault)) {
+					delete(modelsObj, "list")
+				}
+			}
+		}
+		if len(modelsObj) == 0 {
+			delete(gwDoc, "models")
+		} else {
+			gwDoc["models"] = modelsObj
+		}
 	}
 	gwJSON, err := config.MarshalJSONObject(gwDoc)
 	if err != nil {
