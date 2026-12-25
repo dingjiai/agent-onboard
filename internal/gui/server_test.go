@@ -4052,3 +4052,84 @@ func TestGUIVersionsEndpointAndVersionInstallValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestServeCleansOnlyStaleOldBinaryUnderInstanceLock(t *testing.T) {
+	runServeOnce := func(t *testing.T, srv *Server) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() { errCh <- srv.Serve(ctx) }()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if resp, err := http.Get(srv.BaseURL() + "/api/health"); err == nil {
+				_ = resp.Body.Close()
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		cancel()
+		if err := <-errCh; err != nil {
+			t.Fatalf("Serve returned error: %v", err)
+		}
+	}
+
+	// Setup isolated executable + .old + unrelated runtime staging & npm-cache directories.
+	seed := func(t *testing.T, appHome string) (exePath, oldPath, npmCacheFile, rtStageFile string) {
+		t.Helper()
+		binDir := filepath.Join(appHome, "bin")
+		npmCacheDir := filepath.Join(appHome, "cache", "npm-cache")
+		rtStageDir := filepath.Join(appHome, "runtimes", "node.staging")
+		for _, d := range []string{binDir, npmCacheDir, rtStageDir} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		exePath = filepath.Join(binDir, "agent-onboard.exe")
+		oldPath = exePath + ".old"
+		npmCacheFile = filepath.Join(npmCacheDir, "keep.tgz")
+		rtStageFile = filepath.Join(rtStageDir, "keep.bin")
+		for _, p := range []string{exePath, oldPath, npmCacheFile, rtStageFile} {
+			if err := os.WriteFile(p, []byte("data"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return
+	}
+
+	t.Run("skips_cleanup_when_instance_lock_held", func(t *testing.T) {
+		srv, _, _ := newTestGUIServer(t)
+		exePath, oldPath, npmCacheFile, rtStageFile := seed(t, srv.eng.AppHome)
+		srv.currentExeFn = func() (string, error) { return exePath, nil }
+
+		lk, err := fsutil.AcquireInstanceLock(srv.eng.AppHome)
+		if err != nil {
+			t.Fatalf("AcquireInstanceLock: %v", err)
+		}
+		defer func() { _ = lk.Release() }()
+
+		runServeOnce(t, srv)
+
+		for _, p := range []string{oldPath, npmCacheFile, rtStageFile} {
+			if _, sErr := os.Stat(p); sErr != nil {
+				t.Fatalf("expected %s preserved while instance lock is held, stat err=%v", p, sErr)
+			}
+		}
+	})
+
+	t.Run("removes_only_current_exe_old_when_lock_free_and_preserves_caches", func(t *testing.T) {
+		srv, _, _ := newTestGUIServer(t)
+		exePath, oldPath, npmCacheFile, rtStageFile := seed(t, srv.eng.AppHome)
+		srv.currentExeFn = func() (string, error) { return exePath, nil }
+
+		runServeOnce(t, srv)
+
+		if _, sErr := os.Stat(oldPath); !os.IsNotExist(sErr) {
+			t.Fatalf("expected %s removed on Serve when lock is free, stat err=%v", oldPath, sErr)
+		}
+		for _, p := range []string{exePath, npmCacheFile, rtStageFile} {
+			if _, sErr := os.Stat(p); sErr != nil {
+				t.Fatalf("GUI Serve must not sweep unrelated artifact %s, stat err=%v", p, sErr)
+			}
+		}
+	})
+}

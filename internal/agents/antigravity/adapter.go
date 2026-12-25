@@ -200,6 +200,9 @@ func (a *cliAdapter) LaunchEnv(deps agent.RuntimeDeps) (map[string]string, []str
 		return nil, nil
 	}
 	w := NewWriter(dir)
+	if gwDoc, _, gwExists, gErr := w.readGatewayConfig(); gErr == nil && gwExists && parseGatewayConfig(gwDoc).enabled {
+		return nil, nil
+	}
 	settings, _, _, err := w.readSettings()
 	if err != nil {
 		return nil, nil

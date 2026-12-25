@@ -965,3 +965,17 @@ func TestRunModelAuditSanitizesNonJSONErrorBeforeTruncateAndModel(t *testing.T) 
 		}
 	}
 }
+
+func TestExtractPelicanSVGUnicodeCaseFoldingNoPanic(t *testing.T) {
+	// Ⱥ (U+023A, 2 bytes -> ⱥ, 3 bytes) and İ (U+0130, 2 bytes -> i\u0307, 3 bytes)
+	// expand under strings.ToLower and previously shifted byte indices out of bounds.
+	raw := "前缀ȺȺȺİİİ <SVG viewBox=\"0 0 100 100\"><circle cx=\"50\" cy=\"50\" r=\"20\"/></SVG> 尾"
+	svg, ok := extractPelicanSVG(raw)
+	if !ok {
+		t.Fatalf("extractPelicanSVG failed for Unicode-prefixed SVG")
+	}
+	want := `<SVG viewBox="0 0 100 100"><circle cx="50" cy="50" r="20"/></SVG>`
+	if svg != want {
+		t.Fatalf("extractPelicanSVG = %q, want %q", svg, want)
+	}
+}

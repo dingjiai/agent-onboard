@@ -388,3 +388,120 @@ func TestFetchFileMaxBytesEnforcedAndCleansPart(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestFetchFile206ContentRangeTotalLengthChecks(t *testing.T) {
+	origDelay := RetryBaseDelay
+	RetryBaseDelay = 5 * time.Millisecond
+	t.Cleanup(func() { RetryBaseDelay = origDelay })
+
+	t.Run("rejects_truncated_subrange_206_even_with_skip_sha256", func(t *testing.T) {
+		dest := filepath.Join(t.TempDir(), "trunc.bin")
+		if err := os.WriteFile(dest+".part", []byte("hello"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		client := &http.Client{
+			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				// Claims total=20, but only serves bytes 5-9 (truncated sub-range).
+				return &http.Response{
+					StatusCode:    http.StatusPartialContent,
+					ContentLength: 5,
+					Header:        http.Header{"Content-Range": []string{"bytes 5-9/20"}},
+					Body:          io.NopCloser(bytes.NewReader([]byte("world"))),
+				}, nil
+			}),
+		}
+		err := FetchFile(context.Background(), Options{
+			URL:        "https://example.com/trunc.bin",
+			DestPath:   dest,
+			SkipSHA256: true,
+			HTTPClient: client,
+		})
+		if err == nil {
+			t.Fatal("expected error when HTTP 206 Content-Range returns truncated sub-range (end+1 < total)")
+		}
+		if _, sErr := os.Stat(dest); !os.IsNotExist(sErr) {
+			t.Fatalf("truncated 206 response must never be committed to dest, stat err=%v", sErr)
+		}
+	})
+
+	t.Run("rejects_206_when_content_range_total_exceeds_max_bytes", func(t *testing.T) {
+		var hits atomic.Int32
+		dest := filepath.Join(t.TempDir(), "overmax.bin")
+		client := &http.Client{
+			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				hits.Add(1)
+				return &http.Response{
+					StatusCode:    http.StatusPartialContent,
+					ContentLength: -1,
+					Header:        http.Header{"Content-Range": []string{"bytes 0-999/1000"}},
+					Body:          io.NopCloser(bytes.NewReader(bytes.Repeat([]byte("X"), 1000))),
+				}, nil
+			}),
+		}
+		err := FetchFile(context.Background(), Options{
+			URL:        "https://example.com/overmax.bin",
+			DestPath:   dest,
+			SkipSHA256: true,
+			MaxBytes:   512,
+			HTTPClient: client,
+		})
+		if err == nil {
+			t.Fatal("expected MaxBytes error when 206 Content-Range total exceeds MaxBytes")
+		}
+		if hits.Load() != 1 {
+			t.Fatalf("expected fail-fast without retries on Content-Range total overflow, got hits=%d", hits.Load())
+		}
+	})
+
+	t.Run("rejects_chunked_206_premature_eof", func(t *testing.T) {
+		dest := filepath.Join(t.TempDir(), "short206.bin")
+		client := &http.Client{
+			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode:    http.StatusPartialContent,
+					ContentLength: -1,
+					Header:        http.Header{"Content-Range": []string{"bytes 0-9/10"}},
+					Body:          io.NopCloser(bytes.NewReader([]byte("12345"))),
+				}, nil
+			}),
+		}
+		err := FetchFile(context.Background(), Options{
+			URL:        "https://example.com/short206.bin",
+			DestPath:   dest,
+			SkipSHA256: true,
+			HTTPClient: client,
+		})
+		if err == nil {
+			t.Fatal("expected error on chunked 206 premature EOF")
+		}
+		if _, sErr := os.Stat(dest); !os.IsNotExist(sErr) {
+			t.Fatalf("short 206 must not be committed to dest, stat err=%v", sErr)
+		}
+	})
+
+	t.Run("rejects_and_resets_chunked_206_oversend", func(t *testing.T) {
+		dest := filepath.Join(t.TempDir(), "over206.bin")
+		client := &http.Client{
+			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode:    http.StatusPartialContent,
+					ContentLength: -1,
+					Header:        http.Header{"Content-Range": []string{"bytes 0-4/5"}},
+					Body:          io.NopCloser(bytes.NewReader([]byte("1234567890"))),
+				}, nil
+			}),
+		}
+		err := FetchFile(context.Background(), Options{
+			URL:        "https://example.com/over206.bin",
+			DestPath:   dest,
+			SkipSHA256: true,
+			HTTPClient: client,
+		})
+		if err == nil {
+			t.Fatal("expected error when chunked 206 sends more bytes than Content-Range span")
+		}
+		if _, sErr := os.Stat(dest + ".part"); !os.IsNotExist(sErr) {
+			t.Fatalf("expected oversized .part removed after chunked 206 oversend, stat err=%v", sErr)
+		}
+	})
+}

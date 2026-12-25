@@ -681,3 +681,110 @@ func TestAntigravityGatewayResolutionAuthModesModelsMigrationAndConflicts(t *tes
 		}
 	})
 }
+
+func TestAntigravityWriteMergesModelsListAndGuardsLegacyLaunchEnv(t *testing.T) {
+	t.Run("preserves_other_models_deduplicates_and_keeps_default_valid", func(t *testing.T) {
+		t.Cleanup(SetTestHooks(func(string) bool { return false }, func(k string) (string, bool) {
+			if k == "AGY_LLM_GATEWAY_URL" {
+				return "https://env-override.example.com", true
+			}
+			return "", false
+		}))
+		dir := t.TempDir()
+		w := NewWriter(dir)
+		if err := os.MkdirAll(filepath.Dir(w.gatewayConfigPath()), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		seed := `{
+  "plugins": {"custom": true},
+  "models": {
+    "extraSetting": "keep-me",
+    "defaultModelId": "claude-sonnet-4-5",
+    "list": [
+      {"modelId": "claude-sonnet-4-5", "displayName": "Claude"},
+      {"modelId": "DEEPSEEK-R1", "displayName": "My DeepSeek", "maxTokens": 64000, "maxOutputTokens": 16000},
+      {"modelId": "deepseek-r1", "displayName": "Duplicate Copy"},
+      {"modelId": "o3-mini", "maxTokens": 100000}
+    ]
+  }
+}`
+		if err := os.WriteFile(w.gatewayConfigPath(), []byte(seed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := w.Write(config.WriteOptions{
+			BaseURL:  "https://relay.example.com",
+			APIKey:   "sk-merge-key-12345",
+			AuthMode: config.AuthModeBearer,
+			Model:    "deepseek-r1",
+		})
+		if err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		if !slices.ContainsFunc(res.Warnings, func(s string) bool { return strings.Contains(s, "AGY_LLM_GATEWAY_URL") }) {
+			t.Fatalf("expected AGY_LLM_GATEWAY_URL conflict warning, got %v", res.Warnings)
+		}
+
+		raw, err := os.ReadFile(w.gatewayConfigPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		modelsObj := doc["models"].(map[string]any)
+		if modelsObj["defaultModelId"] != "deepseek-r1" || modelsObj["extraSetting"] != "keep-me" {
+			t.Fatalf("unexpected models object metadata: %+v", modelsObj)
+		}
+		list := modelsObj["list"].([]any)
+		if len(list) != 3 {
+			t.Fatalf("expected 3 deduplicated models (deepseek-r1, claude-sonnet-4-5, o3-mini), got %d: %+v", len(list), list)
+		}
+		gotIDs := make([]string, 0, len(list))
+		for _, item := range list {
+			m := item.(map[string]any)
+			gotIDs = append(gotIDs, m["modelId"].(string))
+		}
+		if !reflect.DeepEqual(gotIDs, []string{"deepseek-r1", "claude-sonnet-4-5", "o3-mini"}) {
+			t.Fatalf("merged model IDs = %v, want [deepseek-r1 claude-sonnet-4-5 o3-mini]", gotIDs)
+		}
+		first := list[0].(map[string]any)
+		if first["displayName"] != "My DeepSeek" || first["maxTokens"] != float64(64000) || first["maxOutputTokens"] != float64(16000) {
+			t.Fatalf("expected existing attributes on deepseek-r1 preserved, got %+v", first)
+		}
+	})
+
+	t.Run("rejects_non_array_models_list_type_conflict", func(t *testing.T) {
+		t.Cleanup(SetTestHooks(func(string) bool { return false }, func(string) (string, bool) { return "", false }))
+		dir := t.TempDir()
+		w := NewWriter(dir)
+		_ = os.MkdirAll(filepath.Dir(w.gatewayConfigPath()), 0o700)
+		_ = os.WriteFile(w.gatewayConfigPath(), []byte(`{"models":{"list":"not-an-array"}}`), 0o600)
+
+		var ue *ui.UserError
+		if _, err := w.Write(config.WriteOptions{
+			BaseURL: "https://relay.example.com",
+			APIKey:  "sk-conflict-12345",
+			Model:   "gemini-2.5-pro",
+		}); !errors.As(err, &ue) {
+			t.Fatalf("expected *ui.UserError on non-array models.list, got %T (%v)", err, err)
+		}
+	})
+
+	t.Run("launch_env_ignores_stale_legacy_env_when_gateway_enabled", func(t *testing.T) {
+		t.Cleanup(SetTestHooks(func(string) bool { return false }, func(string) (string, bool) { return "", false }))
+		dir := t.TempDir()
+		w := NewWriter(dir)
+		_ = os.MkdirAll(filepath.Dir(w.gatewayConfigPath()), 0o700)
+		_ = os.WriteFile(w.gatewayConfigPath(), []byte(`{"gateway":{"enabled":true,"url":"https://gw.example.com","apiKey":"sk-gw"}}`), 0o600)
+		_ = os.WriteFile(w.settingsPath(), []byte(`{"modelProvider":"gemini"}`), 0o600)
+		_ = os.WriteFile(w.envPath(), []byte("export GEMINI_API_KEY=\"AIzaStaleLegacyKey012345\"\n"), 0o600)
+
+		envProv := NewCLI().(agent.LaunchEnvProvider)
+		extra, unset := envProv.LaunchEnv(agent.RuntimeDeps{ConfigHomeOverride: dir})
+		if len(extra) != 0 || len(unset) != 0 {
+			t.Fatalf("LaunchEnv must return empty when native gateway.enabled=true, got extra=%v unset=%v", extra, unset)
+		}
+	})
+}

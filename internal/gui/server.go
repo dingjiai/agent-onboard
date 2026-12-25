@@ -106,6 +106,7 @@ type Server struct {
 	autoUpdateDelay  time.Duration
 	restartSpawner   func(exePath string, x, y int, hasPos bool) error
 	pickFolderFn     func(ownerHWND uintptr, initialDir, title string) (dir string, cancelled bool, err error)
+	currentExeFn     func() (string, error)
 	httpServer       *http.Server
 	listener         net.Listener
 	browserClean     func()
@@ -469,6 +470,33 @@ func (s *Server) Close() error {
 	return closeErr
 }
 
+// cleanupStaleOldBinaryLocked removes only a leftover <currentExe>.old regular
+// file created by a previous Windows self-update, guarded by the non-blocking
+// shared instance lock so it never races concurrent CLI self-updates or sweeps
+// unrelated runtime/cache directories.
+func (s *Server) cleanupStaleOldBinaryLocked() {
+	if s == nil || s.eng == nil || strings.TrimSpace(s.eng.AppHome) == "" {
+		return
+	}
+	lk, err := fsutil.AcquireInstanceLock(s.eng.AppHome)
+	if err != nil {
+		return
+	}
+	defer func() { _ = lk.Release() }()
+	exeFn := s.currentExeFn
+	if exeFn == nil {
+		exeFn = os.Executable
+	}
+	exePath, err := exeFn()
+	if err != nil || strings.TrimSpace(exePath) == "" {
+		return
+	}
+	oldPath := filepath.Clean(exePath) + ".old"
+	if info, err := os.Lstat(oldPath); err == nil && info.Mode().IsRegular() {
+		_ = os.Remove(oldPath)
+	}
+}
+
 func (s *Server) Serve(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	s.nativeMu.Lock()
@@ -512,6 +540,9 @@ func (s *Server) Serve(ctx context.Context) error {
 			s.releaseInstanceLock = release
 			s.nativeMu.Unlock()
 		}
+	}
+	if !s.closing.Load() {
+		s.cleanupStaleOldBinaryLocked()
 	}
 
 	errCh := make(chan error, 1)

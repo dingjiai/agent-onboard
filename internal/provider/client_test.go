@@ -623,3 +623,31 @@ func TestSanitizeAPIErrorMessageStripsOSCAndCSI(t *testing.T) {
 		t.Fatalf("InspectJSONErrorPayload = (%v, %q), want (true, %q)", hasErr, msg, "err boom")
 	}
 }
+
+func TestSanitizeRawBaseURLUnicodeCaseFoldingNoPanic(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{
+			in:   "https://relay.example.com/ȺȺȺİİ/V1/V1/chat/completions",
+			want: "https://relay.example.com/ȺȺȺİİ/v1",
+		},
+		{
+			in:   "https://relay.example.com/ȺȺ/V1/",
+			want: "https://relay.example.com/ȺȺ/v1",
+		},
+	}
+	for _, tc := range cases {
+		if got := SanitizeRawBaseURL(tc.in); got != tc.want {
+			t.Fatalf("SanitizeRawBaseURL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	gotGemini, err := NormalizeGeminiBaseURL("https://relay.example.com/ȺȺȺİİ/v1beta/models/gemini-2.5-pro:generateContent")
+	if err != nil {
+		t.Fatalf("NormalizeGeminiBaseURL unicode path failed: %v", err)
+	}
+	if !strings.HasPrefix(gotGemini, "https://relay.example.com/") || strings.Contains(strings.ToLower(gotGemini), "/models/") || strings.Contains(strings.ToLower(gotGemini), "/v1beta") {
+		t.Fatalf("NormalizeGeminiBaseURL unicode path = %q, expected /v1beta/models/... stripped cleanly", gotGemini)
+	}
+}

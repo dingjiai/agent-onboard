@@ -481,21 +481,45 @@ func downloadOnce(ctx context.Context, client *http.Client, targetURL, partPath 
 	flags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
 	var offset int64
 	var resumed bool
+	var partialSpan int64
+	var hasPartialRange bool
+	var partialTotal int64 = -1
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
-		cr := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Range")))
-		wantPrefix := fmt.Sprintf("bytes %d-", existingSize)
+		cr := strings.TrimSpace(resp.Header.Get("Content-Range"))
+		start, end, crTotal, ok := parsePartialContentRange(cr)
+		if !ok {
+			_ = fsutil.RemoveAllWithRetry(partPath)
+			return false, &partResetError{msg: i18n.Tf("HTTP 206 Content-Range 格式无效：%q", "invalid HTTP 206 Content-Range: %q", cr)}
+		}
 		switch {
-		case existingSize > 0 && strings.HasPrefix(cr, wantPrefix):
+		case existingSize > 0 && start == existingSize:
 			flags = os.O_CREATE | os.O_WRONLY | os.O_APPEND
 			offset = existingSize
 			resumed = true
-		case strings.HasPrefix(cr, "bytes 0-"):
+		case start == 0:
 			offset = 0
 		default:
 			_ = fsutil.RemoveAllWithRetry(partPath)
-			return false, &partResetError{msg: i18n.Tf("HTTP 206 Content-Range 不匹配：%q", "HTTP 206 Content-Range mismatch: %q", cr)}
+			return false, &partResetError{msg: i18n.Tf("HTTP 206 Content-Range 起始偏移不匹配：%q", "HTTP 206 Content-Range mismatch: %q", cr)}
 		}
+		// Enforce MaxBytes before range/Content-Length mismatch resets so safety-limit
+		// overflows fail fast instead of triggering retry loops.
+		if maxBytes > 0 && ((crTotal > 0 && crTotal > maxBytes) || end >= maxBytes || (resp.ContentLength >= 0 && resp.ContentLength > maxBytes-offset)) {
+			_ = fsutil.RemoveAllWithRetry(partPath)
+			return false, fmt.Errorf(i18n.T("下载文件体积超出安全上限（%d 字节）", "download size exceeds safety limit (%d bytes)"), maxBytes)
+		}
+		if crTotal >= 0 && end+1 != crTotal {
+			_ = fsutil.RemoveAllWithRetry(partPath)
+			return false, &partResetError{msg: i18n.Tf("HTTP 206 Content-Range 返回不完整分段：%q", "HTTP 206 Content-Range returned truncated sub-range: %q", cr)}
+		}
+		if resp.ContentLength >= 0 && resp.ContentLength-1 != end-start {
+			_ = fsutil.RemoveAllWithRetry(partPath)
+			return false, &partResetError{msg: i18n.Tf("HTTP 206 Content-Length 与 Content-Range 不一致：%q", "HTTP 206 Content-Length mismatches Content-Range: %q", cr)}
+		}
+		partialSpan = end - start
+		hasPartialRange = true
+		partialTotal = crTotal
 	case http.StatusOK:
 		offset = 0
 	case http.StatusRequestedRangeNotSatisfiable:
@@ -514,6 +538,8 @@ func downloadOnce(ctx context.Context, client *http.Client, targetURL, partPath 
 	total := int64(-1)
 	if resp.ContentLength >= 0 {
 		total = offset + resp.ContentLength
+	} else if partialTotal >= 0 {
+		total = partialTotal
 	}
 	if maxBytes > 0 && resp.ContentLength >= 0 && resp.ContentLength > maxBytes-offset {
 		_ = fsutil.RemoveAllWithRetry(partPath)
@@ -559,6 +585,12 @@ func downloadOnce(ctx context.Context, client *http.Client, targetURL, partPath 
 				_ = fsutil.RemoveAllWithRetry(partPath)
 				return false, &partResetError{msg: i18n.T("下载字节数超出 Content-Length", "downloaded bytes exceeded Content-Length")}
 			}
+			if hasPartialRange && writtenThisAttempt-1 > partialSpan {
+				closed = true
+				_ = f.Close()
+				_ = fsutil.RemoveAllWithRetry(partPath)
+				return false, &partResetError{msg: i18n.T("HTTP 206 下载字节数超出 Content-Range 声明范围", "HTTP 206 downloaded bytes exceeded Content-Range span")}
+			}
 			if progress != nil {
 				progress(offset+writtenThisAttempt, total)
 			}
@@ -583,7 +615,40 @@ func downloadOnce(ctx context.Context, client *http.Client, targetURL, partPath 
 	if resp.ContentLength >= 0 && writtenThisAttempt < resp.ContentLength {
 		return resumed, fmt.Errorf(i18n.T("下载数据流提前结束（%d / %d）: %w", "download stream ended prematurely (%d / %d): %w"), writtenThisAttempt, resp.ContentLength, io.ErrUnexpectedEOF)
 	}
+	if hasPartialRange && (writtenThisAttempt == 0 || writtenThisAttempt-1 != partialSpan) {
+		return resumed, fmt.Errorf(i18n.T("HTTP 206 实际接收字节数与 Content-Range 不符（收到 %d 字节）: %w", "HTTP 206 received byte count mismatches Content-Range (%d bytes): %w"), writtenThisAttempt, io.ErrUnexpectedEOF)
+	}
 	return resumed, nil
+}
+
+func parsePartialContentRange(header string) (start, end, total int64, ok bool) {
+	cr := strings.ToLower(strings.TrimSpace(header))
+	const prefix = "bytes "
+	if !strings.HasPrefix(cr, prefix) {
+		return 0, 0, -1, false
+	}
+	rangePart, totalPart, found := strings.Cut(strings.TrimSpace(cr[len(prefix):]), "/")
+	if !found {
+		return 0, 0, -1, false
+	}
+	startStr, endStr, foundDash := strings.Cut(strings.TrimSpace(rangePart), "-")
+	if !foundDash {
+		return 0, 0, -1, false
+	}
+	s, err1 := strconv.ParseInt(strings.TrimSpace(startStr), 10, 64)
+	e, err2 := strconv.ParseInt(strings.TrimSpace(endStr), 10, 64)
+	if err1 != nil || err2 != nil || s < 0 || e < s {
+		return 0, 0, -1, false
+	}
+	totalPart = strings.TrimSpace(totalPart)
+	if totalPart == "*" {
+		return s, e, -1, true
+	}
+	t, err3 := strconv.ParseInt(totalPart, 10, 64)
+	if err3 != nil || t <= 0 || e >= t {
+		return 0, 0, -1, false
+	}
+	return s, e, t, true
 }
 
 func parseUnsatisfiableContentRangeTotal(header string) (int64, bool) {

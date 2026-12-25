@@ -132,10 +132,16 @@ func ExtractZipWithOptions(zipPath, destDir string, opts ExtractOptions) error {
 			return fmt.Errorf(i18n.T("压缩包包含非法路径：%s", "archive contains illegal path: %s"), f.Name)
 		}
 		if f.FileInfo().IsDir() {
+			if err := ensureNoSymlinkParent(absDest, target); err != nil {
+				return err
+			}
 			if err := fsutil.RetryFileOp(func() error { return os.MkdirAll(target, 0o755) }); err != nil {
 				return err
 			}
 			continue
+		}
+		if err := ensureNoSymlinkParent(absDest, filepath.Dir(target)); err != nil {
+			return err
 		}
 		if err := fsutil.RetryFileOp(func() error { return os.MkdirAll(filepath.Dir(target), 0o755) }); err != nil {
 			return err
@@ -319,7 +325,7 @@ func ensureNoSymlinkParent(absDest, dir string) error {
 		if err != nil {
 			return err
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
+		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			return fmt.Errorf("refusing to write through symlinked directory: %s", cur)
 		}
 	}

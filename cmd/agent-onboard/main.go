@@ -165,7 +165,6 @@ func runWithDeps(args []string, deps runDeps) int {
 	}
 	if guiWorker {
 		detect.CaptureOrigExeFromEnv()
-		cleanupStaleOldBinary()
 	}
 
 	setHook := deps.setDeferredExitHook

@@ -12,8 +12,6 @@ import (
 
 func detachGUIWorker() (bool, error) { return false, nil }
 
-func cleanupStaleOldBinary() {}
-
 func runGUIWorkbench(_ context.Context, _ *engine.Engine) error {
 	return &ui.UserError{
 		Title: i18n.T("图形工作台仅支持 Windows", "GUI workbench is only supported on Windows"),

@@ -2,8 +2,10 @@ package download
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"compress/gzip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -276,5 +278,121 @@ func TestExtractTarGzMasksModeAndRejectsChainedSymlinks(t *testing.T) {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
 		})
+	}
+}
+
+func makeTestZip(t *testing.T, files map[string]string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "test.zip")
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatalf("create zip: %v", err)
+	}
+	zw := zip.NewWriter(f)
+	for name, body := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			_ = f.Close()
+			t.Fatalf("zip create %s: %v", name, err)
+		}
+		if body != "" {
+			if _, err := w.Write([]byte(body)); err != nil {
+				_ = f.Close()
+				t.Fatalf("zip write %s: %v", name, err)
+			}
+		}
+	}
+	if err := zw.Close(); err != nil {
+		_ = f.Close()
+		t.Fatalf("close zip writer: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close zip file: %v", err)
+	}
+	return p
+}
+
+func TestExtractZipSymlinkParentProtection(t *testing.T) {
+	if !canCreateSymlink(t) {
+		t.Skip("symlinks not supported in this environment")
+	}
+
+	t.Run("rejects_malicious_symlinked_parent_dir_inside_dest", func(t *testing.T) {
+		outside := t.TempDir()
+		dest := filepath.Join(t.TempDir(), "dest")
+		if err := os.MkdirAll(dest, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(dest, "sub")); err != nil {
+			t.Fatal(err)
+		}
+		zp := makeTestZip(t, map[string]string{
+			"sub/pwn.txt": "escaped",
+		})
+		if err := ExtractZip(zp, dest, false); err == nil {
+			t.Fatal("expected ExtractZip to reject writing through symlinked parent directory")
+		}
+		if _, err := os.Stat(filepath.Join(outside, "pwn.txt")); !os.IsNotExist(err) {
+			t.Fatalf("file was written outside dest through symlinked parent, stat err=%v", err)
+		}
+	})
+
+	t.Run("allows_legitimate_external_symlink_root_and_unrelated_sibling_symlink", func(t *testing.T) {
+		realRoot := filepath.Join(t.TempDir(), "real-root")
+		if err := os.MkdirAll(realRoot, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Legitimate symlink ancestor above dest (e.g. macOS /var -> /private/var).
+		linkRoot := filepath.Join(t.TempDir(), "link-root")
+		if err := os.Symlink(realRoot, linkRoot); err != nil {
+			t.Fatal(err)
+		}
+		dest := filepath.Join(linkRoot, "extract-here")
+		if err := os.MkdirAll(dest, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Unrelated sibling symlink inside dest must not block extracting safe/ok.txt.
+		siblingTarget := filepath.Join(dest, "real-other")
+		if err := os.MkdirAll(siblingTarget, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("real-other", filepath.Join(dest, "other-link")); err != nil {
+			t.Fatal(err)
+		}
+
+		zp := makeTestZip(t, map[string]string{
+			"safe/ok.txt": "hello-zip",
+		})
+		if err := ExtractZip(zp, dest, false); err != nil {
+			t.Fatalf("ExtractZip unexpectedly rejected legitimate symlink layout: %v", err)
+		}
+		got, err := os.ReadFile(filepath.Join(dest, "safe", "ok.txt"))
+		if err != nil || string(got) != "hello-zip" {
+			t.Fatalf("extracted safe/ok.txt = (%q, %v), want %q", string(got), err, "hello-zip")
+		}
+	})
+}
+
+func TestExtractZipRejectsWindowsNTFSJunctionParent(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows NTFS junction test")
+	}
+	dest := filepath.Join(t.TempDir(), "dest")
+	realInside := filepath.Join(dest, "real")
+	if err := os.MkdirAll(realInside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	junctionPath := filepath.Join(dest, "sub")
+	if out, err := exec.Command("cmd.exe", "/d", "/c", "mklink", "/J", junctionPath, realInside).CombinedOutput(); err != nil {
+		t.Skipf("mklink /J unavailable: %v (%s)", err, string(out))
+	}
+	zp := makeTestZip(t, map[string]string{
+		"sub/pwn.txt": "via-junction",
+	})
+	if err := ExtractZip(zp, dest, false); err == nil {
+		t.Fatal("expected ExtractZip to reject writing through NTFS directory junction parent")
+	}
+	if _, err := os.Stat(filepath.Join(realInside, "pwn.txt")); !os.IsNotExist(err) {
+		t.Fatalf("file was written through NTFS junction parent, stat err=%v", err)
 	}
 }

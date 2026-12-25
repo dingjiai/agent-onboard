@@ -205,7 +205,7 @@ func SanitizeRawBaseURL(raw string) string {
 	pathPart = strings.TrimRight(pathPart, "/")
 
 	for {
-		lp := strings.ToLower(pathPart)
+		lp := asciiLower(pathPart)
 		idx := strings.Index(lp, "/v1/v1")
 		if idx < 0 {
 			break
@@ -218,7 +218,7 @@ func SanitizeRawBaseURL(raw string) string {
 		break
 	}
 
-	lp := strings.ToLower(pathPart)
+	lp := asciiLower(pathPart)
 	for _, ep := range knownEndpointSuffixes {
 		if strings.HasSuffix(lp, ep.suffix) {
 			pathPart = pathPart[:len(pathPart)-len(ep.suffix)] + ep.replacement
@@ -226,11 +226,32 @@ func SanitizeRawBaseURL(raw string) string {
 		}
 	}
 	pathPart = strings.TrimRight(pathPart, "/")
-	if strings.HasSuffix(strings.ToLower(pathPart), "/v1") {
+	if strings.HasSuffix(asciiLower(pathPart), "/v1") {
 		pathPart = pathPart[:len(pathPart)-3] + "/v1"
 	}
 
 	return scheme + "://" + authority + pathPart + tailPart
+}
+
+// asciiLower lowercases only ASCII A-Z so byte indices stay aligned with s.
+func asciiLower(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			if b.Len() == 0 {
+				b.Grow(len(s))
+				b.WriteString(s[:i])
+			}
+			b.WriteByte(c + ('a' - 'A'))
+		} else if b.Len() > 0 {
+			b.WriteByte(c)
+		}
+	}
+	if b.Len() == 0 {
+		return s
+	}
+	return b.String()
 }
 
 func defaultSchemeForHostlessURL(rest string) string {
@@ -449,21 +470,21 @@ func NormalizeGeminiBaseURL(raw string) (string, error) {
 	}
 	origPath := strings.TrimRight(u.Path, "/")
 	p := origPath
-	low := strings.ToLower(p)
+	low := asciiLower(p)
 	if strings.HasSuffix(low, ":generatecontent") || strings.HasSuffix(low, ":streamgeneratecontent") {
 		if idx := strings.LastIndex(low, "/models/"); idx >= 0 {
 			p = strings.TrimRight(p[:idx], "/")
 		} else if idx := strings.LastIndex(p, "/"); idx >= 0 {
 			p = strings.TrimRight(p[:idx], "/")
 		}
-		low = strings.ToLower(p)
+		low = asciiLower(p)
 	}
 	for {
 		trimmed := false
 		for _, suffix := range []string{"/v1beta/models", "/v1beta"} {
 			if strings.HasSuffix(low, suffix) {
 				p = strings.TrimRight(p[:len(p)-len(suffix)], "/")
-				low = strings.ToLower(p)
+				low = asciiLower(p)
 				trimmed = true
 				break
 			}

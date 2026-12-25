@@ -108,16 +108,3 @@ func sweepStaleZipRunCopies(tempDir string, maxAge time.Duration) {
 		}
 	}
 }
-
-// cleanupStaleOldBinary removes a leftover <currentExe>.old backup created by a
-// previous Windows self-update once the new binary is running.
-func cleanupStaleOldBinary() {
-	exePath, err := os.Executable()
-	if err != nil || strings.TrimSpace(exePath) == "" {
-		return
-	}
-	oldPath := exePath + ".old"
-	if info, err := os.Stat(oldPath); err == nil && info.Mode().IsRegular() {
-		_ = os.Remove(oldPath)
-	}
-}

@@ -590,6 +590,56 @@ func buildGatewayModelEntry(existingDoc map[string]any, modelID string) map[stri
 	return entry
 }
 
+func mergeGatewayModelsDoc(existingDoc map[string]any, modelID string) (map[string]any, error) {
+	var modelsObj map[string]any
+	if existingModels, exists := existingDoc["models"]; exists && existingModels != nil {
+		castModels, ok := existingModels.(map[string]any)
+		if !ok {
+			return nil, &ui.UserError{
+				Title: i18n.T("现有 config.json 中存在类型冲突，无法安全合并", "Type conflict in existing config.json; cannot merge safely"),
+				Cause: i18n.T(`配置项 "models" 已存在但不是对象结构。`, `Config key "models" already exists but is not an object.`),
+				Fix:   []string{i18n.T("请检查并修复 config.json 中的 models 字段后重试。", "Inspect and fix the models field in config.json and retry.")},
+			}
+		}
+		modelsObj = castModels
+	} else {
+		modelsObj = map[string]any{}
+	}
+
+	var existingList []any
+	if rawList, exists := modelsObj["list"]; exists && rawList != nil {
+		castList, ok := rawList.([]any)
+		if !ok {
+			return nil, &ui.UserError{
+				Title: i18n.T("现有 config.json 中存在类型冲突，无法安全合并", "Type conflict in existing config.json; cannot merge safely"),
+				Cause: i18n.T(`配置项 "models.list" 已存在但不是数组结构。`, `Config key "models.list" already exists but is not an array.`),
+				Fix:   []string{i18n.T("请检查并修复 config.json 中的 models.list 字段后重试。", "Inspect and fix the models.list field in config.json and retry.")},
+			}
+		}
+		existingList = castList
+	}
+
+	entry := buildGatewayModelEntry(existingDoc, modelID)
+	merged := make([]any, 0, len(existingList)+1)
+	merged = append(merged, entry)
+	seen := map[string]struct{}{strings.ToLower(strings.TrimSpace(modelID)): {}}
+	for _, item := range existingList {
+		if m, ok := item.(map[string]any); ok {
+			if id, _ := m["modelId"].(string); strings.TrimSpace(id) != "" {
+				key := strings.ToLower(strings.TrimSpace(id))
+				if _, dup := seen[key]; dup {
+					continue
+				}
+				seen[key] = struct{}{}
+			}
+		}
+		merged = append(merged, item)
+	}
+	modelsObj["defaultModelId"] = modelID
+	modelsObj["list"] = merged
+	return modelsObj, nil
+}
+
 func (w *AntigravityWriter) resolveKeyAndURL() (apiKey, baseURL string, fromEnv bool, err error) {
 	fileKey, fileBase, _, err := readManagedEnvFile(w.envPath())
 	if err != nil {
@@ -827,11 +877,11 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 	gwDoc["gateway"] = gw
 
 	if norm.Model != "" {
-		entry := buildGatewayModelEntry(gwDoc, norm.Model)
-		gwDoc["models"] = map[string]any{
-			"defaultModelId": norm.Model,
-			"list":           []any{entry},
+		modelsObj, mErr := mergeGatewayModelsDoc(gwDoc, norm.Model)
+		if mErr != nil {
+			return nil, mErr
 		}
+		gwDoc["models"] = modelsObj
 	} else {
 		delete(gwDoc, "models")
 	}
@@ -931,6 +981,13 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 	res.ManagedPresets = oRes.Managed
 	if adminWarn := w.checkAdminSettingsWarning(); adminWarn != "" {
 		warnings = append(warnings, adminWarn)
+	}
+	if gwEnv := w.gatewayEnvConflicts(); len(gwEnv) > 0 {
+		warnings = append(warnings, i18n.Tf(
+			"检测到当前环境变量设置了 %s，可能会覆盖 config.json 中的网关配置。",
+			"Detected %s in environment; it may override the gateway config in config.json.",
+			strings.Join(gwEnv, " / "),
+		))
 	}
 	res.Warnings = append(res.Warnings, warnings...)
 	return res, nil
