@@ -55,6 +55,7 @@ type Runner struct {
 	AgentHomes     map[string]string
 	AgentHomeRoot  string
 	TargetOS       string
+	LookupEnvFn    func(name string) string
 	ConfigWriterFn func(home string) config.Writer
 	WithLock       func(fn func() error) error
 }
@@ -81,7 +82,7 @@ func (r *Runner) targetOS() string {
 }
 
 func (r *Runner) offlineDeps(a agent.Adapter) agent.RuntimeDeps {
-	deps := agent.RuntimeDeps{AppHome: r.AppHome, TargetOS: r.targetOS()}
+	deps := agent.RuntimeDeps{AppHome: r.AppHome, TargetOS: r.targetOS(), LookupEnv: r.LookupEnvFn}
 	agent.AttachConfigOverrides(&deps, r.registry(), a, r.AgentHomes, r.AgentHomeRoot, r.ConfigWriterFn)
 	return deps
 }
@@ -239,8 +240,12 @@ func (r *Runner) RunConfigure(_ context.Context, adapter agent.Adapter, opts Con
 			return err
 		}
 
+		lookupEnv := r.LookupEnvFn
+		if lookupEnv == nil {
+			lookupEnv = os.Getenv
+		}
 		for _, envVar := range meta.ConflictEnvVars {
-			if trimmed := strings.TrimSpace(envVar); trimmed != "" && strings.TrimSpace(os.Getenv(trimmed)) != "" {
+			if trimmed := strings.TrimSpace(envVar); trimmed != "" && strings.TrimSpace(lookupEnv(trimmed)) != "" {
 				r.UI.Warn(i18n.Tf("检测到当前终端环境中已设置 %s，可能与即将写入的 %s 配置凭证冲突；如连接异常请取消该环境变量后重开终端。", "Environment variable %s is set and may conflict with %s config credentials; unset it and reopen your terminal if auth fails.", trimmed, meta.DisplayName))
 			}
 		}

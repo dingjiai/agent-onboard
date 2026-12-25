@@ -87,7 +87,8 @@ func (r *Runner) CanBackgroundSelfUpdate() bool {
 // StageSelfUpdate checks for a newer release and stages it without replacing the running binary.
 func (r *Runner) StageSelfUpdate(ctx context.Context, opts UpdateOptions) (*selfupdate.StagedUpdate, error) {
 	proxyCfg := r.resolveProxy(ctx)
-	client := r.httpClientFor(0, proxyCfg)
+	client, closeClient := r.scopedHTTPClient(0, proxyCfg)
+	defer closeClient()
 	cfg := r.buildSelfUpdateConfig(opts, client)
 	return selfupdate.Stage(ctx, cfg)
 }
@@ -213,7 +214,8 @@ func (r *Runner) CheckSelfUpdate(ctx context.Context, opts UpdateOptions) (*self
 		return &selfupdate.CheckResult{CurrentVersion: r.Version, UpdateAvailable: false}, nil
 	}
 	proxyCfg := r.resolveProxy(ctx)
-	client := r.httpClientFor(0, proxyCfg)
+	client, closeClient := r.scopedHTTPClient(0, proxyCfg)
+	defer closeClient()
 	cfg := r.buildSelfUpdateConfig(opts, client)
 	cfg.OnNewVersion = nil
 	return selfupdate.Check(ctx, cfg)
@@ -224,7 +226,8 @@ func (r *Runner) RunUpdate(ctx context.Context, opts UpdateOptions) error {
 	run := func() error {
 		proxyCfg := r.resolveProxy(ctx)
 		r.emitProxy(proxyCfg)
-		client := r.httpClientFor(0, proxyCfg)
+		client, closeClient := r.scopedHTTPClient(0, proxyCfg)
+		defer closeClient()
 		cfg := r.buildSelfUpdateConfig(opts, client)
 
 		if opts.CheckOnly {

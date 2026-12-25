@@ -14,7 +14,7 @@ func readBinaryProductVersion(_ string) (string, bool) { return "", false }
 func probeSystemPwsh(_ string) ComponentProbeResult {
 	return ComponentProbeResult{ID: catalog.ComponentPwsh}
 }
-func probeSystemGit(_ context.Context, _ string, _ *state.State) ComponentProbeResult {
+func probeSystemGit(_ context.Context, _ string, _ *state.State, _ func(string) string) ComponentProbeResult {
 	return ComponentProbeResult{ID: catalog.ComponentGit}
 }
 func hasStoreFallbackFast(_ string) bool { return false }

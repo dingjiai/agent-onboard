@@ -716,3 +716,49 @@ func TestRunLoginCLIPrepareOnlyClearedConflictWording(t *testing.T) {
 		})
 	}
 }
+
+func TestRunLoginDeviceAuthProtectionInEngineAndMenu(t *testing.T) {
+	t.Run("menu_rejects_device_auth_for_unsupported_targets", func(t *testing.T) {
+		for _, targetID := range []string{catalog.ComponentClaudeCLI, catalog.ComponentCodexApp, catalog.ComponentAntigravityCLI} {
+			eng := newLoginTestEngine(t)
+			_, _, err := eng.RunLoginCLIFromMenu(context.Background(), OfficialLoginOptions{
+				AgentID:          targetID,
+				DeviceAuth:       true,
+				SkipNetworkProbe: true,
+			})
+			var ue *ui.UserError
+			if !errors.As(err, &ue) {
+				t.Fatalf("target %s: expected *ui.UserError for --device-auth, got %T (%v)", targetID, err, err)
+			}
+		}
+	})
+
+	t.Run("codex_app_direct_official_login_keeps_desktop_launch_when_device_auth_set", func(t *testing.T) {
+		eng := newLoginTestEngine(t)
+		eng.ProbeComponentFn = func(_ context.Context, id string) (ComponentProbeResult, bool) {
+			if id == catalog.ComponentCodexApp {
+				return ComponentProbeResult{ID: id, Installed: true, Location: `C:\Program Files\WindowsApps\OpenAI.Codex\Codex.exe`}, true
+			}
+			return ComponentProbeResult{ID: id}, true
+		}
+		launchedDesktop := false
+		eng.LaunchAppFn = func(_ context.Context, _ string) error {
+			launchedDesktop = true
+			return nil
+		}
+		eng.LoginExecFn = func(context.Context, string, []string, []string) error {
+			t.Fatal("codex-app must use LaunchAppFn, not CLI LoginExecFn, even when DeviceAuth is true")
+			return nil
+		}
+		if _, err := eng.RunOfficialLogin(context.Background(), OfficialLoginOptions{
+			AgentID:          catalog.ComponentCodexApp,
+			DeviceAuth:       true,
+			SkipNetworkProbe: true,
+		}); err != nil {
+			t.Fatalf("RunOfficialLogin(codex-app, DeviceAuth=true): %v", err)
+		}
+		if !launchedDesktop {
+			t.Fatal("expected LaunchAppFn called for codex-app")
+		}
+	})
+}

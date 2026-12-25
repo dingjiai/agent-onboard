@@ -819,6 +819,8 @@ func InstallMacApp(ctx context.Context, opts MacAppInstallOptions) (MacAppInstal
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return MacAppInstallResult{}, err
 	}
+	appsDir := filepath.Dir(dest)
+	sweepStaleMacAppArtifacts(cacheDir, appsDir, compSlug)
 	zipPath := filepath.Join(cacheDir, fmt.Sprintf("%s-%d.zip", compSlug, time.Now().UnixNano()))
 	defer func() {
 		_ = os.Remove(zipPath)
@@ -855,7 +857,6 @@ func InstallMacApp(ctx context.Context, opts MacAppInstallOptions) (MacAppInstal
 		return MacAppInstallResult{}, err
 	}
 
-	appsDir := filepath.Dir(dest)
 	if err := os.MkdirAll(appsDir, 0o755); err != nil {
 		return MacAppInstallResult{}, err
 	}
@@ -1067,4 +1068,37 @@ func UninstallMacApp(_ context.Context, spec catalog.ComponentSpec, appPath, use
 		return fmt.Errorf(i18n.T("卸载后应用包仍存在：%s", "app bundle still exists after uninstall: %s"), clean)
 	}
 	return nil
+}
+
+// sweepStaleMacAppArtifacts removes leftover hidden staging directories in appsDir
+// and crashed archive downloads in cacheDir before a new InstallMacApp run starts.
+func sweepStaleMacAppArtifacts(cacheDir, appsDir, compSlug string) {
+	if strings.TrimSpace(compSlug) == "" {
+		return
+	}
+	if strings.TrimSpace(cacheDir) != "" {
+		if entries, err := os.ReadDir(cacheDir); err == nil {
+			prefix := compSlug + "-"
+			for _, e := range entries {
+				if e.IsDir() {
+					continue
+				}
+				name := e.Name()
+				if strings.HasPrefix(name, prefix) && (strings.HasSuffix(name, ".zip") || strings.HasSuffix(name, ".zip.part")) {
+					_ = os.Remove(filepath.Join(cacheDir, name))
+				}
+			}
+		}
+	}
+	if strings.TrimSpace(appsDir) != "" {
+		if entries, err := os.ReadDir(appsDir); err == nil {
+			stagePrefix := "." + compSlug + "-stage-"
+			for _, e := range entries {
+				if !e.IsDir() || !strings.HasPrefix(e.Name(), stagePrefix) {
+					continue
+				}
+				_ = fsutil.RemoveStrictDescendant(appsDir, filepath.Join(appsDir, e.Name()))
+			}
+		}
+	}
 }

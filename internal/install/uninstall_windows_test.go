@@ -605,6 +605,9 @@ func TestRemovePathsElevatedPinsPSModulePathAndEscapesSmartQuotes(t *testing.T) 
 	if !strings.Contains(gotScript, `-not ((Get-Item -LiteralPath $p -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)`) {
 		t.Fatalf("removePathsElevated must gate Remove-Item -Recurse on ReparsePoint:\n%s", gotScript)
 	}
+	if !strings.Contains(gotScript, `[IO.Directory]::Delete($p)`) || !strings.Contains(gotScript, `[IO.File]::Delete($p)`) {
+		t.Fatalf("removePathsElevated must unlink reparse points non-recursively:\n%s", gotScript)
+	}
 }
 
 func TestIsProtectedWindowsDirStripsExtendedPrefix(t *testing.T) {

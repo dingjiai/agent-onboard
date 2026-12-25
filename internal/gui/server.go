@@ -438,6 +438,9 @@ func (s *Server) Close() error {
 		if closeErr != nil {
 			_ = s.httpServer.Close()
 		}
+		if s.listener != nil {
+			_ = s.listener.Close()
+		}
 
 		s.stageMu.Lock()
 		if s.stagedUpdate != nil {

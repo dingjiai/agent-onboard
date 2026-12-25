@@ -123,6 +123,11 @@ func isCaptivePortalHTML(targetURL, contentType string) bool {
 	return true
 }
 
+const (
+	// DefaultUserAgent identifies mirror/endpoint probes so CDN/WAFs (e.g. TUNA) do not reject Go's default UA.
+	DefaultUserAgent = "agent-onboard/1.0"
+)
+
 // ProbeURL performs a lightweight reachability and latency probe against targetURL.
 // It tries HEAD first and falls back to a 1-byte Range GET when a CDN/WAF rejects HEAD.
 // Only 2xx non-captive-portal responses are treated as reachable.
@@ -147,6 +152,7 @@ func ProbeURL(ctx context.Context, client *http.Client, targetURL string) ProbeR
 		if err != nil {
 			return "", 0, "", 0, err
 		}
+		req.Header.Set("User-Agent", DefaultUserAgent)
 		if useRange {
 			req.Header.Set("Range", "bytes=0-0")
 		}

@@ -4133,3 +4133,16 @@ func TestServeCleansOnlyStaleOldBinaryUnderInstanceLock(t *testing.T) {
 		}
 	})
 }
+
+func TestServerCloseClosesListenerWithoutServe(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+	addr := srv.listener.Addr().String()
+	if err := srv.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	conn, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+	if err == nil {
+		_ = conn.Close()
+		t.Fatalf("expected listener at %s to be closed after Server.Close()", addr)
+	}
+}

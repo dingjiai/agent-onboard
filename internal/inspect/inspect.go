@@ -455,7 +455,7 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 		}
 
 		for _, envVar := range meta.SecretEnvVars {
-			if trimmed := strings.TrimSpace(envVar); trimmed != "" && strings.TrimSpace(os.Getenv(trimmed)) != "" {
+			if trimmed := strings.TrimSpace(envVar); trimmed != "" && strings.TrimSpace(deps.LookupEnv(trimmed)) != "" {
 				ts.EnvKeyVars = append(ts.EnvKeyVars, trimmed)
 			}
 		}
@@ -579,10 +579,8 @@ func (r *Runner) ListComponentVersions(ctx context.Context, componentID string, 
 		}
 	}
 	proxyCfg := r.resolveProxy(ctx)
-	client := r.httpClientFor(0, proxyCfg)
-	if r.HTTPClient == nil {
-		defer client.CloseIdleConnections()
-	}
+	client, closeClient := r.scopedHTTPClient(0, proxyCfg)
+	defer closeClient()
 	registries := r.resolvedNpmRegistries(ctx, client, proxyCfg)
 	versions, _, err := install.FetchNpmVersions(ctx, client, registries, spec.NpmPackage, limit)
 	if err != nil {
@@ -685,7 +683,8 @@ func (r *Runner) fetchComponentUpdatesConcurrent(ctx context.Context, components
 	} else {
 		proxyCfg = r.resolveProxy(ctx)
 	}
-	client := r.httpClientFor(inspectUpdateCheckTimeout, proxyCfg)
+	client, closeClient := r.scopedHTTPClient(inspectUpdateCheckTimeout, proxyCfg)
+	defer closeClient()
 	npmRegistries := sync.OnceValue(func() []string {
 		return r.resolvedNpmRegistries(ctx, client, proxyCfg)
 	})
@@ -1171,8 +1170,12 @@ func (r *Runner) resolvedUserHome() string {
 func (r *Runner) resolveProxy(ctx context.Context) netutil.ProxyConfig {
 	return netutil.ResolveOrOverride(ctx, r.ProxyOverride)
 }
-func (r *Runner) httpClientFor(timeout time.Duration, proxyCfg netutil.ProxyConfig) *http.Client {
-	return netutil.ClientOrDefault(r.HTTPClient, timeout, proxyCfg)
+func (r *Runner) scopedHTTPClient(timeout time.Duration, proxyCfg netutil.ProxyConfig) (*http.Client, func()) {
+	client := netutil.ClientOrDefault(r.HTTPClient, timeout, proxyCfg)
+	if r.HTTPClient == nil {
+		return client, client.CloseIdleConnections
+	}
+	return client, func() {}
 }
 
 func (r *Runner) resolvedNpmRegistries(ctx context.Context, client *http.Client, proxyCfg netutil.ProxyConfig) []string {

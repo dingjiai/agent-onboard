@@ -145,12 +145,14 @@ func ManifestURLFromBase(base string) string {
 	return trimmed + "/manifest.json"
 }
 
-func policyHTTPClient(cfg Config, allowLoopbackHTTP bool) *http.Client {
+func policyHTTPClient(cfg Config, allowLoopbackHTTP bool) (*http.Client, func()) {
 	baseClient := cfg.HTTPClient
+	cleanup := func() {}
 	if baseClient == nil {
 		baseClient = download.DefaultHTTPClient()
+		cleanup = baseClient.CloseIdleConnections
 	}
-	return CloneHTTPClientWithPolicy(baseClient, allowLoopbackHTTP, cfg.MaxRedirectHops)
+	return CloneHTTPClientWithPolicy(baseClient, allowLoopbackHTTP, cfg.MaxRedirectHops), cleanup
 }
 
 func ResolveManifestURLs(cfg Config) (urls []string, allowLoopbackHTTP bool) {
@@ -207,7 +209,8 @@ func Check(ctx context.Context, cfg Config) (*CheckResult, error) {
 			)
 		}
 	}
-	client := policyHTTPClient(cfg, allowLoopbackHTTP)
+	client, closeClient := policyHTTPClient(cfg, allowLoopbackHTTP)
+	defer closeClient()
 	if len(manifestURLs) > 1 && len(cfg.UpdateBases) == 0 && strings.TrimSpace(cfg.ExplicitManifestURL) == "" && strings.TrimSpace(cfg.UpdateManifestURL) == "" {
 		manifestURLs = netutil.RankMirrors(ctx, client, manifestURLs, nil, netutil.RankOptions{
 			Timeout:     3 * time.Second,
@@ -332,7 +335,8 @@ func Stage(ctx context.Context, cfg Config) (*StagedUpdate, error) {
 		}
 	}
 
-	client := policyHTTPClient(cfg, checkRes.AllowLoopbackHTTP)
+	client, closeClient := policyHTTPClient(cfg, checkRes.AllowLoopbackHTTP)
+	defer closeClient()
 	tmpDir, err := os.MkdirTemp("", "agent-onboard-update-*")
 	if err != nil {
 		return nil, fmt.Errorf(i18n.T("创建更新临时目录失败：%w", "failed to create temporary update directory: %w"), err)

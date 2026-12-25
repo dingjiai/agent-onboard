@@ -376,7 +376,11 @@ func (r *Runner) probeGitComponent(ctx context.Context, targetOS string, st *sta
 		}
 		return res
 	}
-	return probeSystemGit(ctx, r.AppHome, st)
+	lookupEnv := r.LookupEnvFn
+	if lookupEnv == nil {
+		lookupEnv = detect.LookupEffectiveEnv
+	}
+	return probeSystemGit(ctx, r.AppHome, st, lookupEnv)
 }
 
 func (r *Runner) probeStoreComponent(ctx context.Context, spec catalog.ComponentSpec, targetOS string, st *state.State) ComponentProbeResult {

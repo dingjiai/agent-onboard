@@ -282,3 +282,31 @@ func TestProbeURLRejectsCaptivePortalHTML(t *testing.T) {
 		t.Fatalf("expected real JSON mirror to beat captive portal, got %v", ranked)
 	}
 }
+
+func TestProbeURLAndProbeEndpointSendDefaultUserAgent(t *testing.T) {
+	var sawProbeUA, sawEndpointUA string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/probe":
+			sawProbeUA = r.Header.Get("User-Agent")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/endpoint":
+			sawEndpointUA = r.Header.Get("User-Agent")
+			_, _ = w.Write([]byte("loc=US\ncolo=SJC\n"))
+		}
+	}))
+	defer srv.Close()
+
+	if res := ProbeURL(context.Background(), srv.Client(), srv.URL+"/probe"); res.Err != nil {
+		t.Fatalf("ProbeURL: %v", res.Err)
+	}
+	if sawProbeUA != DefaultUserAgent {
+		t.Fatalf("ProbeURL User-Agent = %q, want %q", sawProbeUA, DefaultUserAgent)
+	}
+
+	epRes := ProbeEndpoint(context.Background(), srv.URL+"/endpoint", ProxyConfig{Mode: ProxyModeDirect}, true)
+	if !epRes.Reachable || sawEndpointUA != DefaultUserAgent {
+		t.Fatalf("ProbeEndpoint = (%+v, ua=%q), want reachable with UA %q", epRes, sawEndpointUA, DefaultUserAgent)
+	}
+}

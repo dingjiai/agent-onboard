@@ -64,6 +64,7 @@ type Runner struct {
 	HTTPClient     *http.Client
 	ProxyOverride  *netutil.ProxyConfig
 	EmitProxyOnce  func(netutil.ProxyConfig)
+	LookupEnvFn    func(name string) string
 	ConfigWriterFn func(home string) config.Writer
 	NetworkProbeFn func(ctx context.Context, targetURL string, proxyCfg netutil.ProxyConfig, checkGeo bool) netutil.EndpointProbeResult
 }
@@ -94,6 +95,7 @@ func (r *Runner) probeDeps(a agent.Adapter, httpClient *http.Client, proxyCfg *n
 		TargetOS:    r.targetOS(),
 		HTTPClient:  httpClient,
 		ProxyConfig: proxyCfg,
+		LookupEnv:   r.LookupEnvFn,
 	}
 	agent.AttachConfigOverrides(&deps, r.registry(), a, r.AgentHomes, r.AgentHomeRoot, r.ConfigWriterFn)
 	return deps

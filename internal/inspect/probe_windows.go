@@ -64,9 +64,9 @@ func resolveSystemPwshVersion(
 	return ""
 }
 
-func probeSystemGit(ctx context.Context, appHome string, st *state.State) ComponentProbeResult {
+func probeSystemGit(ctx context.Context, appHome string, st *state.State, lookupEnv func(string) string) ComponentProbeResult {
 	res := ComponentProbeResult{ID: catalog.ComponentGit}
-	if bashPath, ok := install.DetectGitBashIn("", nil); ok {
+	if bashPath, ok := install.DetectGitBashWithEnv("", lookupEnv, exec.LookPath); ok {
 		res.Installed, res.Location = true, bashPath
 		res.Version = probeGitVersionFast(ctx, appHome, bashPath, st)
 		return res

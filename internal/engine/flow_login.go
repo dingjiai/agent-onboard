@@ -109,16 +109,18 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 		return nil, err
 	}
 	meta, targetOS := adapter.Meta(), e.resolvedTargetOS()
+	recipe, _ := catalog.GetTargetRecipe(meta.ID)
+	devAuth := opts.DeviceAuth && recipe.SupportsDevAuth
 	launcher := e.launchRunner()
 	det := launcher.DetectAgentForWorkspace(ctx, adapter)
-	useDesktop := meta.Kind == catalog.TargetKindApp && (strings.EqualFold(targetOS, "windows") || strings.EqualFold(targetOS, "darwin")) && !opts.DeviceAuth
+	useDesktop := meta.Kind == catalog.TargetKindApp && (strings.EqualFold(targetOS, "windows") || strings.EqualFold(targetOS, "darwin")) && !devAuth
 
 	args := []string{"login"}
 	if meta.ID == catalog.ComponentClaudeCLI {
 		args = []string{"auth", "login"}
 	} else if meta.ID == catalog.ComponentAntigravityCLI || useDesktop {
 		args = nil
-	} else if opts.DeviceAuth {
+	} else if devAuth {
 		args = append(args, "--device-auth")
 	}
 	if !opts.PrepareOnly && (det == nil || !det.Installed) {
@@ -254,6 +256,15 @@ func (e *Engine) RunLoginCLIFromMenu(ctx context.Context, opts OfficialLoginOpti
 		return false, false, nil
 	}
 	opts.AgentID, opts.SpawnWindow = targetID, false
+	if opts.DeviceAuth {
+		if recipe, ok := catalog.GetTargetRecipe(targetID); ok && !recipe.SupportsDevAuth {
+			return true, false, &ui.UserError{
+				Title: i18n.T("当前目标不支持 --device-auth 设备码登录", "Current target does not support --device-auth login"),
+				Cause: i18n.T("--device-auth 仅支持 Codex CLI，当前选中的客户端不提供设备码登录流程。", "--device-auth is only supported for Codex CLI."),
+				Fix:   []string{i18n.T("请去掉 --device-auth 参数重试，或改用 --target codex-cli。", "Retry without --device-auth, or use --target codex-cli.")},
+			}
+		}
+	}
 
 	if !opts.PrepareOnly && !opts.Relogin && !opts.DeviceAuth {
 		if adapter, aErr := e.lookupAgent(targetID); aErr == nil && adapter != nil {

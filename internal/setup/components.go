@@ -222,7 +222,8 @@ func (r *Runner) installStandaloneNodeLocked(ctx context.Context) (ComponentInst
 	}
 	proxyCfg := r.resolveProxy(ctx)
 	r.emitProxy(proxyCfg)
-	client := r.httpClientFor(0, proxyCfg)
+	client, closeClient := r.scopedHTTPClient(0, proxyCfg)
+	defer closeClient()
 	targetOS, targetArch := r.targetOS(nil), r.targetArch()
 	expectedNode := install.NodeBinaryPath(install.RuntimeDir(r.AppHome, catalog.ComponentNode), targetOS)
 	if _, parsedOK := catalog.ParseVersion(node.Version); node.Installed && node.Managed && fsutil.SamePath(expectedNode, node.Location) && parsedOK {
@@ -286,10 +287,8 @@ func (r *Runner) installAntigravityCLILocked(ctx context.Context) (ComponentInst
 	}
 	proxyCfg := r.resolveProxy(ctx)
 	r.emitProxy(proxyCfg)
-	dlClient := r.httpClientFor(0, proxyCfg)
-	if r.HTTPClient == nil {
-		defer dlClient.CloseIdleConnections()
-	}
+	dlClient, closeClient := r.scopedHTTPClient(0, proxyCfg)
+	defer closeClient()
 	isMusl := install.DetectLinuxMusl()
 	if beforePr.Installed {
 		checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -357,9 +356,11 @@ func (r *Runner) installManagedGitLocked(ctx context.Context) (ComponentInstallR
 	}
 	proxyCfg := r.resolveProxy(ctx)
 	r.emitProxy(proxyCfg)
+	gitClient, closeGitClient := r.scopedHTTPClient(0, proxyCfg)
+	defer closeGitClient()
 	gitInst := &install.GitInstaller{
 		AppHome: r.AppHome, State: st, MirrorBaseURL: r.GitMirrorBase, ExpectedSHA256: r.GitSHA256Override,
-		HTTPClient: r.httpClientFor(0, proxyCfg), ProxyConfig: &proxyCfg, PathStore: r.userPathStore(),
+		HTTPClient: gitClient, ProxyConfig: &proxyCfg, PathStore: r.userPathStore(),
 		Runner: r.CmdRunner, ExtractFn: r.GitExtractFn, TargetOS: r.targetOS(nil), TargetArch: r.targetArch(),
 		Progress: r.progressLogger(i18n.T("Git 下载进度", "Git download progress")),
 	}
@@ -401,9 +402,11 @@ func (r *Runner) installManagedPwshLocked(ctx context.Context) (ComponentInstall
 	}
 	proxyCfg := r.resolveProxy(ctx)
 	r.emitProxy(proxyCfg)
+	pwshClient, closePwshClient := r.scopedHTTPClient(0, proxyCfg)
+	defer closePwshClient()
 	pwshInst := &install.PwshInstaller{
 		AppHome: r.AppHome, State: st, MirrorBaseURL: r.PwshMirrorBase, ExpectedSHA256: r.PwshSHA256Override,
-		HTTPClient: r.httpClientFor(0, proxyCfg), ProxyConfig: &proxyCfg, PathStore: r.userPathStore(),
+		HTTPClient: pwshClient, ProxyConfig: &proxyCfg, PathStore: r.userPathStore(),
 		Runner: r.CmdRunner, TargetOS: r.targetOS(nil), TargetArch: r.targetArch(),
 		Progress: r.progressLogger(i18n.T("PowerShell 7 下载进度", "PowerShell 7 download progress")),
 	}

@@ -66,7 +66,8 @@ func (r *Runner) installStoreAppComponent(ctx context.Context, componentID strin
 
 	proxyCfg := r.resolveProxy(ctx)
 	r.emitProxy(proxyCfg)
-	dlClient := r.httpClientFor(0, proxyCfg)
+	dlClient, closeClient := r.scopedHTTPClient(0, proxyCfg)
+	defer closeClient()
 
 	base := msstore.StoreAppInstaller{
 		AppHome: r.AppHome, TargetOS: r.targetOS(nil), TargetArch: r.targetArch(),
@@ -448,7 +449,8 @@ func (r *Runner) installMacAppComponent(ctx context.Context, componentID string)
 
 	proxyCfg := r.resolveProxy(ctx)
 	r.emitProxy(proxyCfg)
-	dlClient := r.httpClientFor(0, proxyCfg)
+	dlClient, closeClient := r.scopedHTTPClient(0, proxyCfg)
+	defer closeClient()
 
 	var prefetched *install.MacAppRelease
 	if beforePr.Installed && beforePr.Managed {

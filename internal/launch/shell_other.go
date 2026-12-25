@@ -25,7 +25,7 @@ var posixEnvNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func expandPlatformEnvVars(s string) string { return s }
 
-func detectSystemGitBash(_ string) (string, bool) { return "", false }
+func detectSystemGitBash(_ string, _ func(string) string) (string, bool) { return "", false }
 
 func readPlatformUserEnv(_ bool) map[string]string { return nil }
 

@@ -515,7 +515,7 @@ func removePathsElevated(ctx context.Context, paths []string) error {
 	stmts = append(stmts, "$ErrorActionPreference='Stop'")
 	for _, p := range paths {
 		q := cmdutil.QuotePowerShellLiteral(p)
-		stmts = append(stmts, "$p = "+q+"; if (Test-Path -LiteralPath $p) { if (-not ((Get-Item -LiteralPath $p -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { Remove-Item -LiteralPath $p -Recurse -Force } }")
+		stmts = append(stmts, "$p = "+q+"; if (Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue) { if (-not ((Get-Item -LiteralPath $p -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { Remove-Item -LiteralPath $p -Recurse -Force } elseif ((Get-Item -LiteralPath $p -Force).Attributes -band [IO.FileAttributes]::Directory) { [IO.Directory]::Delete($p) } else { [IO.File]::Delete($p) } }")
 	}
 	psExe := cmdutil.ResolveSystemExe(nil, `WindowsPowerShell\v1.0\powershell.exe`)
 	code, err := RunElevatedWait(ctx, psExe, []string{"-NoProfile", "-NonInteractive", "-Command", cmdutil.PSModulePathPin + strings.Join(stmts, "; ")})

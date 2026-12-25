@@ -46,8 +46,8 @@ func expandPlatformEnvVars(s string) string {
 	return b.String()
 }
 
-func detectSystemGitBash(appHome string) (string, bool) {
-	return install.DetectGitBashIn(appHome, nil)
+func detectSystemGitBash(appHome string, lookupEnv func(string) string) (string, bool) {
+	return install.DetectGitBashWithEnv(appHome, lookupEnv, exec.LookPath)
 }
 
 var readUserEnvFn func() map[string]string

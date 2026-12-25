@@ -399,7 +399,11 @@ func (r *Runner) injectGitBashEnv(extraEnv map[string]string) {
 			return
 		}
 	}
-	if bashPath, ok := detectSystemGitBash(r.AppHome); ok {
+	lookupEnv := r.LookupEnvFn
+	if lookupEnv == nil {
+		lookupEnv = detect.LookupEffectiveEnv
+	}
+	if bashPath, ok := detectSystemGitBash(r.AppHome, lookupEnv); ok {
 		extraEnv["CLAUDE_CODE_GIT_BASH_PATH"] = bashPath
 	}
 }

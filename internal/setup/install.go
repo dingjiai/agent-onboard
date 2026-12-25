@@ -155,8 +155,12 @@ func (r *Runner) machinePathStore() install.PathStore {
 func (r *Runner) resolveProxy(ctx context.Context) netutil.ProxyConfig {
 	return netutil.ResolveOrOverride(ctx, r.ProxyOverride)
 }
-func (r *Runner) httpClientFor(timeout time.Duration, proxyCfg netutil.ProxyConfig) *http.Client {
-	return netutil.ClientOrDefault(r.HTTPClient, timeout, proxyCfg)
+func (r *Runner) scopedHTTPClient(timeout time.Duration, proxyCfg netutil.ProxyConfig) (*http.Client, func()) {
+	client := netutil.ClientOrDefault(r.HTTPClient, timeout, proxyCfg)
+	if r.HTTPClient == nil {
+		return client, client.CloseIdleConnections
+	}
+	return client, func() {}
 }
 func (r *Runner) emitProxy(cfg netutil.ProxyConfig) {
 	if r.EmitProxyOnce != nil {
@@ -464,7 +468,8 @@ func (r *Runner) installNpmTargetLocked(
 		proxyCfg = rep.Proxy
 	}
 	r.emitProxy(proxyCfg)
-	dlClient := r.httpClientFor(0, proxyCfg)
+	dlClient, closeClient := r.scopedHTTPClient(0, proxyCfg)
+	defer closeClient()
 	targetOS := r.targetOS(rep)
 
 	if det == nil {

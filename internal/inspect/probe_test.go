@@ -654,3 +654,35 @@ func TestApplyComponentUpdatesPreservesMacAppBuildOnlyUpdate(t *testing.T) {
 		t.Fatal("expected build-only macOS app update (same short version) to remain UpdateAvailable=true")
 	}
 }
+
+func TestInspectDeviceUsesLookupEnvFnForTargetEnvKeyVars(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	r := &Runner{
+		AppHome:    t.TempDir(),
+		AgentHomes: map[string]string{"codex": t.TempDir()},
+		Registry:   agent.NewRegistry(codex.NewCLI()),
+		LookupEnvFn: func(name string) string {
+			if name == "OPENAI_API_KEY" {
+				return "sk-from-effective-env"
+			}
+			return ""
+		},
+		ProbeComponentFn: func(_ context.Context, id string) (ComponentProbeResult, bool) {
+			return ComponentProbeResult{ID: id}, true
+		},
+		DetectOpts: &detect.Options{
+			OSOverride: &detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Build: 22631},
+			LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+		},
+	}
+	summary, err := r.InspectDeviceWithOptions(context.Background(), InspectOptions{})
+	if err != nil {
+		t.Fatalf("InspectDeviceWithOptions: %v", err)
+	}
+	if len(summary.Targets) != 1 {
+		t.Fatalf("expected 1 target, got %d", len(summary.Targets))
+	}
+	if len(summary.Targets[0].EnvKeyVars) != 1 || summary.Targets[0].EnvKeyVars[0] != "OPENAI_API_KEY" {
+		t.Fatalf("expected EnvKeyVars to read via LookupEnvFn ([OPENAI_API_KEY]), got %v", summary.Targets[0].EnvKeyVars)
+	}
+}

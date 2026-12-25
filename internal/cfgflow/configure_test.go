@@ -879,3 +879,43 @@ func (w *stateFailOnApplyWriter) ApplyPresets(opts config.PresetSyncOptions) (*c
 	_ = os.Mkdir(w.statePath, 0o700)
 	return res, nil
 }
+
+func TestCfgflowLookupEnvSeparatesCredentialConflictsFromProcessControlEnv(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Setenv("AGENT_ONBOARD_API_KEY", "")
+	claudeHome := t.TempDir()
+	if err := os.WriteFile(filepath.Join(claudeHome, ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"oat-live"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{
+		UI:         ui.NewPrinter(nil, nil, nil),
+		AppHome:    t.TempDir(),
+		AgentHomes: map[string]string{"claude-cli": claudeHome},
+		Registry:   agent.NewRegistry(claude.New()),
+		TargetOS:   "windows",
+		LookupEnvFn: func(name string) string {
+			switch name {
+			case "ANTHROPIC_API_KEY":
+				return "sk-registry-conflict"
+			case "AGENT_ONBOARD_API_KEY":
+				return "sk-must-not-come-from-registry"
+			}
+			return ""
+		},
+	}
+
+	// 1. User credential conflict inspection honors LookupEnvFn (effective/registry env).
+	st, ok := r.InspectAuth(claude.New())
+	if !ok || st.State != config.CredConflict || !strings.Contains(st.ConflictReason, "ANTHROPIC_API_KEY") {
+		t.Fatalf("expected InspectAuth to detect ANTHROPIC_API_KEY via LookupEnvFn, got (%+v, %v)", st, ok)
+	}
+
+	// 2. Process control variable AGENT_ONBOARD_API_KEY must NOT be read from LookupEnvFn.
+	if err := r.RunConfigure(context.Background(), claude.New(), ConfigureOptions{
+		Agent:   "claude-cli",
+		BaseURL: "https://relay.example.com",
+		Yes:     true,
+	}); err == nil {
+		t.Fatal("expected RunConfigure to reject missing process AGENT_ONBOARD_API_KEY rather than reading LookupEnvFn")
+	}
+}

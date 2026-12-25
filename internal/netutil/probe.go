@@ -31,6 +31,7 @@ func ProbeEndpoint(ctx context.Context, targetURL string, cfg ProxyConfig, check
 	res := EndpointProbeResult{URL: redact.StripURLCredentials(rawURL)}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err == nil {
+		req.Header.Set("User-Agent", DefaultUserAgent)
 		client := NewHTTPClient(6*time.Second, cfg)
 		defer client.CloseIdleConnections()
 		start := time.Now()

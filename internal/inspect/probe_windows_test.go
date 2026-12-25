@@ -112,3 +112,46 @@ func TestResolveSystemPwshVersionFallbacks(t *testing.T) {
 		t.Fatalf("resolveSystemPwshVersion(unparseable) = %q, want empty", bad)
 	}
 }
+
+func TestProbeSystemGitHonorsLookupEnvAndPathGitBash(t *testing.T) {
+	root := t.TempDir()
+	customCmdDir := filepath.Join(root, "CustomGit", "cmd")
+	customBinDir := filepath.Join(root, "CustomGit", "bin")
+	for _, d := range []string{customCmdDir, customBinDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitExe := filepath.Join(customCmdDir, "git.exe")
+	bashExe := filepath.Join(customBinDir, "bash.exe")
+	for _, f := range []string{gitExe, bashExe} {
+		if err := os.WriteFile(f, []byte("stub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Custom PATH-installed Git (outside ProgramFiles/LocalAppData) must still resolve bash.exe.
+	t.Setenv("PATH", customCmdDir)
+	prPath := probeSystemGit(context.Background(), "", nil, func(string) string { return "" })
+	if !prPath.Installed || prPath.Location != bashExe {
+		t.Fatalf("probeSystemGit(PATH git) = (%+v), want Installed=true Location=%q", prPath, bashExe)
+	}
+
+	// 2. CLAUDE_CODE_GIT_BASH_PATH provided via LookupEnvFn (e.g. HKCU\Environment) takes precedence.
+	envBash := filepath.Join(root, "FromReg", "bin", "bash.exe")
+	if err := os.MkdirAll(filepath.Dir(envBash), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(envBash, []byte("stub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prEnv := probeSystemGit(context.Background(), "", nil, func(name string) string {
+		if name == "CLAUDE_CODE_GIT_BASH_PATH" {
+			return envBash
+		}
+		return ""
+	})
+	if !prEnv.Installed || prEnv.Location != envBash {
+		t.Fatalf("probeSystemGit(LookupEnvFn) = (%+v), want Installed=true Location=%q", prEnv, envBash)
+	}
+}

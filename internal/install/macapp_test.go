@@ -602,3 +602,39 @@ func TestDeriveAllowedHostSuffixAndExtractedSymlinkChain(t *testing.T) {
 		t.Fatal("expected ScanMacAppZipSafety to reject NUL byte in zip entry name")
 	}
 }
+
+func TestSweepStaleMacAppArtifacts(t *testing.T) {
+	root := t.TempDir()
+	cacheDir := filepath.Join(root, "cache", "codex-app")
+	appsDir := filepath.Join(root, "Applications")
+	staleStage := filepath.Join(appsDir, ".codex-app-stage-12345")
+	keepApp := filepath.Join(appsDir, "Codex.app")
+	for _, d := range []string{cacheDir, staleStage, keepApp} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	staleZip := filepath.Join(cacheDir, "codex-app-999.zip")
+	stalePart := filepath.Join(cacheDir, "codex-app-999.zip.part")
+	keepCache := filepath.Join(cacheDir, "other-app-1.zip")
+	keepAppFile := filepath.Join(keepApp, "keep.txt")
+	staleStageFile := filepath.Join(staleStage, "partial.bin")
+	for _, f := range []string{staleZip, stalePart, keepCache, keepAppFile, staleStageFile} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sweepStaleMacAppArtifacts(cacheDir, appsDir, "codex-app")
+
+	for _, removed := range []string{staleZip, stalePart, staleStage} {
+		if _, err := os.Stat(removed); !os.IsNotExist(err) {
+			t.Fatalf("expected stale artifact %s removed, stat err=%v", removed, err)
+		}
+	}
+	for _, kept := range []string{keepCache, keepAppFile} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatalf("expected unrelated file %s preserved, stat err=%v", kept, err)
+		}
+	}
+}

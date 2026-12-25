@@ -150,7 +150,7 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
                 if ($rawLoc -is [array]) {
                     $rawLoc = if ($rawLoc.Count -gt 0) { $rawLoc[0] } else { $null }
                 }
-                $locStr = if ($null -ne $rawLoc) { "$rawLoc" -replace '^\s+|\s+$', '' } else { '' }
+                $locStr = (Get-UriText $rawLoc) -replace '^\s+|\s+$', ''
                 if (-not $locStr -or ($locStr -match '[\s\x00-\x1f\x7f]')) {
                     throw "Invalid redirect Location header from $curUrl."
                 }
@@ -206,6 +206,14 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         }
     }
 
+    function Get-UriText {
+        param($Value)
+        if ($null -eq $Value) { return '' }
+        $orig = Get-Prop $Value 'OriginalString'
+        if ($null -ne $orig -and "$orig") { return "$orig" }
+        return "$Value"
+    }
+
     function Assert-SafeResponseUri {
         param([string]$RequestedUrl, $WebResponse, [bool]$AllowLocalHttp)
         $finalUri = ''
@@ -214,12 +222,12 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
             if ($null -ne $br) {
                 $ru = Get-Prop $br 'ResponseUri'
                 if ($null -ne $ru) {
-                    $finalUri = "$ru"
+                    $finalUri = Get-UriText $ru
                 } else {
                     $rm = Get-Prop $br 'RequestMessage'
                     if ($null -ne $rm) {
                         $rmUri = Get-Prop $rm 'RequestUri'
-                        if ($null -ne $rmUri) { $finalUri = "$rmUri" }
+                        if ($null -ne $rmUri) { $finalUri = Get-UriText $rmUri }
                     }
                 }
             }

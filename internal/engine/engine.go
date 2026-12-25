@@ -483,17 +483,24 @@ func (e *Engine) inspectRunner() *inspect.Runner {
 		LookupEnvFn: e.LookupEnvFn, NowFn: e.NowFn, ExePathFn: e.ExePathFn, WorkspacePaths: e.WorkspacePaths, ConfigWriterFn: e.ConfigWriterFn, DetectAppxFn: e.DetectAppxFn,
 	}
 }
+func (e *Engine) effectiveLookupEnv() func(string) string {
+	if e.LookupEnvFn != nil {
+		return e.LookupEnvFn
+	}
+	return detect.LookupEffectiveEnv
+}
+
 func (e *Engine) cfgflowRunner() *cfgflow.Runner {
 	return &cfgflow.Runner{
 		Version: e.Version, UI: e.UI, Registry: e.registry(), AppHome: e.AppHome, AgentHomes: e.AgentHomes, AgentHomeRoot: e.AgentHomeRoot,
-		TargetOS: e.resolvedTargetOS(), ConfigWriterFn: e.ConfigWriterFn, WithLock: e.withInstanceLock,
+		TargetOS: e.resolvedTargetOS(), LookupEnvFn: e.effectiveLookupEnv(), ConfigWriterFn: e.ConfigWriterFn, WithLock: e.withInstanceLock,
 	}
 }
 func (e *Engine) netprobeRunner() *netprobe.Runner {
 	return &netprobe.Runner{
 		UI: e.UI, Registry: e.registry(), AppHome: e.AppHome, AgentHomes: e.AgentHomes, AgentHomeRoot: e.AgentHomeRoot,
 		TargetOS: e.resolvedTargetOS(), HTTPClient: e.HTTPClient, ProxyOverride: e.ProxyOverride,
-		EmitProxyOnce: e.emitProxyNoticeOnce, ConfigWriterFn: e.ConfigWriterFn, NetworkProbeFn: e.NetworkProbeFn,
+		EmitProxyOnce: e.emitProxyNoticeOnce, LookupEnvFn: e.effectiveLookupEnv(), ConfigWriterFn: e.ConfigWriterFn, NetworkProbeFn: e.NetworkProbeFn,
 	}
 }
 func (e *Engine) launchRunner() *launch.Runner {

@@ -235,6 +235,25 @@ if (Test-Path -LiteralPath $engineGoPath) {
 
 Write-Host "[$psEditionLabel] Verified $($allScripts.Count) scripts/*.ps1 ASTs, 7-bit ASCII no-BOM invariants, and 0 workflow run-interpolations."
 
+# Verify Get-UriText preserves percent-encoded characters (e.g. %20 / %3B) on [System.Uri] (pwsh 7+ & PS 5.1 CLM).
+$installAst = [System.Management.Automation.Language.Parser]::ParseInput($installScriptText, [ref]$null, [ref]$null)
+$uriFnText = @{}
+foreach ($fnAst in $installAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+    if ($fnAst.Name -in @('Get-Prop', 'Get-UriText')) {
+        $uriFnText[$fnAst.Name] = $fnAst.Extent.Text
+    }
+}
+if (-not $uriFnText.ContainsKey('Get-Prop') -or -not $uriFnText.ContainsKey('Get-UriText')) {
+    throw "scripts/install.ps1 must define Get-Prop and Get-UriText."
+}
+$uriCheckCode = $uriFnText['Get-Prop'] + "`n" + $uriFnText['Get-UriText'] + "`n" + @'
+$raw = 'https://objects.githubusercontent.com/dl?response-content-disposition=attachment%3B%20filename%3Dagent-onboard.exe'
+$u = New-Object System.Uri($raw)
+$got = Get-UriText $u
+if ($got -ne $raw) { throw "Get-UriText altered percent-encoded URI: got=$got want=$raw" }
+'@
+& ([ScriptBlock]::Create($uriCheckCode))
+
 if ($CheckStaticOnly) {
     Write-Host "[$psEditionLabel] Static-only delivery check passed."
     exit 0
