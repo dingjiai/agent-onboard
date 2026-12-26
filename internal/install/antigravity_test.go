@@ -375,3 +375,99 @@ func TestInstallAntigravityPersistsOwnershipWhenPathUpdateFails(t *testing.T) {
 		t.Fatalf("expected no PathEntries recorded on failed PATH update, got %v", tg.PathEntries)
 	}
 }
+
+func TestInstallAntigravityCLIMirrorFailover(t *testing.T) {
+	origDelay := download.RetryBaseDelay
+	download.RetryBaseDelay = time.Millisecond
+	t.Cleanup(func() { download.RetryBaseDelay = origDelay })
+
+	payload := []byte("MZ-official-fallback-agy-exe")
+	sum := sha512.Sum512(payload)
+	hexSum := hex.EncodeToString(sum[:])
+
+	t.Run("mirror_manifest_404_falls_back_to_official", func(t *testing.T) {
+		var mirrorHits, officialHits atomic.Int32
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/mirror/windows_amd64.json":
+				mirrorHits.Add(1)
+				http.NotFound(w, r)
+			case "/official/windows_amd64.json":
+				officialHits.Add(1)
+				_ = json.NewEncoder(w).Encode(AntigravityManifest{
+					Version: "1.6.4",
+					URL:     srv.URL + "/official/agy.exe",
+					SHA512:  hexSum,
+				})
+			case "/official/agy.exe":
+				_, _ = w.Write(payload)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		res, err := InstallAntigravityCLI(context.Background(), state.New("test"), AntigravityInstallOptions{
+			AppHome:       t.TempDir(),
+			ManifestBases: []string{srv.URL + "/mirror", srv.URL + "/official"},
+			TargetOS:      "windows",
+			TargetArch:    "amd64",
+			HTTPClient:    srv.Client(),
+			PathStore:     &agyTestPathStore{},
+		})
+		if err != nil || res.Version != "1.6.4" {
+			t.Fatalf("expected fallback install success, got (%+v, %v)", res, err)
+		}
+		if mirrorHits.Load() != 1 || officialHits.Load() != 1 {
+			t.Fatalf("expected 1 mirror hit and 1 official hit, got mirror=%d official=%d", mirrorHits.Load(), officialHits.Load())
+		}
+		got, err := os.ReadFile(res.BinaryPath)
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("fallback binary mismatch: err=%v", err)
+		}
+	})
+
+	t.Run("mirror_corrupt_binary_falls_back_to_official", func(t *testing.T) {
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/mirror/windows_amd64.json":
+				_ = json.NewEncoder(w).Encode(AntigravityManifest{
+					Version: "1.6.4",
+					URL:     srv.URL + "/mirror/agy.exe",
+					SHA512:  hexSum,
+				})
+			case "/mirror/agy.exe":
+				_, _ = w.Write([]byte("CORRUPTED-PAYLOAD"))
+			case "/official/windows_amd64.json":
+				_ = json.NewEncoder(w).Encode(AntigravityManifest{
+					Version: "1.6.4",
+					URL:     srv.URL + "/official/agy.exe",
+					SHA512:  hexSum,
+				})
+			case "/official/agy.exe":
+				_, _ = w.Write(payload)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		res, err := InstallAntigravityCLI(context.Background(), state.New("test"), AntigravityInstallOptions{
+			AppHome:       t.TempDir(),
+			ManifestBases: []string{srv.URL + "/mirror", srv.URL + "/official"},
+			TargetOS:      "windows",
+			TargetArch:    "amd64",
+			HTTPClient:    srv.Client(),
+			PathStore:     &agyTestPathStore{},
+		})
+		if err != nil || res.Version != "1.6.4" {
+			t.Fatalf("expected fallback after corrupt mirror binary, got (%+v, %v)", res, err)
+		}
+		got, err := os.ReadFile(res.BinaryPath)
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("fallback binary mismatch: err=%v", err)
+		}
+	})
+}

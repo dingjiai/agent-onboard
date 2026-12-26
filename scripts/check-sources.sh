@@ -128,9 +128,17 @@ while IFS= read -r u; do
   probe_url "pwsh-bin" "$b ($PWSH_TAG)" "$b/$PWSH_TAG/PowerShell-$PWSH_VER-win-x64.zip" "range" 0
 done < <(extract_slice "$CATALOG_GO" "DefaultPwshMirrors")
 
-for plat in windows_amd64 linux_amd64 darwin_arm64; do
-  probe_url "antigravity" "$plat" "${AGY_BASE%/}/${plat}.json" "get" 0
-done
+while IFS= read -r u; do
+  [ -z "$u" ] && continue
+  b="${u%/}"
+  opt=1
+  if [ "$b" = "${AGY_BASE%/}" ]; then
+    opt=0
+  fi
+  for plat in windows_amd64 linux_amd64 darwin_arm64; do
+    probe_url "antigravity" "$b ($plat)" "$b/${plat}.json" "get" "$opt"
+  done
+done < <(extract_slice "$CATALOG_GO" "DefaultAntigravityMirrors")
 probe_url "codex-app" "openai-msix" "https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix" "range" 1
 probe_url "codex-app" "openai-mac-appcast" "https://persistent.oaistatic.com/codex-app-prod/appcast.xml" "get" 1
 probe_url "codex-app" "openai-mac-dmg" "https://persistent.oaistatic.com/codex-app-prod/Codex.dmg" "range" 1

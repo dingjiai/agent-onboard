@@ -57,6 +57,7 @@ $npmMirrors  = Get-GoStringSlice $catalogSrc 'DefaultNpmRegistries'
 $nodeMirrors = Get-GoStringSlice $catalogSrc 'DefaultNodeMirrors'
 $gitMirrors  = Get-GoStringSlice $catalogSrc 'DefaultGitMirrors'
 $pwshMirrors = Get-GoStringSlice $catalogSrc 'DefaultPwshMirrors'
+$agyMirrors  = Get-GoStringSlice $catalogSrc 'DefaultAntigravityMirrors'
 $updBases    = Get-GoStringSlice $updSrc 'DefaultUpdateBases'
 
 $ua = 'agent-onboard/1.0'
@@ -88,8 +89,12 @@ foreach ($u in $pwshMirrors) {
     $b = $u.TrimEnd('/')
     Add-Check 'pwsh-bin' ($b + " ($pwshTag)") ($b + "/$pwshTag/PowerShell-$pwshVer-win-x64.zip") 'range' $false
 }
-foreach ($plat in @('windows_amd64', 'linux_amd64', 'darwin_arm64')) {
-    Add-Check 'antigravity' $plat ($agyBase.TrimEnd('/') + "/$plat.json") 'get' $false
+foreach ($u in $agyMirrors) {
+    $b = $u.TrimEnd('/')
+    $isOpt = ($b -ne $agyBase.TrimEnd('/'))
+    foreach ($plat in @('windows_amd64', 'linux_amd64', 'darwin_arm64')) {
+        Add-Check 'antigravity' "$b ($plat)" "$b/$plat.json" 'get' $isOpt
+    }
 }
 Add-Check 'codex-app' 'openai-msix' 'https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix' 'range' $true
 

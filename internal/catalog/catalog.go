@@ -122,6 +122,10 @@ var (
 		"https://gh-proxy.com/https://github.com/PowerShell/PowerShell/releases/download",
 		"https://gh-proxy.org/https://github.com/PowerShell/PowerShell/releases/download",
 	}
+	DefaultAntigravityMirrors = []string{
+		"https://mirror.dingjiai.com/antigravity-cli/manifests",
+		"https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests",
+	}
 )
 
 // NpmRegistryProbeURL returns the standard npm health-check endpoint (/-/ping)

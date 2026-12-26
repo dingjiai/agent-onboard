@@ -39,6 +39,7 @@ type AntigravityManifest struct {
 type AntigravityInstallOptions struct {
 	AppHome         string
 	ManifestBaseURL string
+	ManifestBases   []string
 	TargetOS        string
 	TargetArch      string
 	IsMusl          bool
@@ -149,17 +150,38 @@ func wrapAntigravityHTTPClient(base *http.Client, initialURL string) *http.Clien
 	return &c
 }
 
-// FetchAntigravityManifest fetches and validates the Antigravity CLI release manifest.
-func FetchAntigravityManifest(ctx context.Context, client *http.Client, baseURL, targetOS, targetArch string, isMusl bool) (*AntigravityManifest, error) {
-	platKey, err := AntigravityPlatformKey(targetOS, targetArch, isMusl)
-	if err != nil {
-		return nil, err
+func resolveAntigravityManifestBases(baseURL string, extraBases []string) []string {
+	var raw []string
+	if len(extraBases) > 0 {
+		raw = extraBases
+	} else if trimmed := strings.TrimSpace(baseURL); trimmed != "" {
+		raw = []string{trimmed}
+	} else if len(catalog.DefaultAntigravityMirrors) > 0 {
+		raw = catalog.DefaultAntigravityMirrors
+	} else {
+		raw = []string{DefaultAntigravityManifestBase}
 	}
-	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if base == "" {
-		base = DefaultAntigravityManifestBase
+	var out []string
+	seen := make(map[string]struct{}, len(raw))
+	for _, item := range raw {
+		clean := strings.TrimRight(strings.TrimSpace(item), "/")
+		if clean == "" {
+			continue
+		}
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
 	}
-	manifestURL := base + "/" + platKey + ".json"
+	if len(out) == 0 {
+		out = []string{DefaultAntigravityManifestBase}
+	}
+	return out
+}
+
+func fetchAntigravityManifestFromBase(ctx context.Context, client *http.Client, base, platKey string) (*AntigravityManifest, error) {
+	manifestURL := strings.TrimRight(strings.TrimSpace(base), "/") + "/" + platKey + ".json"
 	manifestURLParsed, _ := url.Parse(manifestURL)
 	manifestLoopback := isLoopbackAntigravityURL(manifestURL)
 	manifestLoopbackHTTP := manifestURLParsed != nil && strings.EqualFold(manifestURLParsed.Scheme, "http") && manifestLoopback
@@ -202,6 +224,31 @@ func FetchAntigravityManifest(ctx context.Context, client *http.Client, baseURL,
 	return &m, nil
 }
 
+// FetchAntigravityManifest fetches and validates the Antigravity CLI release manifest,
+// trying configured mirrors in order before falling back to the official upstream.
+func FetchAntigravityManifest(ctx context.Context, client *http.Client, baseURL, targetOS, targetArch string, isMusl bool) (*AntigravityManifest, error) {
+	platKey, err := AntigravityPlatformKey(targetOS, targetArch, isMusl)
+	if err != nil {
+		return nil, err
+	}
+	bases := resolveAntigravityManifestBases(baseURL, nil)
+	var errs []error
+	for _, base := range bases {
+		if ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		m, err := fetchAntigravityManifestFromBase(ctx, client, base, platKey)
+		if err == nil {
+			return m, nil
+		}
+		errs = append(errs, err)
+	}
+	if len(errs) == 1 {
+		return nil, errs[0]
+	}
+	return nil, errors.Join(errs...)
+}
+
 // InstallAntigravityCLI downloads, verifies SHA-512, and atomically installs agy with zero heap-copy overhead.
 func InstallAntigravityCLI(ctx context.Context, st *state.State, opts AntigravityInstallOptions) (*AntigravityInstallResult, error) {
 	if strings.TrimSpace(opts.AppHome) == "" {
@@ -211,17 +258,14 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 	if targetOS == "" {
 		targetOS = runtime.GOOS
 	}
+	platKey, err := AntigravityPlatformKey(targetOS, opts.TargetArch, opts.IsMusl)
+	if err != nil {
+		return nil, err
+	}
 	dlClient := opts.HTTPClient
 	if dlClient == nil {
 		dlClient = download.NewHTTPClient(netutil.ResolveProxy(ctx))
 		defer dlClient.CloseIdleConnections()
-	}
-	manifest, err := FetchAntigravityManifest(ctx, dlClient, opts.ManifestBaseURL, targetOS, opts.TargetArch, opts.IsMusl)
-	if err != nil {
-		return nil, wrapAntigravityDownloadError(
-			i18n.T("获取 Antigravity CLI 发布清单失败", "Failed to fetch Antigravity CLI release manifest"),
-			err,
-		)
 	}
 
 	spec, _ := catalog.GetComponent(catalog.ComponentAntigravityCLI)
@@ -246,10 +290,37 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 	defer os.RemoveAll(stageDir)
 
 	dlPath := filepath.Join(stageDir, "payload")
-	if err := downloadAndVerifySHA512(ctx, dlClient, manifest.URL, dlPath, manifest.SHA512, opts.Progress); err != nil {
+	bases := resolveAntigravityManifestBases(opts.ManifestBaseURL, opts.ManifestBases)
+	var manifest *AntigravityManifest
+	var manifestErrs, dlErrs []error
+	for _, base := range bases {
+		if ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		m, mErr := fetchAntigravityManifestFromBase(ctx, dlClient, base, platKey)
+		if mErr != nil {
+			manifestErrs = append(manifestErrs, mErr)
+			continue
+		}
+		_ = os.Remove(dlPath)
+		_ = os.Remove(dlPath + ".part")
+		if dErr := downloadAndVerifySHA512(ctx, dlClient, m.URL, dlPath, m.SHA512, opts.Progress); dErr != nil {
+			dlErrs = append(dlErrs, dErr)
+			continue
+		}
+		manifest = m
+		break
+	}
+	if manifest == nil {
+		if len(dlErrs) > 0 {
+			return nil, wrapAntigravityDownloadError(
+				i18n.T("下载或校验 Antigravity CLI 安装包失败", "Failed to download or verify Antigravity CLI package"),
+				errors.Join(dlErrs...),
+			)
+		}
 		return nil, wrapAntigravityDownloadError(
-			i18n.T("下载或校验 Antigravity CLI 安装包失败", "Failed to download or verify Antigravity CLI package"),
-			err,
+			i18n.T("获取 Antigravity CLI 发布清单失败", "Failed to fetch Antigravity CLI release manifest"),
+			errors.Join(manifestErrs...),
 		)
 	}
 
