@@ -220,7 +220,7 @@ run_case "wsl-doctor-clean-json" "inspect" "" "" "direct" 1 1 1 "$EXE" doctor --
 # 3. Install all 3 Linux targets (assert ZERO user config writes!)
 run_case "wsl-install-codex-cli" "install" "codex-cli" "all-open-race" "direct" 1 1 1 "$EXE" install --target codex-cli
 run_case "wsl-install-claude-cli" "install" "claude-cli" "all-open-race" "direct" 1 1 1 "$EXE" install --target claude-cli
-run_case "wsl-install-antigravity-cli" "install" "antigravity-cli" "google-cloudrun" "direct" 1 1 1 timeout 600 "$EXE" install --target antigravity-cli
+run_case "wsl-install-antigravity-cli" "install" "antigravity-cli" "r2-mirror-pool" "direct" 1 1 1 timeout 600 "$EXE" install --target antigravity-cli
 
 # 3b. Historical pinned-version downgrade install (codex-cli & claude-cli, zero config writes)
 PINNED_CHECK_CMD='

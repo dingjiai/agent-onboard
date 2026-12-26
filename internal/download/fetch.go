@@ -2,6 +2,7 @@ package download
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,6 +26,14 @@ import (
 // DefaultUserAgent identifies agent-onboard to upstream mirrors (avoiding WAF 403s
 // triggered by Go's default "Go-http-client/1.1" header on mirrors such as TUNA).
 const DefaultUserAgent = "agent-onboard/1.0"
+
+const (
+	defaultParallelChunkBytes = 4 << 20 // 4 MiB per Range chunk
+	defaultMinParallelBytes   = 8 << 20 // 8 MiB threshold to trigger parallel Range
+	maxParallelConcurrency    = 8
+)
+
+var errParallelUnsupported = errors.New("parallel range download unsupported")
 
 // DefaultIdleTimeout bounds how long a download may stall without progress before retry.
 var DefaultIdleTimeout = 45 * time.Second
@@ -136,15 +146,18 @@ type ProgressFunc func(downloaded, total int64)
 
 // Options configures a file download (with mandatory SHA-256 verification unless SkipSHA256 is set).
 type Options struct {
-	URL            string
-	DestPath       string
-	ExpectedSHA256 string
-	SkipSHA256     bool
-	HTTPClient     *http.Client
-	MaxBytes       int64
-	MaxRetries     int
-	IdleTimeout    time.Duration
-	Progress       ProgressFunc
+	URL              string
+	DestPath         string
+	ExpectedSHA256   string
+	SkipSHA256       bool
+	HTTPClient       *http.Client
+	MaxBytes         int64
+	MaxRetries       int
+	IdleTimeout      time.Duration
+	Concurrency      int   // >1 enables parallel HTTP/1.1 Range chunk downloads when supported
+	ChunkBytes       int64 // optional chunk size for parallel Range downloads (default 4 MiB)
+	MinParallelBytes int64 // minimum Content-Length to trigger parallel Range downloads (default 8 MiB)
+	Progress         ProgressFunc
 }
 
 // DefaultHTTPClient returns an HTTP client configured with resolved system/env proxy settings.
@@ -202,7 +215,17 @@ func FetchFile(ctx context.Context, opts Options) error {
 	healedOnce := false
 
 	for {
-		resumed, err := downloadWithRetries(ctx, client, opts.URL, partPath, opts.MaxBytes, retries, idleTimeout, opts.Progress)
+		var resumed bool
+		var err error
+		usedParallel := false
+		if opts.Concurrency > 1 {
+			if info, sErr := os.Stat(partPath); sErr != nil || info.Size() == 0 {
+				usedParallel, err = tryDownloadParallelRanges(ctx, client, opts, partPath, retries, idleTimeout)
+			}
+		}
+		if !usedParallel {
+			resumed, err = downloadWithRetries(ctx, client, opts.URL, partPath, opts.MaxBytes, retries, idleTimeout, opts.Progress)
+		}
 		if err != nil {
 			return &ui.UserError{
 				Title: i18n.T("文件下载失败", "File download failed"),
@@ -663,4 +686,305 @@ func parseUnsatisfiableContentRangeTotal(header string) (int64, bool) {
 		return 0, false
 	}
 	return total, true
+}
+
+type byteRange struct {
+	start int64
+	end   int64
+}
+
+func cloneHTTP11Client(client *http.Client, maxPerHost int) (*http.Client, func()) {
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok || tr == nil {
+		return client, func() {}
+	}
+	cloned := tr.Clone()
+	// Disable HTTP/2 so concurrent Range workers open independent TCP streams
+	// instead of multiplexing onto one congested cross-border connection.
+	cloned.ForceAttemptHTTP2 = false
+	cloned.TLSNextProto = make(map[string]func(string, *tls.Conn) http.RoundTripper)
+	cloned.MaxIdleConnsPerHost = maxPerHost
+	if cloned.MaxIdleConns < maxPerHost {
+		cloned.MaxIdleConns = maxPerHost
+	}
+	c := *client
+	c.Transport = cloned
+	return &c, cloned.CloseIdleConnections
+}
+
+func probeParallelRangeSupport(ctx context.Context, client *http.Client, targetURL string, minBytes, maxBytes int64) (int64, bool, error) {
+	headCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(headCtx, http.MethodHead, targetURL, nil)
+	if err != nil {
+		return 0, false, nil
+	}
+	req.Header.Set("User-Agent", DefaultUserAgent)
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, false, nil
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.ContentLength <= 0 {
+		return 0, false, nil
+	}
+	if maxBytes > 0 && resp.ContentLength > maxBytes {
+		return 0, false, fmt.Errorf(i18n.T("下载文件体积超出安全上限（%d 字节）", "download size exceeds safety limit (%d bytes)"), maxBytes)
+	}
+	if resp.ContentLength < minBytes {
+		return 0, false, nil
+	}
+	if !strings.Contains(strings.ToLower(resp.Header.Get("Accept-Ranges")), "bytes") {
+		return 0, false, nil
+	}
+	return resp.ContentLength, true, nil
+}
+
+func tryDownloadParallelRanges(ctx context.Context, client *http.Client, opts Options, partPath string, retries int, idleTimeout time.Duration) (bool, error) {
+	workers := opts.Concurrency
+	if workers > maxParallelConcurrency {
+		workers = maxParallelConcurrency
+	}
+	chunkBytes := opts.ChunkBytes
+	if chunkBytes <= 0 {
+		chunkBytes = defaultParallelChunkBytes
+	}
+	minBytes := opts.MinParallelBytes
+	if minBytes <= 0 {
+		minBytes = defaultMinParallelBytes
+	}
+
+	total, supported, probeErr := probeParallelRangeSupport(ctx, client, opts.URL, minBytes, opts.MaxBytes)
+	if probeErr != nil {
+		return true, probeErr
+	}
+	if !supported {
+		return false, nil
+	}
+
+	var chunks []byteRange
+	for off := int64(0); off < total; off += chunkBytes {
+		end := off + chunkBytes - 1
+		if end >= total {
+			end = total - 1
+		}
+		chunks = append(chunks, byteRange{start: off, end: end})
+	}
+	if len(chunks) <= 1 {
+		return false, nil
+	}
+	if workers > len(chunks) {
+		workers = len(chunks)
+	}
+
+	parallelPath := partPath + ".parallel"
+	if err := fsutil.RemoveAllWithRetry(parallelPath); err != nil {
+		return true, err
+	}
+	f, err := os.OpenFile(parallelPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return true, err
+	}
+	if err := f.Truncate(total); err != nil {
+		_ = f.Close()
+		_ = fsutil.RemoveAllWithRetry(parallelPath)
+		return true, err
+	}
+
+	rangeClient, closeIdle := cloneHTTP11Client(client, workers)
+	defer closeIdle()
+
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+
+	jobs := make(chan byteRange, len(chunks))
+	for _, c := range chunks {
+		jobs <- c
+	}
+	close(jobs)
+
+	var totalDone atomic.Int64
+	var progMu sync.Mutex
+	reportDelta := func(delta int64) {
+		if delta <= 0 {
+			return
+		}
+		cur := totalDone.Add(delta)
+		if opts.Progress != nil {
+			progMu.Lock()
+			opts.Progress(cur, total)
+			progMu.Unlock()
+		}
+	}
+
+	var firstErr error
+	var errOnce sync.Once
+	setErr := func(e error) {
+		errOnce.Do(func() {
+			firstErr = e
+			runCancel()
+		})
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for rg := range jobs {
+				if runCtx.Err() != nil {
+					return
+				}
+				if err := downloadChunkWithRetries(runCtx, rangeClient, opts.URL, f, rg, total, retries, idleTimeout, reportDelta); err != nil {
+					setErr(err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	if firstErr != nil {
+		_ = f.Close()
+		_ = fsutil.RemoveAllWithRetry(parallelPath)
+		if errors.Is(firstErr, errParallelUnsupported) {
+			return false, nil
+		}
+		return true, firstErr
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = fsutil.RemoveAllWithRetry(parallelPath)
+		return true, err
+	}
+	if err := f.Close(); err != nil {
+		_ = fsutil.RemoveAllWithRetry(parallelPath)
+		return true, err
+	}
+	if err := fsutil.ReplaceFile(parallelPath, partPath); err != nil {
+		_ = fsutil.RemoveAllWithRetry(parallelPath)
+		return true, err
+	}
+	if opts.Progress != nil {
+		opts.Progress(total, total)
+	}
+	return true, nil
+}
+
+func downloadChunkWithRetries(ctx context.Context, client *http.Client, targetURL string, f *os.File, rg byteRange, total int64, retries int, idleTimeout time.Duration, reportDelta func(int64)) error {
+	var lastErr error
+	var maxReported int64
+	for attempt := 1; attempt <= retries; attempt++ {
+		var attemptBytes int64
+		err := downloadChunkOnce(ctx, client, targetURL, f, rg, total, idleTimeout, func(n int64) {
+			attemptBytes += n
+			if attemptBytes > maxReported {
+				reportDelta(attemptBytes - maxReported)
+				maxReported = attemptBytes
+			}
+		})
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if errors.Is(err, errParallelUnsupported) || !IsRetryableError(err) {
+			return lastErr
+		}
+		if attempt < retries && ctx.Err() == nil {
+			if delay := time.Duration(attempt) * RetryBaseDelay; delay > 0 {
+				t := time.NewTimer(delay)
+				select {
+				case <-ctx.Done():
+					t.Stop()
+					return ctx.Err()
+				case <-t.C:
+				}
+			}
+		}
+	}
+	return lastErr
+}
+
+func downloadChunkOnce(ctx context.Context, client *http.Client, targetURL string, f *os.File, rg byteRange, total int64, idleTimeout time.Duration, onBytes func(int64)) error {
+	attemptCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var idleTimedOut atomic.Bool
+	var timer *time.Timer
+	if idleTimeout > 0 {
+		timer = time.AfterFunc(idleTimeout, func() {
+			idleTimedOut.Store(true)
+			cancel()
+		})
+		defer timer.Stop()
+	}
+
+	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", DefaultUserAgent)
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", rg.start, rg.end))
+
+	resp, err := client.Do(req)
+	if err != nil {
+		if idleTimedOut.Load() && ctx.Err() == nil {
+			return &idleTimeoutError{msg: i18n.Tf("下载分片连接响应超时（超过 %s 无数据）", "download chunk timed out (no data for over %s)", idleTimeout)}
+		}
+		return err
+	}
+	defer resp.Body.Close()
+	if timer != nil {
+		timer.Reset(idleTimeout)
+	}
+
+	if resp.StatusCode == http.StatusOK {
+		return errParallelUnsupported
+	}
+	if resp.StatusCode != http.StatusPartialContent {
+		return &HTTPStatusError{StatusCode: resp.StatusCode}
+	}
+
+	expectedLen := rg.end - rg.start + 1
+	gotStart, gotEnd, crTotal, ok := parsePartialContentRange(resp.Header.Get("Content-Range"))
+	if !ok || gotStart != rg.start || gotEnd != rg.end || (crTotal >= 0 && crTotal != total) {
+		return &partResetError{msg: i18n.Tf("HTTP 206 分片 Content-Range 不匹配：%q", "HTTP 206 chunk Content-Range mismatch: %q", strings.TrimSpace(resp.Header.Get("Content-Range")))}
+	}
+	if resp.ContentLength >= 0 && resp.ContentLength != expectedLen {
+		return &partResetError{msg: i18n.Tf("HTTP 206 分片 Content-Length 不匹配（期望 %d，实际 %d）", "HTTP 206 chunk Content-Length mismatch (want %d, got %d)", expectedLen, resp.ContentLength)}
+	}
+
+	buf := make([]byte, 32*1024)
+	var written int64
+	reader := io.LimitReader(resp.Body, expectedLen+1)
+	for {
+		n, readErr := reader.Read(buf)
+		if n > 0 {
+			if timer != nil {
+				timer.Reset(idleTimeout)
+			}
+			if written+int64(n) > expectedLen {
+				return &partResetError{msg: i18n.T("HTTP 206 分片字节数超出声明范围", "HTTP 206 chunk exceeded declared range")}
+			}
+			if _, wErr := f.WriteAt(buf[:n], rg.start+written); wErr != nil {
+				return wErr
+			}
+			written += int64(n)
+			onBytes(int64(n))
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			if idleTimedOut.Load() && ctx.Err() == nil {
+				return &idleTimeoutError{msg: i18n.Tf("下载分片数据流中断超时（超过 %s 无数据）", "download chunk stream timed out (no data for over %s)", idleTimeout)}
+			}
+			return readErr
+		}
+	}
+	if written != expectedLen {
+		return fmt.Errorf(i18n.T("下载分片提前结束（%d / %d）: %w", "download chunk ended prematurely (%d / %d): %w"), written, expectedLen, io.ErrUnexpectedEOF)
+	}
+	return nil
 }

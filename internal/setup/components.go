@@ -317,9 +317,10 @@ func (r *Runner) installAntigravityCLILocked(ctx context.Context) (ComponentInst
 		IsMusl:     isMusl,
 		HTTPClient: dlClient,
 		PathStore:  r.userPathStore(),
+		StatusLog:  r.UI.Info,
 		Progress: r.progressLoggerWithSlowHint(
 			i18n.T("Antigravity CLI 下载进度", "Antigravity CLI download progress"),
-			i18n.T("当前直连 Google 服务器下载较慢，如需加速可开启代理/VPN 后重试。", "Direct download from Google servers is slow; enable a proxy/VPN and retry for faster speeds."),
+			i18n.T("当前下载速度较慢，如需加速可检查网络或开启代理/VPN 后重试。", "Download is slow; check your network or enable a proxy/VPN and retry for faster speeds."),
 		),
 	})
 	if err != nil {

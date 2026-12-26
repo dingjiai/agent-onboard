@@ -175,6 +175,11 @@ func TestInstallAntigravityCLIMidStreamDropResumesAndVerifiesSHA512(t *testing.T
 				SHA512:  wantHash,
 			})
 		case "/bin/agy.exe":
+			if r.Method == http.MethodHead {
+				w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+				w.WriteHeader(http.StatusOK)
+				return
+			}
 			attempt := dlAttempts.Add(1)
 			if attempt == 1 {
 				// Advertise full Content-Length then truncate mid-stream (unexpected EOF)
@@ -408,6 +413,7 @@ func TestInstallAntigravityCLIMirrorFailover(t *testing.T) {
 		}))
 		defer srv.Close()
 
+		var logs []string
 		res, err := InstallAntigravityCLI(context.Background(), state.New("test"), AntigravityInstallOptions{
 			AppHome:       t.TempDir(),
 			ManifestBases: []string{srv.URL + "/mirror", srv.URL + "/official"},
@@ -415,12 +421,16 @@ func TestInstallAntigravityCLIMirrorFailover(t *testing.T) {
 			TargetArch:    "amd64",
 			HTTPClient:    srv.Client(),
 			PathStore:     &agyTestPathStore{},
+			StatusLog:     func(msg string) { logs = append(logs, msg) },
 		})
 		if err != nil || res.Version != "1.6.4" {
 			t.Fatalf("expected fallback install success, got (%+v, %v)", res, err)
 		}
 		if mirrorHits.Load() != 1 || officialHits.Load() != 1 {
 			t.Fatalf("expected 1 mirror hit and 1 official hit, got mirror=%d official=%d", mirrorHits.Load(), officialHits.Load())
+		}
+		if len(logs) < 2 {
+			t.Fatalf("expected mirror fallback + active source logs, got %v", logs)
 		}
 		got, err := os.ReadFile(res.BinaryPath)
 		if err != nil || !bytes.Equal(got, payload) {

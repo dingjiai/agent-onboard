@@ -21,6 +21,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/redact"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -46,6 +47,7 @@ type AntigravityInstallOptions struct {
 	HTTPClient      *http.Client
 	PathStore       PathStore
 	Progress        download.ProgressFunc
+	StatusLog       func(msg string)
 }
 
 type AntigravityInstallResult struct {
@@ -293,19 +295,29 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 	bases := resolveAntigravityManifestBases(opts.ManifestBaseURL, opts.ManifestBases)
 	var manifest *AntigravityManifest
 	var manifestErrs, dlErrs []error
-	for _, base := range bases {
+	for i, base := range bases {
 		if ctx != nil && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		baseHost := urlHostLabel(base)
 		m, mErr := fetchAntigravityManifestFromBase(ctx, dlClient, base, platKey)
 		if mErr != nil {
 			manifestErrs = append(manifestErrs, mErr)
+			if opts.StatusLog != nil && i+1 < len(bases) {
+				opts.StatusLog(i18n.Tf("Antigravity 镜像源 %s 清单获取失败（%s），正在切换下一个源...", "Antigravity mirror %s manifest failed (%s); trying next source...", baseHost, redact.ScrubText(mErr.Error())))
+			}
 			continue
+		}
+		if opts.StatusLog != nil {
+			opts.StatusLog(i18n.Tf("正在从 %s 下载 Antigravity CLI %s（多连接分片加速）...", "Downloading Antigravity CLI %s from %s (multi-connection Range)...", m.Version, urlHostLabel(m.URL)))
 		}
 		_ = os.Remove(dlPath)
 		_ = os.Remove(dlPath + ".part")
 		if dErr := downloadAndVerifySHA512(ctx, dlClient, m.URL, dlPath, m.SHA512, opts.Progress); dErr != nil {
 			dlErrs = append(dlErrs, dErr)
+			if opts.StatusLog != nil && i+1 < len(bases) && (ctx == nil || ctx.Err() == nil) {
+				opts.StatusLog(i18n.Tf("Antigravity 下载源 %s 失败（%s），正在切换下一个源...", "Antigravity source %s failed (%s); trying next source...", urlHostLabel(m.URL), redact.ScrubText(dErr.Error())))
+			}
 			continue
 		}
 		manifest = m
@@ -383,15 +395,25 @@ func FinalizeManagedAntigravityCLI(appHome string, st *state.State, pathStore Pa
 	return managedDir, nil
 }
 
+func urlHostLabel(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err == nil && strings.TrimSpace(u.Host) != "" {
+		return u.Host
+	}
+	return redact.StripURLCredentials(strings.TrimSpace(raw))
+}
+
 func downloadAndVerifySHA512(ctx context.Context, client *http.Client, rawURL, destPath, wantSHA512 string, progress download.ProgressFunc) error {
 	if err := download.FetchFile(ctx, download.Options{
-		URL:        rawURL,
-		DestPath:   destPath,
-		SkipSHA256: true,
-		HTTPClient: wrapAntigravityHTTPClient(client, rawURL),
-		MaxBytes:   maxAntigravityBinaryBytes,
-		MaxRetries: 3,
-		Progress:   progress,
+		URL:         rawURL,
+		DestPath:    destPath,
+		SkipSHA256:  true,
+		HTTPClient:  wrapAntigravityHTTPClient(client, rawURL),
+		MaxBytes:    maxAntigravityBinaryBytes,
+		MaxRetries:  3,
+		IdleTimeout: 30 * time.Second,
+		Concurrency: 6,
+		Progress:    progress,
 	}); err != nil {
 		return err
 	}

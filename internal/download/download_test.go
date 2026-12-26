@@ -505,3 +505,160 @@ func TestFetchFile206ContentRangeTotalLengthChecks(t *testing.T) {
 		}
 	})
 }
+
+func TestFetchFileParallelRanges(t *testing.T) {
+	origDelay := RetryBaseDelay
+	RetryBaseDelay = 2 * time.Millisecond
+	t.Cleanup(func() { RetryBaseDelay = origDelay })
+
+	payload := make([]byte, 64*1024)
+	for i := range payload {
+		payload[i] = byte((i*31 + 7) % 251)
+	}
+	wantSHA := sha256Hex(payload)
+
+	t.Run("multi_chunk_success_and_serialized_progress", func(t *testing.T) {
+		var rangeGets atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.Header.Get("Range") != "" {
+				rangeGets.Add(1)
+			}
+			http.ServeContent(w, r, "payload.bin", time.Unix(0, 0), bytes.NewReader(payload))
+		}))
+		defer srv.Close()
+
+		dest := filepath.Join(t.TempDir(), "parallel.bin")
+		if err := os.WriteFile(dest+".part.parallel", []byte("stale parallel temp"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var prevDone int64
+		var calls int
+		err := FetchFile(context.Background(), Options{
+			URL:              srv.URL + "/payload.bin",
+			DestPath:         dest,
+			ExpectedSHA256:   wantSHA,
+			HTTPClient:       srv.Client(),
+			Concurrency:      4,
+			ChunkBytes:       8 * 1024,
+			MinParallelBytes: 16 * 1024,
+			Progress: func(done, total int64) {
+				// Unsynchronized mutation intentionally asserts Progress is serialized under -race.
+				if done < prevDone {
+					t.Errorf("progress went backwards: %d < %d", done, prevDone)
+				}
+				prevDone = done
+				calls++
+			},
+		})
+		if err != nil {
+			t.Fatalf("parallel FetchFile failed: %v", err)
+		}
+		if rangeGets.Load() < 8 {
+			t.Fatalf("expected >=8 ranged chunk GETs, got %d", rangeGets.Load())
+		}
+		if prevDone != int64(len(payload)) || calls == 0 {
+			t.Fatalf("expected final progress %d (calls>0), got prevDone=%d calls=%d", len(payload), prevDone, calls)
+		}
+		got, err := os.ReadFile(dest)
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("downloaded payload mismatch: err=%v len=%d", err, len(got))
+		}
+		if _, err := os.Stat(dest + ".part.parallel"); !os.IsNotExist(err) {
+			t.Fatalf("expected parallel temporary file cleaned, stat err=%v", err)
+		}
+	})
+
+	t.Run("transient_chunk_retry_recovers", func(t *testing.T) {
+		var failedOnce atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.Header.Get("Range") == "bytes=8192-16383" && failedOnce.CompareAndSwap(false, true) {
+				http.Error(w, "transient 503", http.StatusServiceUnavailable)
+				return
+			}
+			http.ServeContent(w, r, "payload.bin", time.Unix(0, 0), bytes.NewReader(payload))
+		}))
+		defer srv.Close()
+
+		dest := filepath.Join(t.TempDir(), "retry-parallel.bin")
+		err := FetchFile(context.Background(), Options{
+			URL:              srv.URL + "/payload.bin",
+			DestPath:         dest,
+			ExpectedSHA256:   wantSHA,
+			HTTPClient:       srv.Client(),
+			Concurrency:      4,
+			ChunkBytes:       8 * 1024,
+			MinParallelBytes: 16 * 1024,
+		})
+		if err != nil {
+			t.Fatalf("expected chunk retry recovery, got: %v", err)
+		}
+		if !failedOnce.Load() {
+			t.Fatal("expected injected chunk 503 to trigger")
+		}
+		got, err := os.ReadFile(dest)
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("recovered payload mismatch: err=%v", err)
+		}
+	})
+
+	t.Run("falls_back_to_single_stream_when_range_unsupported", func(t *testing.T) {
+		var getCount atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodHead {
+				w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			getCount.Add(1)
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+			_, _ = w.Write(payload)
+		}))
+		defer srv.Close()
+
+		dest := filepath.Join(t.TempDir(), "fallback.bin")
+		err := FetchFile(context.Background(), Options{
+			URL:              srv.URL + "/payload.bin",
+			DestPath:         dest,
+			ExpectedSHA256:   wantSHA,
+			HTTPClient:       srv.Client(),
+			Concurrency:      4,
+			ChunkBytes:       8 * 1024,
+			MinParallelBytes: 16 * 1024,
+		})
+		if err != nil {
+			t.Fatalf("expected fallback single-stream success, got: %v", err)
+		}
+		if getCount.Load() != 1 {
+			t.Fatalf("expected 1 single-stream GET fallback, got %d", getCount.Load())
+		}
+	})
+
+	t.Run("max_bytes_fails_fast_on_head", func(t *testing.T) {
+		var getCount atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				getCount.Add(1)
+			}
+			http.ServeContent(w, r, "payload.bin", time.Unix(0, 0), bytes.NewReader(payload))
+		}))
+		defer srv.Close()
+
+		dest := filepath.Join(t.TempDir(), "toobig.bin")
+		err := FetchFile(context.Background(), Options{
+			URL:              srv.URL + "/payload.bin",
+			DestPath:         dest,
+			SkipSHA256:       true,
+			HTTPClient:       srv.Client(),
+			MaxBytes:         1024,
+			Concurrency:      4,
+			ChunkBytes:       8 * 1024,
+			MinParallelBytes: 16 * 1024,
+		})
+		if err == nil {
+			t.Fatal("expected MaxBytes error")
+		}
+		if getCount.Load() != 0 {
+			t.Fatalf("expected 0 GET requests after HEAD MaxBytes rejection, got %d", getCount.Load())
+		}
+	})
+}
