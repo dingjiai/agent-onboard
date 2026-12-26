@@ -661,4 +661,50 @@ func TestFetchFileParallelRanges(t *testing.T) {
 			t.Fatalf("expected 0 GET requests after HEAD MaxBytes rejection, got %d", getCount.Load())
 		}
 	})
+
+	t.Run("http2_tls_server_clones_clean_http11_alpn", func(t *testing.T) {
+		var h1RangeGets atomic.Int32
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.Header.Get("Range") != "" && r.ProtoMajor == 1 {
+				h1RangeGets.Add(1)
+			}
+			http.ServeContent(w, r, "payload.bin", time.Unix(0, 0), bytes.NewReader(payload))
+		}))
+		srv.EnableHTTP2 = true
+		srv.StartTLS()
+		defer srv.Close()
+
+		// Prime the shared client's Transport with an HTTP/2 TLS request so
+		// TLSClientConfig.NextProtos contains "h2" before FetchFile clones it.
+		baseClient := srv.Client()
+		if tr, ok := baseClient.Transport.(*http.Transport); ok {
+			tr.ForceAttemptHTTP2 = true
+		}
+		if resp, err := baseClient.Head(srv.URL + "/payload.bin"); err != nil {
+			t.Fatalf("priming HEAD failed: %v", err)
+		} else {
+			resp.Body.Close()
+		}
+
+		dest := filepath.Join(t.TempDir(), "h2-parallel.bin")
+		err := FetchFile(context.Background(), Options{
+			URL:              srv.URL + "/payload.bin",
+			DestPath:         dest,
+			ExpectedSHA256:   wantSHA,
+			HTTPClient:       baseClient,
+			Concurrency:      4,
+			ChunkBytes:       8 * 1024,
+			MinParallelBytes: 16 * 1024,
+		})
+		if err != nil {
+			t.Fatalf("parallel FetchFile against HTTP/2 TLS server failed: %v", err)
+		}
+		if h1RangeGets.Load() < 8 {
+			t.Fatalf("expected >=8 HTTP/1.1 Range GETs, got %d", h1RangeGets.Load())
+		}
+		got, err := os.ReadFile(dest)
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("payload mismatch: err=%v len=%d", err, len(got))
+		}
+	})
 }

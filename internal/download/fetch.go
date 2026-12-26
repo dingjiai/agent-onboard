@@ -699,10 +699,17 @@ func cloneHTTP11Client(client *http.Client, maxPerHost int) (*http.Client, func(
 		return client, func() {}
 	}
 	cloned := tr.Clone()
-	// Disable HTTP/2 so concurrent Range workers open independent TCP streams
-	// instead of multiplexing onto one congested cross-border connection.
+	// Disable HTTP/2 (including ALPN "h2" that tr.Clone may have inherited after
+	// an earlier HTTP/2 request) so concurrent Range workers open independent
+	// HTTP/1.1 TCP streams instead of multiplexing or receiving HTTP/2 frames.
 	cloned.ForceAttemptHTTP2 = false
 	cloned.TLSNextProto = make(map[string]func(string, *tls.Conn) http.RoundTripper)
+	if cloned.TLSClientConfig != nil {
+		cloned.TLSClientConfig = cloned.TLSClientConfig.Clone()
+		cloned.TLSClientConfig.NextProtos = []string{"http/1.1"}
+	} else {
+		cloned.TLSClientConfig = &tls.Config{NextProtos: []string{"http/1.1"}}
+	}
 	cloned.MaxIdleConnsPerHost = maxPerHost
 	if cloned.MaxIdleConns < maxPerHost {
 		cloned.MaxIdleConns = maxPerHost
@@ -827,6 +834,11 @@ func tryDownloadParallelRanges(ctx context.Context, client *http.Client, opts Op
 		})
 	}
 
+	chunkRetries := retries
+	if chunkRetries < 5 {
+		chunkRetries = 5
+	}
+
 	var wg sync.WaitGroup
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
@@ -836,7 +848,7 @@ func tryDownloadParallelRanges(ctx context.Context, client *http.Client, opts Op
 				if runCtx.Err() != nil {
 					return
 				}
-				if err := downloadChunkWithRetries(runCtx, rangeClient, opts.URL, f, rg, total, retries, idleTimeout, reportDelta); err != nil {
+				if err := downloadChunkWithRetries(runCtx, rangeClient, opts.URL, f, rg, total, chunkRetries, idleTimeout, reportDelta); err != nil {
 					setErr(err)
 					return
 				}

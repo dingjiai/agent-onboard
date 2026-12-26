@@ -309,7 +309,7 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 			continue
 		}
 		if opts.StatusLog != nil {
-			opts.StatusLog(i18n.Tf("正在从 %s 下载 Antigravity CLI %s（多连接分片加速）...", "Downloading Antigravity CLI %s from %s (multi-connection Range)...", m.Version, urlHostLabel(m.URL)))
+			opts.StatusLog(i18n.Tf("正在下载 Antigravity CLI %s（源：%s，多连接分片加速）...", "Downloading Antigravity CLI %s from %s (multi-connection Range)...", m.Version, urlHostLabel(m.URL)))
 		}
 		_ = os.Remove(dlPath)
 		_ = os.Remove(dlPath + ".part")
@@ -466,8 +466,7 @@ func wrapAntigravityDownloadError(cause string, err error) error {
 	if err == nil {
 		return nil
 	}
-	var ue *ui.UserError
-	if errors.As(err, &ue) {
+	if _, ok := err.(*ui.UserError); ok {
 		return err
 	}
 	var fix []string
