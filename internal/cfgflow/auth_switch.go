@@ -279,12 +279,6 @@ func (r *Runner) ActivateOfficialAuthWithWorkspace(_ context.Context, adapter ag
 	return res, nil
 }
 
-// ActivateSavedAPIKey performs a pure-local (<10ms, zero network) switch back to the
-// API key profile stored in <AppHome>/profiles/<scope>.json.
-func (r *Runner) ActivateSavedAPIKey(ctx context.Context, adapter agent.Adapter) (*AuthSwitchResult, error) {
-	return r.ActivateSavedAPIKeyWithWorkspace(ctx, adapter, "")
-}
-
 // ActivateSavedAPIKeyWithWorkspace switches back to the saved API key profile while honoring
 // persisted preset preferences, managed preset tokens, and effective workspace trust.
 func (r *Runner) ActivateSavedAPIKeyWithWorkspace(_ context.Context, adapter agent.Adapter, workspaceDir string) (*AuthSwitchResult, error) {

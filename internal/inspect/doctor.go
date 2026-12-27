@@ -83,12 +83,6 @@ func (r *Runner) RunInstallPreflight(ctx context.Context, agentID string) (*dete
 	return rep, dets, err
 }
 
-// CollectDoctor runs read-only host + per-agent detection and returns the report and target results.
-func (r *Runner) CollectDoctor(ctx context.Context, opts DoctorOptions) (*detect.Report, map[string]*agent.DetectResult, agent.Adapter, error) {
-	rep, dets, _, targetAdapter, err := r.collectDoctor(ctx, opts, false)
-	return rep, dets, targetAdapter, err
-}
-
 // CollectDoctorWithProbes performs a single-pass read-only host, component, and adapter detection.
 func (r *Runner) CollectDoctorWithProbes(ctx context.Context, opts DoctorOptions) (*detect.Report, map[string]*agent.DetectResult, map[string]ComponentProbeResult, agent.Adapter, error) {
 	return r.collectDoctor(ctx, opts, false)

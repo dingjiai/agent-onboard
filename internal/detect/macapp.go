@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 )
@@ -64,24 +63,6 @@ type MacAppBundleInfo struct {
 	DisplayName  string
 }
 
-var (
-	macAppHookMu    sync.RWMutex
-	macAppProbeHook func(userHome string, opts MacAppMatchOptions) (MacAppBundleInfo, bool)
-)
-
-// SetMacAppProbeHookForTest installs a test seam for macOS .app probing and returns a restore func.
-func SetMacAppProbeHookForTest(fn func(userHome string, opts MacAppMatchOptions) (MacAppBundleInfo, bool)) func() {
-	macAppHookMu.Lock()
-	prev := macAppProbeHook
-	macAppProbeHook = fn
-	macAppHookMu.Unlock()
-	return func() {
-		macAppHookMu.Lock()
-		macAppProbeHook = prev
-		macAppHookMu.Unlock()
-	}
-}
-
 // MacAppSearchDirs returns the ordered, deduplicated directories searched for macOS .app bundles:
 // user-scoped ~/Applications first, then the system Applications directory (or EnvMacOSAppsDir).
 func MacAppSearchDirs(userHome, systemAppsOverride string) []string {
@@ -124,12 +105,6 @@ func MacAppSearchDirs(userHome, systemAppsOverride string) []string {
 // It scans ~/Applications then /Applications (or AGENT_ONBOARD_MACOS_APPS_DIR) for opts.AppNames,
 // accepting ONLY bundles matching opts.MatchesBundleID.
 func ProbeMacApp(userHome string, opts MacAppMatchOptions) (MacAppBundleInfo, bool) {
-	macAppHookMu.RLock()
-	hook := macAppProbeHook
-	macAppHookMu.RUnlock()
-	if hook != nil {
-		return hook(userHome, opts)
-	}
 	return ProbeMacAppInDirs(MacAppSearchDirs(userHome, ""), opts)
 }
 

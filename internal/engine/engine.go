@@ -578,10 +578,6 @@ func (e *Engine) ProbeComponent(ctx context.Context, id string) ComponentProbeRe
 	_ = e.ensureDefaults()
 	return e.inspectRunner().ProbeComponent(ctx, id)
 }
-func (e *Engine) InstalledTargetGroupsFast(ctx context.Context) []string {
-	_ = e.ensureDefaults()
-	return e.inspectRunner().InstalledTargetGroupsFast(ctx)
-}
 func (e *Engine) InspectDevice(ctx context.Context) (*DeviceSummary, error) {
 	return e.InspectDeviceWithOptions(ctx, InspectOptions{})
 }

@@ -223,11 +223,6 @@ type ComponentUpdateInfo struct {
 	UpdateFailed    bool   `json:"update_failed"`
 }
 
-// InspectDevice performs a fast, strictly read-only inspection without remote update queries.
-func (r *Runner) InspectDevice(ctx context.Context) (*DeviceSummary, error) {
-	return r.InspectDeviceWithOptions(ctx, InspectOptions{})
-}
-
 func (r *Runner) readConfigSnapshot(home string, writer config.Writer) *agent.ConfigSnapshot {
 	snap := &agent.ConfigSnapshot{ConfigDir: home}
 	if writer == nil {

@@ -3,7 +3,6 @@ package install
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -98,17 +97,10 @@ func extractFirstSemVer(raw string) string {
 	return ""
 }
 
-// DetectGitBashIn probes for Git Bash on Windows, also checking managed PortableGit under
-// <appHome>/runtimes/git while rejecting Windows' built-in System32\bash.exe WSL launcher shim.
-func DetectGitBashIn(appHome string, lookPath func(string) (string, error)) (string, bool) {
-	if lookPath == nil {
-		lookPath = exec.LookPath
-	}
-	return detectGitBashInWith(appHome, os.Getenv, lookPath, os.Stat)
-}
-
-// DetectGitBashWithEnv is like DetectGitBashIn with an injectable env lookup; a nil lookPath
-// skips PATH lookup and probes only CLAUDE_CODE_GIT_BASH_PATH, appHome, and standard system Git directories.
+// DetectGitBashWithEnv probes for Git Bash on Windows with an injectable env lookup, also checking
+// managed PortableGit under <appHome>/runtimes/git while rejecting Windows' built-in System32\bash.exe
+// WSL launcher shim; a nil lookPath skips PATH lookup and probes only CLAUDE_CODE_GIT_BASH_PATH,
+// appHome, and standard system Git directories.
 func DetectGitBashWithEnv(appHome string, getenv func(string) string, lookPath func(string) (string, error)) (string, bool) {
 	if getenv == nil {
 		getenv = os.Getenv

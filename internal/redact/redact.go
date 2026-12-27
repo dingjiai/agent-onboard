@@ -533,17 +533,6 @@ func scrubJSONValue(v any, transform func(string) string, secrets ...string) any
 	}
 }
 
-func ScrubJSONLLine(line []byte, transform func(string) string, secrets ...string) []byte {
-	if out, ok, err := ScrubJSONWithTransform(line, false, transform, secrets...); err == nil && ok {
-		return out
-	}
-	s := ScrubText(string(line), secrets...)
-	if transform != nil {
-		s = transform(s)
-	}
-	return []byte(s)
-}
-
 func SanitizeRequestID(raw string, secrets ...string) string {
 	var b strings.Builder
 	for i := 0; i < len(raw); i++ {
