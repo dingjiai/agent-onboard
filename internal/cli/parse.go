@@ -537,6 +537,8 @@ var forbiddenSecretFlags = map[string]struct{}{
 	"api-secret": {}, "api_secret": {},
 	"openai-api-key": {}, "openai_api_key": {},
 	"anthropic-api-key": {}, "anthropic_api_key": {},
+	"gemini-api-key": {}, "gemini_api_key": {},
+	"agy-llm-gateway-api-key": {}, "agy_llm_gateway_api_key": {},
 }
 
 func isForbiddenSecretFlagToken(arg string) bool {

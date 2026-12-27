@@ -14,11 +14,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
@@ -2765,5 +2767,24 @@ func TestRunBoundedVersionProbeForwardsExtraEnvWhenRunnerNil(t *testing.T) {
 	}
 	if out != "forwarded-ok" {
 		t.Fatalf("runBoundedVersionProbe out = %q, want %q", out, "forwarded-ok")
+	}
+}
+
+func TestDefaultMirrorBaseConstantsBelongToCatalogPools(t *testing.T) {
+	checks := []struct {
+		name string
+		base string
+		pool []string
+	}{
+		{"DefaultNpmRegistry", DefaultNpmRegistry, catalog.DefaultNpmRegistries},
+		{"DefaultNodeMirrorBase", DefaultNodeMirrorBase, catalog.DefaultNodeMirrors},
+		{"DefaultGitMirrorBase", DefaultGitMirrorBase, catalog.DefaultGitMirrors},
+		{"DefaultPwshMirrorBase", DefaultPwshMirrorBase, catalog.DefaultPwshMirrors},
+		{"DefaultAntigravityManifestBase", DefaultAntigravityManifestBase, catalog.DefaultAntigravityMirrors},
+	}
+	for _, tc := range checks {
+		if !slices.Contains(tc.pool, tc.base) {
+			t.Errorf("%s (%q) is not present in catalog pool %v", tc.name, tc.base, tc.pool)
+		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/redact"
@@ -33,21 +34,21 @@ var ProtocolMeta = map[Protocol]ProtocolSpec{
 	ProtocolOpenAIResponses: {
 		Protocol:        ProtocolOpenAIResponses,
 		DisplayName:     "OpenAI Responses API (/v1/responses)",
-		DefaultModel:    "gpt-6.2-sol",
+		DefaultModel:    catalog.DefaultCodexModel,
 		VerifyPath:      "/responses",
 		ModelsProbePath: "/models",
 	},
 	ProtocolAnthropicMessages: {
 		Protocol:        ProtocolAnthropicMessages,
 		DisplayName:     "Anthropic Messages API (/v1/messages)",
-		DefaultModel:    "claude-sonnet-5-5",
+		DefaultModel:    catalog.DefaultClaudeModel,
 		VerifyPath:      "/v1/messages",
 		ModelsProbePath: "/v1/models",
 	},
 	ProtocolGeminiGenerateContent: {
 		Protocol:        ProtocolGeminiGenerateContent,
 		DisplayName:     "Google Gemini API (/v1beta)",
-		DefaultModel:    "gemini-4-hydrogen",
+		DefaultModel:    catalog.DefaultAntigravityModel,
 		VerifyPath:      "/v1beta/models/{model}:generateContent",
 		ModelsProbePath: "/v1beta/models",
 	},

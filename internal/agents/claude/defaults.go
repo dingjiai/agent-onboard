@@ -16,7 +16,7 @@ const (
 	BinaryName    = catalog.ClaudeCLIBinary
 	NpmPackage    = catalog.ClaudeCLINpmPackage
 	ManagedSubdir = catalog.ClaudeCLIManagedSubdir
-	FallbackModel = "claude-sonnet-5-5"
+	FallbackModel = catalog.DefaultClaudeModel
 
 	settingsFileName    = "settings.json"
 	stateFileName       = ".claude.json"

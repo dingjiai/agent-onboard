@@ -68,6 +68,11 @@ const (
 	ClaudeCLIBinary        = "claude"
 	ClaudeCLINpmPackage    = "@anthropic-ai/claude-code"
 	ClaudeCLIManagedSubdir = "agents/claude-cli/npm"
+
+	// Conservative fallback/probe model IDs shared by protocol probes and agent adapters.
+	DefaultCodexModel       = "gpt-6.2-sol"
+	DefaultClaudeModel      = "claude-sonnet-5-5"
+	DefaultAntigravityModel = "gemini-4-hydrogen"
 )
 
 // Verified pinned release constants for deterministic, zero-metadata-dependency installs.

@@ -126,6 +126,10 @@ func TestCLIRejectsPlaintextAPIKeyFlag(t *testing.T) {
 		{"configure", "--api-secret=" + rawKeySecret},
 		{"configure", "--bearer-token=" + rawKeySecret},
 		{"configure", "--password=" + rawKeySecret},
+		{"configure", "--gemini-api-key=" + rawKeySecret},
+		{"configure", "--gemini_api_key", rawKeySecret},
+		{"configure", "--agy-llm-gateway-api-key=" + rawKeySecret},
+		{"configure", "--agy_llm_gateway_api_key", rawKeySecret},
 		{"--apikey=" + rawKeySecret},
 	}
 	for _, args := range cases {
