@@ -70,11 +70,13 @@ function Build-BenchBinaries {
         $env:GOARCH = $origArch
     }
 
-    # Sync runner scripts into payload/scripts
+    Write-Host "Binaries built in $payloadDir"
+}
+
+function Sync-BenchScripts {
     $dstScripts = Join-Path $payloadDir 'scripts'
     if (Test-Path -LiteralPath $dstScripts) { Remove-Item -LiteralPath $dstScripts -Recurse -Force }
     Copy-Item -LiteralPath (Join-Path $benchRoot 'scripts') -Destination $dstScripts -Recurse -Force
-    Write-Host "Binaries & payload ready in $payloadDir"
 }
 
 function Stop-WindowsSandboxCleanly {
@@ -292,6 +294,7 @@ foreach ($f in $Furnaces) {
 if (-not $SkipBuild) {
     Build-BenchBinaries
 }
+Sync-BenchScripts
 
 $totalSw = [System.Diagnostics.Stopwatch]::StartNew()
 foreach ($f in $furnaceList) {

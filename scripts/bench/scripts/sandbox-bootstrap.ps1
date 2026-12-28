@@ -16,6 +16,22 @@ try {
 } catch {}
 
 try {
+    # Windows Sandbox on Win11 24H2/25H2 can flip Smart App Control from Evaluation (2)
+    # to Enforced (1) once its base-image OOBE timer expires, blocking all unsigned
+    # locally-built bench binaries. Disable SAC strictly inside the disposable sandbox.
+    if ($env:USERNAME -eq 'WDAGUtilityAccount') {
+        $ciPolicyPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy'
+        $curSac = (Get-ItemProperty -Path $ciPolicyPath -Name 'VerifiedAndReputablePolicyState' -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState
+        if ($null -ne $curSac -and $curSac -ne 0) {
+            Write-Host "Disabling Smart App Control inside disposable Windows Sandbox (was state=$curSac)..."
+            Set-ItemProperty -Path $ciPolicyPath -Name 'VerifiedAndReputablePolicyState' -Value 0 -Type DWord -Force
+            $ciTool = 'C:\Windows\System32\CiTool.exe'
+            if (Test-Path -LiteralPath $ciTool) {
+                & $ciTool --refresh --json 2>&1 | Out-Null
+            }
+        }
+    }
+
     . (Join-Path $InDir 'scripts\common.ps1')
     Initialize-BenchContext -Furnace $Furnace -InDir $InDir -OutDir $OutDir -Profile $Profile
 
