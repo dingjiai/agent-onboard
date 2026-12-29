@@ -256,6 +256,8 @@ func gemini4CodenameBonus(lower string) (int, bool) {
 			return 60, true
 		case "carbon":
 			return 55, true
+		case "helium":
+			return 50, true
 		case "hydrogen":
 			return 45, true
 		case "argon":

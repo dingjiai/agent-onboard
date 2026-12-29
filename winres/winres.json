@@ -11,7 +11,7 @@
           "name": "DingJiaAI.agent-onboard",
           "version": "0.1.13.0"
         },
-        "description": "agent-onboard — One-command AI coding agent onboarding tool (Codex CLI & Claude Code)",
+        "description": "agent-onboard - AI coding agent installer and verifier (Codex, Claude Code & Antigravity)",
         "minimum-os": "win10",
         "execution-level": "as invoker",
         "ui-access": false,
@@ -38,9 +38,9 @@
         },
         "info": {
           "0409": {
-            "Comments": "Open-source single-binary AI coding agent onboarding tool for Codex CLI & Claude Code (MIT License)",
+            "Comments": "Open-source single-binary AI coding agent workbench for Codex, Claude Code & Antigravity (MIT License)",
             "CompanyName": "DingJiaAI",
-            "FileDescription": "agent-onboard — AI Coding Agent Onboarding Tool (Codex CLI & Claude Code)",
+            "FileDescription": "agent-onboard - AI Coding Agent Workbench (Codex, Claude Code & Antigravity)",
             "FileVersion": "0.1.13.0",
             "InternalName": "agent-onboard",
             "LegalCopyright": "Copyright (c) 2026 DingJiaAI (MIT License)",

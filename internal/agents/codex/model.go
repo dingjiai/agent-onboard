@@ -38,27 +38,32 @@ func isLightweightModelVariant(name string) bool {
 	return strings.Contains(name, "mini") ||
 		strings.Contains(name, "nano") ||
 		strings.Contains(name, "lite") ||
-		strings.Contains(name, "haiku")
+		strings.Contains(name, "haiku") ||
+		strings.Contains(name, "luna")
 }
 
 func isOpenAICodexSlug(name string) bool {
 	return strings.HasPrefix(name, "codex-") || (strings.HasPrefix(name, "gpt-") && strings.Contains(name, "codex"))
 }
 
+func isLegacyGPT3Or4Slug(name string) bool {
+	return strings.HasPrefix(name, "gpt-4") || strings.HasPrefix(name, "gpt-3")
+}
+
 func codexModelTier(lower string, major, minor, _ int) int {
 	name := stripModelVendorPrefix(lower)
 	switch {
-	case strings.HasPrefix(name, "gpt-") && !strings.Contains(name, "codex") && !strings.Contains(name, "mini") && !strings.Contains(name, "nano") && (major > 5 || (major == 5 && minor >= 4)):
-		// From gpt-5.4 onward, OpenAI unified Codex onto the flagship gpt-5.4+ slug;
-		// prefer it over third-party *-codex aliases that lack built-in Codex CLI metadata.
+	case strings.HasPrefix(name, "gpt-") && !isLegacyGPT3Or4Slug(name) && !strings.Contains(name, "codex") && !isLightweightModelVariant(name) && (major > 5 || (major == 5 && minor >= 4)):
+		// From gpt-5.4 onward, OpenAI unified Codex onto the flagship gpt-5.4+/gpt-6.x slugs;
+		// prefer them over third-party *-codex aliases that lack built-in Codex CLI metadata.
 		return 45
-	case isOpenAICodexSlug(name) && !strings.Contains(name, "mini"):
+	case isOpenAICodexSlug(name) && !isLightweightModelVariant(name):
 		return 40
 	case isOpenAICodexSlug(name):
 		return 35
-	case strings.HasPrefix(name, "gpt-5") && !strings.Contains(name, "mini") && !strings.Contains(name, "nano"):
+	case strings.HasPrefix(name, "gpt-5") && !isLightweightModelVariant(name):
 		return 30
-	case strings.HasPrefix(name, "gpt-5"):
+	case strings.HasPrefix(name, "gpt-") && !isLegacyGPT3Or4Slug(name) && major >= 5:
 		return 25
 	case isThirdPartyCodingModel(name) && !isLightweightModelVariant(name):
 		return 24

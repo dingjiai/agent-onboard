@@ -32,9 +32,37 @@ func TestSelectDefaultCodexModel(t *testing.T) {
 }
 
 func TestCodexModelTierVendorPrefixAndThirdPartyRanking(t *testing.T) {
-	// Vendor-prefixed OpenAI flagship beats codex aliases.
-	if got := SelectDefaultCodexModel([]string{"gpt-5.4-codex", "openai/gpt-6.3-astra"}); got != "openai/gpt-6.3-astra" {
+	// Vendor-prefixed OpenAI flagship beats codex aliases and lightweight gpt-6-luna.
+	if got := SelectDefaultCodexModel([]string{"gpt-6-luna", "gpt-5.4-codex", "openai/gpt-6.3-astra"}); got != "openai/gpt-6.3-astra" {
 		t.Fatalf("got %q, want openai/gpt-6.3-astra", got)
+	}
+	// Lightweight GPT-6 variants (gpt-6-luna, gpt-6.2-mini) must not outrank full gpt-5.4/codex flagships,
+	// while still beating third-party models on mixed relays.
+	if got := SelectDefaultCodexModel([]string{"gpt-6-luna", "gpt-6.2-mini", "gpt-5.4"}); got != "gpt-5.4" {
+		t.Fatalf("got %q, want gpt-5.4", got)
+	}
+	if got := SelectDefaultCodexModel([]string{"deepseek/deepseek-v4-pro", "gpt-6-luna"}); got != "gpt-6-luna" {
+		t.Fatalf("got %q, want gpt-6-luna", got)
+	}
+	if got := SelectDefaultCodexModel([]string{"deepseek/deepseek-v4-pro", "gpt-6.2-mini"}); got != "gpt-6.2-mini" {
+		t.Fatalf("got %q, want gpt-6.2-mini", got)
+	}
+	// Lightweight Codex slugs (including vendor-prefixed luna/nano) must not outrank full Codex models.
+	if got := SelectDefaultCodexModel([]string{"gpt-6-luna-codex", "openai/codex-gpt-6-luna", "gpt-5.4-codex"}); got != "gpt-5.4-codex" {
+		t.Fatalf("got %q, want gpt-5.4-codex", got)
+	}
+	// Dated snapshots (YYYY-MM-DD) and Azure gpt-35 slugs must never leak month/day or 35 into GPT-5+/6 tiers.
+	if got := SelectDefaultCodexModel([]string{"gpt-4o-2024-11-20", "gpt-4o-mini-2024-07-18", "gpt-35-turbo", "gpt-6.2-sol"}); got != "gpt-6.2-sol" {
+		t.Fatalf("got %q, want gpt-6.2-sol", got)
+	}
+	if got := SelectDefaultCodexModel([]string{"gpt-4o-mini-2024-07-18", "deepseek/deepseek-v4-pro"}); got != "deepseek/deepseek-v4-pro" {
+		t.Fatalf("got %q, want deepseek/deepseek-v4-pro", got)
+	}
+	if got := SelectDefaultCodexModel([]string{"gpt-5-2025-08-07", "gpt-5.4"}); got != "gpt-5.4" {
+		t.Fatalf("got %q, want gpt-5.4", got)
+	}
+	if got := SelectDefaultCodexModel([]string{"gpt-5-codex-2025-09-01", "gpt-5.4-codex"}); got != "gpt-5.4-codex" {
+		t.Fatalf("got %q, want gpt-5.4-codex", got)
 	}
 	// gpt-5-mini (tier 25) must stay above third-party models (tier 24) on mixed relays.
 	if got := SelectDefaultCodexModel([]string{"deepseek/deepseek-v4-pro", "gpt-5-mini", "claude-sonnet-4-5"}); got != "gpt-5-mini" {

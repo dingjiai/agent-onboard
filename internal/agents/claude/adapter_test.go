@@ -121,9 +121,15 @@ func TestSelectDefaultClaudeModelAndAdapterSelectModel(t *testing.T) {
 			wantFallback: false,
 		},
 		{
-			name:         "prefers future sonnet 4.6 and 5 over 4.5 and 3.7",
-			models:       []string{"claude-3-7-sonnet-20250219", "claude-sonnet-4-5-20250929", "claude-4.6-sonnet", "claude-sonnet-5"},
-			wantModel:    "claude-sonnet-5",
+			name:         "prefers future sonnet 4.6 and 5.x over opus 5.x, fable 5.x, and 3.7",
+			models:       []string{"claude-3-7-sonnet-20250219", "claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-4-5-20250929", "claude-4.6-sonnet", "claude-sonnet-5", "claude-sonnet-5-6"},
+			wantModel:    "claude-sonnet-5-6",
+			wantFallback: false,
+		},
+		{
+			name:         "prefers claude-fable-5 over legacy claude-3-7-sonnet",
+			models:       []string{"claude-3-7-sonnet-20250219", "claude-fable-5-2"},
+			wantModel:    "claude-fable-5-2",
 			wantFallback: false,
 		},
 		{

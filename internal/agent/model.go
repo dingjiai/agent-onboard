@@ -24,8 +24,35 @@ func IsNonCodingModel(lower string) bool {
 	return false
 }
 
+func isAllASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseThreeTokenDate(yTok, mTok, dTok string) (int, bool) {
+	if len(yTok) != 4 || len(mTok) != 2 || len(dTok) != 2 ||
+		!isAllASCIIDigits(yTok) || !isAllASCIIDigits(mTok) || !isAllASCIIDigits(dTok) {
+		return 0, false
+	}
+	y, _ := strconv.Atoi(yTok)
+	m, _ := strconv.Atoi(mTok)
+	d, _ := strconv.Atoi(dTok)
+	if y < 2020 || y > 2099 || m < 1 || m > 12 || d < 1 || d > 31 {
+		return 0, false
+	}
+	return y*10000 + m*100 + d, true
+}
+
 // ParseModelVersion extracts (major, minor, date) version numbers from a lowercased model ID.
-// Provider prefixes (e.g. "anthropic/") are ignored; 8-digit dates (>= 20200000) populate date,
+// Provider prefixes (e.g. "anthropic/") are ignored; 8-digit dates (>= 20200000) and hyphenated
+// YYYY-MM-DD dates populate date without leaking month/day digits into (major, minor),
 // and the "latest" token maps to date 99999999 when no explicit date is present.
 func ParseModelVersion(lower string) (major, minor, date int) {
 	name := lower
@@ -38,10 +65,20 @@ func ParseModelVersion(lower string) (major, minor, date int) {
 
 	hasLatest := false
 	var nums []int
-	for _, tok := range tokens {
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
 		if tok == "latest" {
 			hasLatest = true
 			continue
+		}
+		if i+2 < len(tokens) {
+			if ymd, ok := parseThreeTokenDate(tok, tokens[i+1], tokens[i+2]); ok {
+				if ymd > date {
+					date = ymd
+				}
+				i += 2
+				continue
+			}
 		}
 		trimmed := strings.TrimLeftFunc(tok, unicode.IsLetter)
 		if trimmed == "" {

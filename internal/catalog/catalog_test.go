@@ -24,7 +24,7 @@ func TestGlobalCatalogAndRecipesIntegrity(t *testing.T) {
 	}
 
 	node, ok := GetComponent(ComponentNode)
-	if !ok || node.PinnedVersion != "26.15.0" || !node.StripTopDir {
+	if !ok || node.PinnedVersion != "26.15.1" || !node.StripTopDir {
 		t.Fatalf("unexpected node spec: %+v", node)
 	}
 

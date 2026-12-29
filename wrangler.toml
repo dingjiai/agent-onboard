@@ -5,7 +5,7 @@
 
 name = "agent-onboard-edge"
 main = "web/worker.js"
-compatibility_date = "2026-12-01"
+compatibility_date = "2026-12-17"
 workers_dev = false
 
 # Bind to Worker route get.dingjiai.com/* (matching live Cloudflare zone routing).

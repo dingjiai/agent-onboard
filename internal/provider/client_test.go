@@ -36,7 +36,7 @@ func TestNormalizeBaseURLCandidatesAndTransportClassification(t *testing.T) {
 
 	for proto, want := range map[Protocol]string{
 		ProtocolOpenAIResponses:       "gpt-6.2-sol",
-		ProtocolAnthropicMessages:     "claude-sonnet-5-5",
+		ProtocolAnthropicMessages:     "claude-sonnet-5-6",
 		ProtocolGeminiGenerateContent: "gemini-4-hydrogen",
 	} {
 		if got := ProtocolMeta[proto].DefaultModel; got != want {

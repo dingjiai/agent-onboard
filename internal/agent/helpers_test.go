@@ -83,3 +83,28 @@ func TestIsNonCodingModel(t *testing.T) {
 		}
 	}
 }
+
+func TestParseModelVersionHyphenatedAndCompactDates(t *testing.T) {
+	tests := []struct {
+		id        string
+		wantMajor int
+		wantMinor int
+		wantDate  int
+	}{
+		{"gpt-4o-mini-2024-07-18", 0, 0, 20240718},
+		{"gpt-4o-2024-11-20", 0, 0, 20241120},
+		{"gpt-5-2025-08-07", 5, 0, 20250807},
+		{"gpt-5-codex-2025-09-01", 5, 0, 20250901},
+		{"openai/gpt-6.2-sol", 6, 2, 0},
+		{"anthropic/claude-sonnet-4-5-20250929", 4, 5, 20250929},
+		{"claude-3-5-sonnet-latest", 3, 5, 99999999},
+		{"custom-2025-v1-02", 1, 2, 0},
+	}
+	for _, tc := range tests {
+		maj, min, dt := ParseModelVersion(tc.id)
+		if maj != tc.wantMajor || min != tc.wantMinor || dt != tc.wantDate {
+			t.Fatalf("ParseModelVersion(%q) = (%d, %d, %d), want (%d, %d, %d)",
+				tc.id, maj, min, dt, tc.wantMajor, tc.wantMinor, tc.wantDate)
+		}
+	}
+}

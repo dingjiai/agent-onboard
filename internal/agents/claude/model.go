@@ -7,7 +7,7 @@ import (
 )
 
 // SelectDefaultClaudeModel chooses the best coding model from a list of model IDs:
-//  1. Native/relay Claude non-Haiku models: claude-sonnet-4+/5+ > claude-opus-4+/5+ > claude-3-7-sonnet > claude-3-5-sonnet > other claude-*
+//  1. Native/relay Claude non-Haiku models: claude-sonnet-4+/5+ > claude-opus-4+/5+ > claude-fable-5+ > claude-3-7-sonnet > claude-3-5-sonnet > other claude-*
 //  2. Domestic Anthropic-compatible coding models (when no claude-* exists):
 //     glm-5/glm-4 > deepseek-chat/v3/coder > kimi-k2/moonshot > qwen3-coder/qwen-coder/qwen-max > minimax
 //  3. Gemini chat models: pro > flash > other gemini > flash-lite/lite (stable > preview/exp)
@@ -54,7 +54,7 @@ func claudeDefaultModelTier(lower string, major, minor, _ int) int {
 func claudeCatalogModelTier(lower string, major, minor, _ int) int {
 	name := stripClaudeVendorPrefix(lower)
 	if isOpenAIFamilyModel(name) {
-		if strings.Contains(name, "mini") || strings.Contains(name, "nano") || strings.Contains(name, "lite") {
+		if strings.Contains(name, "mini") || strings.Contains(name, "nano") || strings.Contains(name, "lite") || strings.Contains(name, "luna") {
 			return 6
 		}
 		return 8
@@ -82,6 +82,11 @@ func claudeSharedModelTier(name string, major, minor int) int {
 		case strings.Contains(name, "opus"):
 			if major >= 4 {
 				return 85
+			}
+			return 55
+		case strings.Contains(name, "fable"):
+			if major >= 5 {
+				return 82
 			}
 			return 55
 		default:

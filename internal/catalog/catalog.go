@@ -71,13 +71,13 @@ const (
 
 	// Conservative fallback/probe model IDs shared by protocol probes and agent adapters.
 	DefaultCodexModel       = "gpt-6.2-sol"
-	DefaultClaudeModel      = "claude-sonnet-5-5"
+	DefaultClaudeModel      = "claude-sonnet-5-6"
 	DefaultAntigravityModel = "gemini-4-hydrogen"
 )
 
 // Verified pinned release constants for deterministic, zero-metadata-dependency installs.
 const (
-	PinnedNodeLTSBaseline = "26.15.0"
+	PinnedNodeLTSBaseline = "26.15.1"
 
 	PinnedGitTag         = "v2.56.1.windows.2"
 	PinnedGitVersion     = "2.56.1.2"

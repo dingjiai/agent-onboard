@@ -179,7 +179,7 @@ jobs:
 
       - name: Submit signing request to SignPath Foundation
         if: steps.release_meta.outputs.should_sign == 'true'
-        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
@@ -541,7 +541,7 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.R2_ACCOUNT_ID }}
-          wranglerVersion: '4.173.1'
+          wranglerVersion: '4.177.0'
           packageManager: npm
           command: deploy
 
