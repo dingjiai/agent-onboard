@@ -27,12 +27,11 @@
       <sub><b>Windows 图形工作台</b>（桌面 App / CLI 切换 · 官方与 API Key 双轨）</sub>
     </td>
     <td align="center" width="56%">
-      <img src=".github/assets/cli-menu.png" alt="agent-onboard 跨平台终端交互菜单预览" width="430"><br>
+      <img src=".github/assets/cli-menu.png" alt="agent-onboard 跨平台终端交互菜单预览" width="440"><br>
       <sub><b>跨平台终端菜单</b>（Windows / macOS / Linux · 免 root 一行启动）</sub>
     </td>
   </tr>
 </table>
-<p align="center"><sub>预览界面基于合成脱敏演示数据渲染，不含真实路径、域名或密钥。</sub></p>
 
 ---
 

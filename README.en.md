@@ -27,12 +27,11 @@ It requires **no WSL, no admin rights, and no pre-installed Node.js**, with buil
       <sub><b>Windows GUI Workbench</b> (Desktop App / CLI toggle · Official OAuth &amp; API Key)</sub>
     </td>
     <td align="center" width="56%">
-      <img src=".github/assets/cli-menu.png" alt="agent-onboard cross-platform terminal menu preview" width="430"><br>
+      <img src=".github/assets/cli-menu.png" alt="agent-onboard cross-platform terminal menu preview" width="440"><br>
       <sub><b>Cross-Platform CLI Menu</b> (Windows / macOS / Linux · rootless one-liner)</sub>
     </td>
   </tr>
 </table>
-<p align="center"><sub>Previews are rendered with synthetic redacted demo data (no real paths, domains, or keys).</sub></p>
 
 ---
 
