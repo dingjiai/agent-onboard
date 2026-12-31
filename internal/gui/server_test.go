@@ -1892,7 +1892,7 @@ func TestGUIUpdateEndpointSelfUpdateOnly(t *testing.T) {
 				}
 				return detect.AppxPackageInfo{}, false
 			},
-			CodexAppInstallerFn: func(context.Context) (string, string, error) {
+			StoreAppInstallerFn: func(context.Context, string) (string, string, error) {
 				appInstallCalled = true
 				return string(msstore.ChannelOpenAICDN), "should not run", nil
 			},
@@ -3965,13 +3965,13 @@ func TestGUIPolishAssetContracts(t *testing.T) {
 		t.Fatalf("#btnClose must use an inline monochrome SVG")
 	}
 
-	// 7. isUNCOrDevicePath rejects forward-slash and mixed NT device prefixes as well as UNC.
+	// 7. fsutil.IsUNCOrDevicePath rejects forward-slash and mixed NT device prefixes as well as UNC.
 	for _, p := range []string{`\\server\share`, `//server/share`, `\??\C:\Windows`, `/??/C:/Windows`, `\??/C:/Windows`, `/??\C:\Windows`} {
-		if !isUNCOrDevicePath(p) {
-			t.Fatalf("expected isUNCOrDevicePath(%q) = true", p)
+		if !fsutil.IsUNCOrDevicePath(p) {
+			t.Fatalf("expected fsutil.IsUNCOrDevicePath(%q) = true", p)
 		}
 	}
-	if isUNCOrDevicePath(`C:\Users\demo`) {
+	if fsutil.IsUNCOrDevicePath(`C:\Users\demo`) {
 		t.Fatal("expected normal local path not treated as UNC/device path")
 	}
 

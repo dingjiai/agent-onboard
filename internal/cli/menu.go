@@ -13,7 +13,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
-	"github.com/dingjiai/agent-onboard/internal/inspect"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -375,7 +374,7 @@ func inspectCitizenWithUpdates(ctx context.Context, eng *engine.Engine, targetID
 		return summary, engine.TargetStatus{}, false, nil
 	}
 
-	subset := make(map[string]inspect.ComponentStatus)
+	subset := make(map[string]engine.ComponentStatus)
 	addComp := func(id string) {
 		if c, exists := summary.Components[id]; exists && c.Installed && c.DynamicRemote {
 			subset[id] = c
@@ -390,7 +389,7 @@ func inspectCitizenWithUpdates(ctx context.Context, eng *engine.Engine, targetID
 	}
 	if len(subset) > 0 {
 		updates := eng.CheckComponentUpdatesOnly(ctx, subset, "")
-		inspect.ApplyComponentUpdates(summary, updates)
+		engine.ApplyComponentUpdates(summary, updates)
 		tg, _ = findTargetInSummary(summary, targetID)
 	}
 	return summary, tg, true, nil

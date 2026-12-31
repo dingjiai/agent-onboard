@@ -49,6 +49,7 @@ type (
 	DoctorOptions           = inspect.DoctorOptions
 	InspectOptions          = inspect.InspectOptions
 	ComponentProbeResult    = inspect.ComponentProbeResult
+	ComponentStatus         = inspect.ComponentStatus
 	ComponentDepStatus      = inspect.ComponentDepStatus
 	RegistryConflictItem    = inspect.RegistryConflictItem
 	TargetStatus            = inspect.TargetStatus
@@ -83,11 +84,16 @@ type UninstallOptions struct {
 }
 
 // ComponentStatusProbe extracts the copy-identity probe fields from an inspected ComponentStatus.
-func ComponentStatusProbe(c inspect.ComponentStatus) ComponentProbe {
+func ComponentStatusProbe(c ComponentStatus) ComponentProbe {
 	return ComponentProbe{
 		Installed: c.Installed, Managed: c.Managed, Version: c.Version,
 		Location: c.Location, PackageFullName: c.PackageFullName, BundleVersion: c.BundleVersion,
 	}
+}
+
+// ApplyComponentUpdates merges remote component version updates into a local DeviceSummary in memory.
+func ApplyComponentUpdates(summary *DeviceSummary, updates map[string]ComponentUpdateInfo) {
+	inspect.ApplyComponentUpdates(summary, updates)
 }
 
 // Engine is the thin top-level coordinator composing inspect, setup, cfgflow, netprobe, and launch.
@@ -128,7 +134,6 @@ type Engine struct {
 	WorkspacePaths       *WorkspacePathHooks
 	ConfigWriterFn       func(home string) config.Writer
 	DeferredSelfDeleteFn func(exePath, binDir, appHome string) error
-	CodexAppInstallerFn  func(ctx context.Context) (channel string, detail string, err error)
 	StoreAppInstallerFn  func(ctx context.Context, componentID string) (channel string, detail string, err error)
 	DetectAppxFn         func(ctx context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool)
 
@@ -516,7 +521,7 @@ func (e *Engine) setupRunner() *setup.Runner {
 		AllowLoopbackHTTP: e.AllowLoopbackHTTP, TargetOS: e.resolvedTargetOS(), TargetArch: e.resolvedTargetArch(),
 		PathStore: e.PathStore, MachinePathStore: e.MachinePathStore, CmdRunner: e.Runner, GitExtractFn: e.GitExtractFn,
 		DetectOpts: e.DetectOpts, ProxyOverride: e.ProxyOverride, LookupEnvFn: e.LookupEnvFn, UserHomeDirFn: homeFn, NowFn: e.NowFn, ExePathFn: e.ExePathFn,
-		DeferredSelfDeleteFn: e.DeferredSelfDeleteFn, CodexAppInstallerFn: e.CodexAppInstallerFn, StoreAppInstallerFn: e.StoreAppInstallerFn,
+		DeferredSelfDeleteFn: e.DeferredSelfDeleteFn, StoreAppInstallerFn: e.StoreAppInstallerFn,
 		WithLock: e.withInstanceLock, EmitProxyOnce: e.emitProxyNoticeOnce,
 		PreflightFn: func(ctx context.Context, id string, verbose bool) (*detect.Report, map[string]*agent.DetectResult, error) {
 			if verbose {
@@ -568,7 +573,7 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 	err = e.withDefaults(func() error { res, err = e.inspectRunner().InspectDeviceWithOptions(ctx, opts); return err })
 	return
 }
-func (e *Engine) CheckComponentUpdatesOnly(ctx context.Context, components map[string]inspect.ComponentStatus, detailID string) map[string]ComponentUpdateInfo {
+func (e *Engine) CheckComponentUpdatesOnly(ctx context.Context, components map[string]ComponentStatus, detailID string) map[string]ComponentUpdateInfo {
 	if err := e.ensureDefaults(); err != nil {
 		return map[string]ComponentUpdateInfo{}
 	}
@@ -825,12 +830,19 @@ func (e *Engine) IsDesktopAppRunning(ctx context.Context, targetID string) bool 
 // SetWorkspaceDir persists a custom CLI workspace directory in state.json (or clears it when dir is empty)
 // and returns the effective workspace directory along with whether a custom directory is active.
 func (e *Engine) SetWorkspaceDir(dir string) (string, bool, error) {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed != "" && fsutil.IsUNCOrDevicePath(trimmed) {
+		return "", false, &ui.UserError{
+			Title: i18n.T("不支持网络共享或设备路径（UNC）", "UNC or device paths are not supported"),
+			Cause: trimmed,
+			Fix:   []string{i18n.T("请选择一个本地磁盘上的已存在文件夹。", "Choose an existing folder on a local drive.")},
+		}
+	}
 	var (
 		effective string
 		custom    bool
 	)
 	err := e.withInstanceLock(func() error {
-		trimmed := strings.TrimSpace(dir)
 		clean := ""
 		if trimmed != "" {
 			abs, aErr := filepath.Abs(trimmed)

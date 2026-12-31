@@ -27,7 +27,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
-	"github.com/dingjiai/agent-onboard/internal/inspect"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/redact"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
@@ -1313,7 +1312,7 @@ func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 			target.RequiredDeps = slices.Clone(target.RequiredDeps)
 			versionView.Targets[i] = target
 		}
-		inspect.ApplyComponentUpdates(&versionView, updates)
+		engine.ApplyComponentUpdates(&versionView, updates)
 		states := make(map[string]string)
 		for _, target := range versionView.Targets {
 			states[target.TargetID] = target.EnvState
@@ -1325,7 +1324,7 @@ func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 		}
 		resp["updates"], resp["env_states"] = maps.Clone(updates), states
 	} else {
-		inspect.ApplyComponentUpdates(summary, s.updateCache)
+		engine.ApplyComponentUpdates(summary, s.updateCache)
 		resp["summary"], resp["busy"] = summary, s.opBusy.Load()
 	}
 	s.updateCacheMu.Unlock()
@@ -1385,7 +1384,7 @@ func (s *Server) handleNetCheck(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "netcheck": status})
 }
 
-func (s *Server) componentMatchesSnapshot(ctx context.Context, id string, item inspect.ComponentStatus) bool {
+func (s *Server) componentMatchesSnapshot(ctx context.Context, id string, item engine.ComponentStatus) bool {
 	current := s.eng.ProbeComponent(ctx, id)
 	return current.Installed == item.Installed &&
 		current.Managed == item.Managed &&
@@ -1402,19 +1401,19 @@ func (s *Server) snapshotForInventory(inventoryID uint64) (engine.DeviceSummary,
 		return engine.DeviceSummary{}, false
 	}
 	view := engine.DeviceSummary{Components: maps.Clone(s.updateBase.Components)}
-	inspect.ApplyComponentUpdates(&view, s.updateCache)
+	engine.ApplyComponentUpdates(&view, s.updateCache)
 	return view, true
 }
 
-func (s *Server) singleComponentSelection(ctx context.Context, componentID string, inventoryID uint64, allowTakeover bool) (inspect.ComponentStatus, bool) {
+func (s *Server) singleComponentSelection(ctx context.Context, componentID string, inventoryID uint64, allowTakeover bool) (engine.ComponentStatus, bool) {
 	cid := catalog.ResolveAlias(componentID)
 	view, ok := s.snapshotForInventory(inventoryID)
 	if !ok {
-		return inspect.ComponentStatus{}, false
+		return engine.ComponentStatus{}, false
 	}
 	item, ok := view.Components[cid]
 	if !ok || allowTakeover && (!item.Installed || item.Managed || item.Driver != string(catalog.DriverNpm)) {
-		return inspect.ComponentStatus{}, false
+		return engine.ComponentStatus{}, false
 	}
 	return item, s.componentMatchesSnapshot(ctx, cid, item)
 }
@@ -1477,7 +1476,7 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		var (
 			selected []string
-			item     inspect.ComponentStatus
+			item     engine.ComponentStatus
 		)
 		if !single {
 			selected = s.installSelection(r.Context(), req.TargetID, req.ComponentIDs, req.InventoryID)
@@ -1793,15 +1792,6 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func isUNCOrDevicePath(p string) bool {
-	s := strings.TrimSpace(p)
-	if len(s) < 2 {
-		return false
-	}
-	isSlash := func(b byte) bool { return b == '\\' || b == '/' }
-	return (isSlash(s[0]) && isSlash(s[1])) || (len(s) >= 4 && isSlash(s[0]) && s[1] == '?' && s[2] == '?' && isSlash(s[3]))
-}
-
 func (s *Server) handleWorkspaceDir(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Pick         bool   `json:"pick"`
@@ -1812,7 +1802,7 @@ func (s *Server) handleWorkspaceDir(w http.ResponseWriter, r *http.Request) {
 	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
-	if (!req.Reset && !req.Pick && isUNCOrDevicePath(req.WorkspaceDir)) || (req.Pick && isUNCOrDevicePath(req.InitialDir)) {
+	if (!req.Reset && !req.Pick && fsutil.IsUNCOrDevicePath(req.WorkspaceDir)) || (req.Pick && fsutil.IsUNCOrDevicePath(req.InitialDir)) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("不支持网络共享或设备路径（UNC）", "UNC or device paths are not supported")})
 		return
 	}
@@ -1834,7 +1824,7 @@ func (s *Server) handleWorkspaceDir(w http.ResponseWriter, r *http.Request) {
 			}
 			targetDir = picked
 		}
-		if isUNCOrDevicePath(targetDir) {
+		if fsutil.IsUNCOrDevicePath(targetDir) {
 			writeJSON(rw, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("不支持网络共享或设备路径（UNC）", "UNC or device paths are not supported")})
 			return
 		}

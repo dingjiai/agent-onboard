@@ -328,4 +328,11 @@ func TestWorkspaceDirPreviewMatchesLaunchAcrossModes(t *testing.T) {
 	desktopErr = os.ErrNotExist
 	wantHomeFallback := filepath.Join(userHome, DefaultWorkspaceFolderName)
 	assertPreviewMatchesLaunch("no-desktop-fallback", wantHomeFallback, false)
+
+	// 5. UNC and NT device paths must be rejected directly by SetWorkspaceDir before os.Stat.
+	for _, bad := range []string{`\\server\share`, `//server/share`, `\??\C:\Windows`, `/??/C:/Windows`, `\\?\` + customDir} {
+		if _, _, err := eng.SetWorkspaceDir(bad); err == nil || !strings.Contains(err.Error(), "UNC") {
+			t.Fatalf("SetWorkspaceDir(%q) = %v, want UNC/device rejection error", bad, err)
+		}
+	}
 }

@@ -842,3 +842,16 @@ func TestRemoveAllWithRetryContextRespectsTimeout(t *testing.T) {
 		}
 	}
 }
+
+func TestIsUNCOrDevicePath(t *testing.T) {
+	for _, p := range []string{`\\server\share`, `//server/share`, `\??\C:\Windows`, `/??/C:/Windows`, `\??/C:/Windows`, `/??\C:\Windows`, `  \\host\c$ `} {
+		if !IsUNCOrDevicePath(p) {
+			t.Fatalf("IsUNCOrDevicePath(%q) = false, want true", p)
+		}
+	}
+	for _, p := range []string{"", "   ", `C:\Users\demo`, `/Users/demo`, `relative/path`, `\` + "?"} {
+		if IsUNCOrDevicePath(p) {
+			t.Fatalf("IsUNCOrDevicePath(%q) = true, want false", p)
+		}
+	}
+}

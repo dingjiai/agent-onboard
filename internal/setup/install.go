@@ -71,7 +71,6 @@ type Runner struct {
 	NowFn                func() time.Time
 	ExePathFn            func() (string, error)
 	DeferredSelfDeleteFn func(exePath, binDir, appHome string) error
-	CodexAppInstallerFn  func(ctx context.Context) (channel string, detail string, err error)
 	StoreAppInstallerFn  func(ctx context.Context, componentID string) (channel string, detail string, err error)
 
 	// Narrow coordinator hooks (avoiding sibling package imports).

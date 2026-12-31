@@ -268,3 +268,14 @@ func evalStrictExistingPrefix(cleanPath string) (string, error) {
 		cur = parent
 	}
 }
+
+// IsUNCOrDevicePath reports whether p uses a UNC network share prefix (\\server\share
+// or //server/share) or a Windows NT device namespace prefix (\??\ or /??/).
+func IsUNCOrDevicePath(p string) bool {
+	s := strings.TrimSpace(p)
+	if len(s) < 2 {
+		return false
+	}
+	isSlash := func(b byte) bool { return b == '\\' || b == '/' }
+	return (isSlash(s[0]) && isSlash(s[1])) || (len(s) >= 4 && isSlash(s[0]) && s[1] == '?' && s[2] == '?' && isSlash(s[3]))
+}

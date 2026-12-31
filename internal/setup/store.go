@@ -40,16 +40,8 @@ func (r *Runner) installStoreAppComponent(ctx context.Context, componentID strin
 	}
 	wasExternal := beforePr.Installed && !beforePr.Managed
 
-	var customFn func(context.Context) (string, string, error)
 	if r.StoreAppInstallerFn != nil {
-		customFn = func(ctx context.Context) (string, string, error) {
-			return r.StoreAppInstallerFn(ctx, componentID)
-		}
-	} else if componentID == catalog.ComponentCodexApp && r.CodexAppInstallerFn != nil {
-		customFn = r.CodexAppInstallerFn
-	}
-	if customFn != nil {
-		channel, detail, err := customFn(ctx)
+		channel, detail, err := r.StoreAppInstallerFn(ctx, componentID)
 		if err != nil {
 			return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Channel: channel, Detail: err.Error()}, err
 		}
@@ -371,16 +363,7 @@ func (r *Runner) installMacAppComponent(ctx context.Context, componentID string)
 	targetArch := r.targetArch()
 	userHome := r.resolvedUserHome()
 
-	var customFn func(context.Context) (string, string, error)
-	if r.StoreAppInstallerFn != nil {
-		customFn = func(ctx context.Context) (string, string, error) {
-			return r.StoreAppInstallerFn(ctx, componentID)
-		}
-	} else if componentID == catalog.ComponentCodexApp && r.CodexAppInstallerFn != nil {
-		customFn = r.CodexAppInstallerFn
-	}
-
-	if customFn == nil && !spec.SupportsTarget(targetOS, targetArch) {
+	if r.StoreAppInstallerFn == nil && !spec.SupportsTarget(targetOS, targetArch) {
 		var err *ui.UserError
 		if r.isEmulatedArm64Mac(targetOS) {
 			err = &ui.UserError{
@@ -425,8 +408,8 @@ func (r *Runner) installMacAppComponent(ctx context.Context, componentID string)
 		return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Detail: err.Error()}, err
 	}
 
-	if customFn != nil {
-		channel, detail, err := customFn(ctx)
+	if r.StoreAppInstallerFn != nil {
+		channel, detail, err := r.StoreAppInstallerFn(ctx, componentID)
 		if err != nil {
 			return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Channel: channel, Detail: err.Error()}, err
 		}

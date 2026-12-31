@@ -38,7 +38,10 @@ func TestRunInstallComponentsSelectCodexAppOnlyDoesNotInstallNode(t *testing.T) 
 			runnerCalled = true
 			return "", nil
 		}
-		e.CodexAppInstallerFn = func(context.Context) (string, string, error) {
+		e.StoreAppInstallerFn = func(_ context.Context, id string) (string, string, error) {
+			if id != catalog.ComponentCodexApp {
+				t.Errorf("unexpected componentID %q", id)
+			}
 			appCalled = true
 			return "microsoft-cdn", "已通过微软官方 CDN 安装 Codex App", nil
 		}
@@ -49,7 +52,7 @@ func TestRunInstallComponentsSelectCodexAppOnlyDoesNotInstallNode(t *testing.T) 
 		t.Fatalf("RunInstallComponents(codex-app) failed: %v", err)
 	}
 	if !appCalled {
-		t.Fatalf("expected CodexAppInstallerFn called")
+		t.Fatalf("expected StoreAppInstallerFn called")
 	}
 	if runnerCalled {
 		t.Fatalf("selecting only Codex App must NOT invoke Node/npm command runner")
@@ -103,7 +106,10 @@ func TestRunInstallComponentsMultiSelectCLIAndApp(t *testing.T) {
 				return detect.EnvAudit{System32InPath: true, AppHomeWritable: &ok, TargetHomeWritable: &ok}
 			},
 		}
-		e.CodexAppInstallerFn = func(context.Context) (string, string, error) {
+		e.StoreAppInstallerFn = func(_ context.Context, id string) (string, string, error) {
+			if id != catalog.ComponentCodexApp {
+				t.Errorf("unexpected componentID %q", id)
+			}
 			return "microsoft-cdn", "已安装 Codex App", nil
 		}
 	})
