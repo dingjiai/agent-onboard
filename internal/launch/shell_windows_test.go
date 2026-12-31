@@ -17,6 +17,7 @@ import (
 
 func TestExpandWindowsEnvVarsInBuildWorkspaceEnv(t *testing.T) {
 	t.Setenv("AO_TEST_ROOT", `C:\Users\TestUser`)
+	t.Setenv("AO_TEST_EMPTY", "")
 	got := expandPlatformEnvVars(`%AO_TEST_ROOT%\AppData\Local\agent-onboard\bin`)
 	want := `C:\Users\TestUser\AppData\Local\agent-onboard\bin`
 	if got != want {
@@ -24,6 +25,15 @@ func TestExpandWindowsEnvVarsInBuildWorkspaceEnv(t *testing.T) {
 	}
 	if same := expandPlatformEnvVars(`C:\Users\100%dev\bin`); same != `C:\Users\100%dev\bin` {
 		t.Fatalf("literal percent mangled: %q", same)
+	}
+	if undef := expandPlatformEnvVars(`%AO_UNDEF_NONEXISTENT_VAR_999%\bin`); undef != `%AO_UNDEF_NONEXISTENT_VAR_999%\bin` {
+		t.Fatalf("undefined env var mangled: %q", undef)
+	}
+	if empty := expandPlatformEnvVars(`%AO_TEST_EMPTY%\bin`); empty != `\bin` {
+		t.Fatalf("empty env var = %q, want \\bin", empty)
+	}
+	if dbl := expandPlatformEnvVars(`C:\Users\a%%b\bin`); dbl != `C:\Users\a%%b\bin` {
+		t.Fatalf("double percent mangled: %q", dbl)
 	}
 	if !strings.Contains(expandPlatformEnvVars(`%AO_TEST_ROOT%\node`), `TestUser\node`) {
 		t.Fatal("expected expanded path")

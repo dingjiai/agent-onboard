@@ -171,10 +171,7 @@ func (r *Runner) managedInstallDirForAdapter(a agent.Adapter) string {
 }
 
 func (r *Runner) detectDeps(a agent.Adapter, skipConfig bool) agent.RuntimeDeps {
-	lookupEnv := r.LookupEnvFn
-	if lookupEnv == nil {
-		lookupEnv = detect.LookupEffectiveEnv
-	}
+	lookupEnv := detect.EffectiveLookupEnv(r.LookupEnvFn)
 	deps := agent.RuntimeDeps{
 		AppHome: r.AppHome, TargetOS: r.targetOS(), TargetArch: r.TargetArch,
 		PathStore: r.userPathStore(), MachinePathStore: r.machinePathStore(), Runner: r.CmdRunner, LookupEnv: lookupEnv,
@@ -398,10 +395,7 @@ func (r *Runner) injectGitBashEnv(extraEnv map[string]string) {
 			return
 		}
 	}
-	lookupEnv := r.LookupEnvFn
-	if lookupEnv == nil {
-		lookupEnv = detect.LookupEffectiveEnv
-	}
+	lookupEnv := detect.EffectiveLookupEnv(r.LookupEnvFn)
 	if bashPath, ok := detectSystemGitBash(r.AppHome, lookupEnv); ok {
 		extraEnv["CLAUDE_CODE_GIT_BASH_PATH"] = bashPath
 	}

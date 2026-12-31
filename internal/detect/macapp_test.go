@@ -90,11 +90,13 @@ func TestProbeMacAppAcceptsCodexAndChatGPTNamesAndRejectsChatGPTClassic(t *testi
 
 func TestParseMacProductVersion(t *testing.T) {
 	cases := map[string]int{
-		"13.0":   13,
-		"15.2.1": 15,
-		"14":     14,
-		"":       0,
-		"bogus":  0,
+		"13.0":                  13,
+		"15.2.1":                15,
+		"14":                    14,
+		"":                      0,
+		"bogus":                 0,
+		"9223372036854775808.0": 0,
+		"18446744073709551615":  0,
 	}
 	for in, want := range cases {
 		if got := ParseMacProductVersion(in); got != want {

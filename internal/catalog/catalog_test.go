@@ -288,3 +288,23 @@ func TestCodexAppPlatformArchAndEffectiveDriver(t *testing.T) {
 		t.Fatalf("EffectiveDriver(darwin) = %q, want %q", got, DriverMacApp)
 	}
 }
+
+func TestParseAndCompareDotParts(t *testing.T) {
+	p1, ok1 := ParseDotParts("13.2")
+	p2, ok2 := ParseDotParts("13.10")
+	p3, ok3 := ParseDotParts("13.2.0")
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatalf("expected valid dot parts, got ok=(%v,%v,%v)", ok1, ok2, ok3)
+	}
+	if CompareDotParts(p1, p2) != -1 || CompareDotParts(p2, p1) != 1 || CompareDotParts(p1, p3) != 0 {
+		t.Fatalf("unexpected CompareDotParts results for %v / %v / %v", p1, p2, p3)
+	}
+	if p, ok := ParseDotParts("43690"); !ok || len(p) != 1 || p[0] != 43690 {
+		t.Fatalf("ParseDotParts(43690) = (%v, %v), want ([43690], true)", p, ok)
+	}
+	for _, bad := range []string{"", "v1.2.3", "1..2", "1.-2", "1.+2", "1.x"} {
+		if p, ok := ParseDotParts(bad); ok {
+			t.Fatalf("ParseDotParts(%q) = (%v, true), want false", bad, p)
+		}
+	}
+}

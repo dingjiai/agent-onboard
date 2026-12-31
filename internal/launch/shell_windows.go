@@ -27,23 +27,10 @@ func expandPlatformEnvVars(s string) string {
 	if !strings.ContainsRune(s, '%') {
 		return s
 	}
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); {
-		if s[i] == '%' {
-			if end := strings.IndexByte(s[i+1:], '%'); end > 0 {
-				name := s[i+1 : i+1+end]
-				if val, ok := os.LookupEnv(name); ok {
-					b.WriteString(val)
-					i += end + 2
-					continue
-				}
-			}
-		}
-		b.WriteByte(s[i])
-		i++
+	if expanded, err := registry.ExpandString(s); err == nil {
+		return expanded
 	}
-	return b.String()
+	return s
 }
 
 func detectSystemGitBash(appHome string, lookupEnv func(string) string) (string, bool) {

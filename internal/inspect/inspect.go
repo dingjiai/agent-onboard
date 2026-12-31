@@ -1186,10 +1186,7 @@ func (r *Runner) agentRuntimeDeps(a agent.Adapter, httpClient *http.Client, prox
 	if strings.TrimSpace(targetOS) == "" {
 		targetOS = r.resolvedTargetOS(nil)
 	}
-	lookupEnv := r.LookupEnvFn
-	if lookupEnv == nil {
-		lookupEnv = detect.LookupEffectiveEnv
-	}
+	lookupEnv := detect.EffectiveLookupEnv(r.LookupEnvFn)
 	userStore, machineStore := r.PathStore, r.MachinePathStore
 	if userStore == nil {
 		userStore = install.DefaultUserPathStore()

@@ -515,3 +515,19 @@ func TestBackupCorruptFilePreservesEarlierBackupsWithTimestamp(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultAnthropicAuthMode(t *testing.T) {
+	cases := map[string]AuthMode{
+		"":                             AuthModeXAPIKey,
+		"https://api.anthropic.com":    AuthModeXAPIKey,
+		"API.ANTHROPIC.COM/v1":         AuthModeXAPIKey,
+		"https://relay.example.com/v1": AuthModeBearer,
+		"relay.example.com:8443/v1":    AuthModeBearer,
+		"http://127.0.0.1:8080/v1":     AuthModeBearer,
+	}
+	for in, want := range cases {
+		if got := DefaultAnthropicAuthMode(in); got != want {
+			t.Fatalf("DefaultAnthropicAuthMode(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

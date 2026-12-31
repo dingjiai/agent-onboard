@@ -17,6 +17,26 @@ const (
 	AuthModeBearer  AuthMode = "bearer"
 )
 
+// DefaultAnthropicAuthMode returns the preferred offline Claude Code auth mode for baseURL:
+// official api.anthropic.com defaults to x-api-key (ANTHROPIC_API_KEY), whereas third-party
+// relay / gateway URLs default to Bearer (ANTHROPIC_AUTH_TOKEN).
+func DefaultAnthropicAuthMode(baseURL string) AuthMode {
+	raw := strings.TrimSpace(baseURL)
+	if raw == "" {
+		return AuthModeXAPIKey
+	}
+	u, err := url.Parse(raw)
+	if err != nil || strings.TrimSpace(u.Hostname()) == "" {
+		if !strings.Contains(raw, "://") {
+			u, err = url.Parse("https://" + raw)
+		}
+	}
+	if err == nil && strings.TrimSpace(u.Hostname()) != "" && !strings.EqualFold(u.Hostname(), "api.anthropic.com") {
+		return AuthModeBearer
+	}
+	return AuthModeXAPIKey
+}
+
 // DefaultPreview describes a single out-of-box default that a Writer will apply
 // (or leave untouched if already configured by the user).
 type DefaultPreview struct {

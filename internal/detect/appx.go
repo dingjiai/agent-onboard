@@ -4,8 +4,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
+
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 )
 
 // AppxMatchOptions specifies matching rules for read-only Windows AppModel package lookup.
@@ -150,48 +151,18 @@ func isAbsWindowsOrOSPath(p string) bool {
 }
 
 func isValidDotVersion(v string) bool {
-	if v == "" || v[0] < '0' || v[0] > '9' || !strings.Contains(v, ".") {
-		return false
-	}
-	for _, seg := range strings.Split(v, ".") {
-		if seg == "" {
-			return false
-		}
-		if _, err := strconv.ParseUint(seg, 10, 64); err != nil {
-			return false
-		}
-	}
-	return true
+	parts, ok := catalog.ParseDotParts(v)
+	return ok && len(parts) >= 2
 }
 
 func compareDotVersion(a, b string) int {
-	parse := func(s string) []uint64 {
-		if !isValidDotVersion(s) {
-			return nil
-		}
-		segs := strings.Split(s, ".")
-		out := make([]uint64, len(segs))
-		for i, seg := range segs {
-			out[i], _ = strconv.ParseUint(seg, 10, 64)
-		}
-		return out
+	va, okA := catalog.ParseDotParts(a)
+	if !okA || len(va) < 2 {
+		va = nil
 	}
-	va, vb := parse(a), parse(b)
-	n := max(len(va), len(vb))
-	for i := 0; i < n; i++ {
-		var ai, bi uint64
-		if i < len(va) {
-			ai = va[i]
-		}
-		if i < len(vb) {
-			bi = vb[i]
-		}
-		if ai != bi {
-			if ai > bi {
-				return 1
-			}
-			return -1
-		}
+	vb, okB := catalog.ParseDotParts(b)
+	if !okB || len(vb) < 2 {
+		vb = nil
 	}
-	return 0
+	return catalog.CompareDotParts(va, vb)
 }

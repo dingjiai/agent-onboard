@@ -20,10 +20,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
@@ -281,7 +281,7 @@ func compareSameMagnitude(a, b string) (int, bool) {
 	if !okA || !okB || (va[0] >= 2000) != (vb[0] >= 2000) {
 		return 0, false
 	}
-	return compareIntSlices(va, vb), true
+	return catalog.CompareDotParts(va, vb), true
 }
 
 func isVersionNewer(current, candidate string) bool {
@@ -1520,55 +1520,18 @@ func extractMonikerVersion(moniker string) string {
 	return ver
 }
 
-func parseDotVersionParts(ver string) ([]int, bool) {
-	s := strings.TrimSpace(ver)
-	segs := strings.Split(s, ".")
-	if len(segs) < 2 {
+func parseDotVersionParts(ver string) ([]uint64, bool) {
+	parts, ok := catalog.ParseDotParts(ver)
+	if !ok || len(parts) < 2 {
 		return nil, false
 	}
-	out := make([]int, len(segs))
-	for i, seg := range segs {
-		if seg == "" {
-			return nil, false
-		}
-		for j := 0; j < len(seg); j++ {
-			if seg[j] < '0' || seg[j] > '9' {
-				return nil, false
-			}
-		}
-		n, err := strconv.Atoi(seg)
-		if err != nil || n < 0 {
-			return nil, false
-		}
-		out[i] = n
-	}
-	return out, true
-}
-
-func compareIntSlices(va, vb []int) int {
-	n := max(len(va), len(vb))
-	for i := 0; i < n; i++ {
-		var ai, bi int
-		if i < len(va) {
-			ai = va[i]
-		}
-		if i < len(vb) {
-			bi = vb[i]
-		}
-		if ai != bi {
-			if ai > bi {
-				return 1
-			}
-			return -1
-		}
-	}
-	return 0
+	return parts, true
 }
 
 func compareMonikerVersion(a, b string) int {
 	va, _ := parseDotVersionParts(extractMonikerVersion(a))
 	vb, _ := parseDotVersionParts(extractMonikerVersion(b))
-	return compareIntSlices(va, vb)
+	return catalog.CompareDotParts(va, vb)
 }
 
 type fileLocationResp struct {

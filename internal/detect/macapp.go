@@ -5,9 +5,9 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/catalog"
@@ -243,63 +243,29 @@ func ParseMacInfoPlist(data []byte) (MacAppBundleInfo, error) {
 	return info, nil
 }
 
+func parseMacDotParts(raw string) ([]uint64, bool) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "v"), "V")
+	return catalog.ParseDotParts(s)
+}
+
 // ParseMacProductVersion parses a macOS product version string such as "15.2.1" or "13.0"
 // into its major version integer.
 func ParseMacProductVersion(raw string) int {
-	parts, ok := parseDotNumericParts(raw)
-	if !ok || len(parts) == 0 {
+	parts, ok := parseMacDotParts(raw)
+	if !ok || parts[0] > math.MaxInt {
 		return 0
 	}
-	return parts[0]
+	return int(parts[0])
 }
 
 // CompareDotVersion compares two dot-separated numeric version strings (e.g. "13.2.1" vs "13.10"
 // or CFBundleVersion "43690.1" vs "43690.2"). Returns (-1/0/1, true) on success.
 func CompareDotVersion(a, b string) (int, bool) {
-	pa, okA := parseDotNumericParts(a)
-	pb, okB := parseDotNumericParts(b)
+	pa, okA := parseMacDotParts(a)
+	pb, okB := parseMacDotParts(b)
 	if !okA || !okB {
 		return 0, false
 	}
-	n := len(pa)
-	if len(pb) > n {
-		n = len(pb)
-	}
-	for i := 0; i < n; i++ {
-		va, vb := 0, 0
-		if i < len(pa) {
-			va = pa[i]
-		}
-		if i < len(pb) {
-			vb = pb[i]
-		}
-		if va < vb {
-			return -1, true
-		}
-		if va > vb {
-			return 1, true
-		}
-	}
-	return 0, true
-}
-
-func parseDotNumericParts(raw string) ([]int, bool) {
-	trimmed := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(raw), "v"), "V")
-	if trimmed == "" {
-		return nil, false
-	}
-	segs := strings.Split(trimmed, ".")
-	out := make([]int, 0, len(segs))
-	for _, seg := range segs {
-		s := strings.TrimSpace(seg)
-		if s == "" {
-			return nil, false
-		}
-		n, err := strconv.Atoi(s)
-		if err != nil || n < 0 {
-			return nil, false
-		}
-		out = append(out, n)
-	}
-	return out, len(out) > 0
+	return catalog.CompareDotParts(pa, pb), true
 }

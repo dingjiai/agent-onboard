@@ -183,10 +183,7 @@ func (r *Runner) installDeps(a agent.Adapter, httpClient *http.Client, proxyCfg 
 	if strings.TrimSpace(targetOS) == "" {
 		targetOS = r.targetOS(nil)
 	}
-	lookupEnv := r.LookupEnvFn
-	if lookupEnv == nil {
-		lookupEnv = detect.LookupEffectiveEnv
-	}
+	lookupEnv := detect.EffectiveLookupEnv(r.LookupEnvFn)
 	deps := agent.RuntimeDeps{
 		AppHome: r.AppHome, NpmRegistry: r.NpmRegistry, TargetOS: targetOS, TargetArch: r.targetArch(),
 		HTTPClient: httpClient, ProxyConfig: proxyCfg, PathStore: r.userPathStore(),

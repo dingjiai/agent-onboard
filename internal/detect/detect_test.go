@@ -357,3 +357,18 @@ func TestRunHostMultiMirrorRacingAndAllFailBlocking(t *testing.T) {
 		t.Fatalf("expected PromoteMirrorFailureBlocking to block when all candidates fail")
 	}
 }
+
+func TestEffectiveLookupEnv(t *testing.T) {
+	custom := EffectiveLookupEnv(func(k string) string { return "custom:" + k })
+	if got := custom("FOO"); got != "custom:FOO" {
+		t.Fatalf("EffectiveLookupEnv(custom) = %q, want custom:FOO", got)
+	}
+	t.Setenv("AO_TEST_EFFECTIVE_LOOKUP_ENV", "  val-123  ")
+	fallback := EffectiveLookupEnv(nil)
+	if fallback == nil {
+		t.Fatal("EffectiveLookupEnv(nil) returned nil")
+	}
+	if got := fallback("AO_TEST_EFFECTIVE_LOOKUP_ENV"); got != "val-123" {
+		t.Fatalf("EffectiveLookupEnv(nil) lookup = %q, want val-123", got)
+	}
+}

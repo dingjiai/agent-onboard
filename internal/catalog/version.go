@@ -300,6 +300,48 @@ func MeetsMinVersion(current, minVersion string) bool {
 	return cur.Compare(floor) >= 0
 }
 
+// ParseDotParts parses a dot-separated unsigned numeric version string (e.g. "13.2.1",
+// "1.22.10352.0", or "43690") into its numeric segments. Callers requiring at least two
+// segments should check len(parts) >= 2.
+func ParseDotParts(raw string) ([]uint64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, false
+	}
+	segs := strings.Split(s, ".")
+	out := make([]uint64, len(segs))
+	for i, seg := range segs {
+		if !isASCIIAllDigits(seg) {
+			return nil, false
+		}
+		n, err := strconv.ParseUint(seg, 10, 64)
+		if err != nil {
+			return nil, false
+		}
+		out[i] = n
+	}
+	return out, true
+}
+
+// CompareDotParts compares two parsed numeric version segment slices,
+// treating missing trailing segments as 0.
+func CompareDotParts(a, b []uint64) int {
+	n := max(len(a), len(b))
+	for i := 0; i < n; i++ {
+		var ai, bi uint64
+		if i < len(a) {
+			ai = a[i]
+		}
+		if i < len(b) {
+			bi = b[i]
+		}
+		if c := cmp.Compare(ai, bi); c != 0 {
+			return c
+		}
+	}
+	return 0
+}
+
 // IsUpdateAvailable reports whether remote is strictly newer than current.
 // Stable installs never treat a prerelease remote version as an available update.
 func IsUpdateAvailable(current, remote string) bool {

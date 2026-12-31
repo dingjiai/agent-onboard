@@ -35,6 +35,14 @@ var (
 	readRegistryEnvConflictsFn func() []RegistryEnvConflict
 )
 
+// EffectiveLookupEnv returns fn when non-nil, falling back to LookupEffectiveEnv.
+func EffectiveLookupEnv(fn func(string) string) func(string) string {
+	if fn != nil {
+		return fn
+	}
+	return LookupEffectiveEnv
+}
+
 func RegistryEnvConflicts() []RegistryEnvConflict {
 	if readRegistryEnvConflictsFn != nil {
 		return readRegistryEnvConflictsFn()

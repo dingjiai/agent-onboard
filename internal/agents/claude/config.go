@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,26 +20,6 @@ import (
 var userHomeDirFn = os.UserHomeDir
 
 var _ config.Writer = (*ClaudeWriter)(nil)
-
-// DefaultAuthModeForBaseURL returns the preferred offline Claude Code auth mode for baseURL:
-// official api.anthropic.com defaults to x-api-key (ANTHROPIC_API_KEY), whereas third-party
-// relay / gateway URLs default to Bearer (ANTHROPIC_AUTH_TOKEN).
-func DefaultAuthModeForBaseURL(baseURL string) config.AuthMode {
-	raw := strings.TrimSpace(baseURL)
-	if raw == "" {
-		return config.AuthModeXAPIKey
-	}
-	u, err := url.Parse(raw)
-	if err != nil || strings.TrimSpace(u.Hostname()) == "" {
-		if !strings.Contains(raw, "://") {
-			u, err = url.Parse("https://" + raw)
-		}
-	}
-	if err == nil && strings.TrimSpace(u.Hostname()) != "" && !strings.EqualFold(u.Hostname(), "api.anthropic.com") {
-		return config.AuthModeBearer
-	}
-	return config.AuthModeXAPIKey
-}
 
 // ClaudeConfigDir resolves the Claude Code config directory, honoring CLAUDE_CONFIG_DIR first.
 func ClaudeConfigDir() (string, error) {
@@ -304,7 +283,7 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 
 	effectiveAuthMode := opts.AuthMode
 	if effectiveAuthMode == config.AuthModeDefault {
-		effectiveAuthMode = DefaultAuthModeForBaseURL(opts.BaseURL)
+		effectiveAuthMode = config.DefaultAnthropicAuthMode(opts.BaseURL)
 	}
 	if effectiveAuthMode == config.AuthModeBearer {
 		if prevKey, _ := readStringMapPath(settingsObj, []string{"env", "ANTHROPIC_API_KEY"}); prevKey != "" {

@@ -205,7 +205,7 @@ func SanitizeRawBaseURL(raw string) string {
 	pathPart = strings.TrimRight(pathPart, "/")
 
 	for {
-		lp := asciiLower(pathPart)
+		lp := ASCIILower(pathPart)
 		idx := strings.Index(lp, "/v1/v1")
 		if idx < 0 {
 			break
@@ -218,7 +218,7 @@ func SanitizeRawBaseURL(raw string) string {
 		break
 	}
 
-	lp := asciiLower(pathPart)
+	lp := ASCIILower(pathPart)
 	for _, ep := range knownEndpointSuffixes {
 		if strings.HasSuffix(lp, ep.suffix) {
 			pathPart = pathPart[:len(pathPart)-len(ep.suffix)] + ep.replacement
@@ -226,15 +226,16 @@ func SanitizeRawBaseURL(raw string) string {
 		}
 	}
 	pathPart = strings.TrimRight(pathPart, "/")
-	if strings.HasSuffix(asciiLower(pathPart), "/v1") {
+	if strings.HasSuffix(ASCIILower(pathPart), "/v1") {
 		pathPart = pathPart[:len(pathPart)-3] + "/v1"
 	}
 
 	return scheme + "://" + authority + pathPart + tailPart
 }
 
-// asciiLower lowercases only ASCII A-Z so byte indices stay aligned with s.
-func asciiLower(s string) string {
+// ASCIILower lowercases only ASCII A-Z so byte indices remain identical to the
+// original UTF-8 string (strings.ToLower can expand runes like Ⱥ -> ⱥ).
+func ASCIILower(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -470,21 +471,21 @@ func NormalizeGeminiBaseURL(raw string) (string, error) {
 	}
 	origPath := strings.TrimRight(u.Path, "/")
 	p := origPath
-	low := asciiLower(p)
+	low := ASCIILower(p)
 	if strings.HasSuffix(low, ":generatecontent") || strings.HasSuffix(low, ":streamgeneratecontent") {
 		if idx := strings.LastIndex(low, "/models/"); idx >= 0 {
 			p = strings.TrimRight(p[:idx], "/")
 		} else if idx := strings.LastIndex(p, "/"); idx >= 0 {
 			p = strings.TrimRight(p[:idx], "/")
 		}
-		low = asciiLower(p)
+		low = ASCIILower(p)
 	}
 	for {
 		trimmed := false
 		for _, suffix := range []string{"/v1beta/models", "/v1beta"} {
 			if strings.HasSuffix(low, suffix) {
 				p = strings.TrimRight(p[:len(p)-len(suffix)], "/")
-				low = asciiLower(p)
+				low = ASCIILower(p)
 				trimmed = true
 				break
 			}

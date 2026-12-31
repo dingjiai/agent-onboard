@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"runtime"
 	"slices"
@@ -106,23 +105,6 @@ func isGeminiProtocol(meta agent.Meta) bool {
 	return strings.EqualFold(strings.TrimSpace(string(meta.Protocol)), "gemini_generate_content")
 }
 
-func defaultAnthropicAuthMode(baseURL string) config.AuthMode {
-	raw := strings.TrimSpace(baseURL)
-	if raw == "" {
-		return config.AuthModeXAPIKey
-	}
-	u, err := url.Parse(raw)
-	if err != nil || strings.TrimSpace(u.Hostname()) == "" {
-		if !strings.Contains(raw, "://") {
-			u, err = url.Parse("https://" + raw)
-		}
-	}
-	if err == nil && strings.TrimSpace(u.Hostname()) != "" && !strings.EqualFold(u.Hostname(), "api.anthropic.com") {
-		return config.AuthModeBearer
-	}
-	return config.AuthModeXAPIKey
-}
-
 func resolveEffectiveAuthMode(meta agent.Meta, explicit, baseURL string, saved *config.CurrentConfig) config.AuthMode {
 	if !isAnthropicProtocol(meta) && !isGeminiProtocol(meta) {
 		return config.AuthModeDefault
@@ -139,7 +121,7 @@ func resolveEffectiveAuthMode(meta agent.Meta, explicit, baseURL string, saved *
 	if isGeminiProtocol(meta) {
 		return config.AuthModeXAPIKey
 	}
-	return defaultAnthropicAuthMode(baseURL)
+	return config.DefaultAnthropicAuthMode(baseURL)
 }
 
 func (r *Runner) loadReusableProfile(adapter agent.Adapter, w config.Writer) *config.CurrentConfig {
