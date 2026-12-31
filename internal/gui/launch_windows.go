@@ -3,6 +3,7 @@
 package gui
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"golang.org/x/sys/windows"
 )
@@ -33,11 +35,15 @@ func LaunchAppWindow(targetURL string) (func(), error) {
 			if startErr := cmd.Start(); startErr == nil {
 				go func() {
 					_ = cmd.Wait()
-					removeDirBestEffort(tmpProfile)
+					_ = fsutil.RemoveAllWithRetry(tmpProfile)
 				}()
-				return func() { removeDirBestEffort(tmpProfile) }, nil
+				return func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+					defer cancel()
+					_ = fsutil.RemoveAllWithRetryContext(ctx, tmpProfile)
+				}, nil
 			}
-			removeDirBestEffort(tmpProfile)
+			_ = fsutil.RemoveAllWithRetry(tmpProfile)
 		}
 	}
 

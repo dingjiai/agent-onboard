@@ -1,6 +1,7 @@
 package fsutil
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -798,6 +799,46 @@ func TestRemoveAllWithRetryClearsNestedReadOnly(t *testing.T) {
 		}
 		if info.Mode().Perm()&0o200 != 0 {
 			t.Fatalf("junction target read-only bit must not be cleared, mode=%v", info.Mode())
+		}
+	}
+}
+
+func TestRemoveAllWithRetryContextRespectsTimeout(t *testing.T) {
+	if err := RemoveAllWithRetryContext(context.Background(), ""); err != nil {
+		t.Fatalf("RemoveAllWithRetryContext empty path = %v, want nil", err)
+	}
+	dir := filepath.Join(t.TempDir(), "removable")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveAllWithRetryContext(context.Background(), dir); err != nil {
+		t.Fatalf("RemoveAllWithRetryContext normal dir = %v", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected dir removed, stat err=%v", err)
+	}
+
+	if runtime.GOOS == "windows" {
+		lockedDir := filepath.Join(t.TempDir(), "locked")
+		if err := os.MkdirAll(lockedDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		lockFile, err := os.Create(filepath.Join(lockedDir, "lockfile"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lockFile.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		err = RemoveAllWithRetryContext(ctx, lockedDir)
+		elapsed := time.Since(start)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("RemoveAllWithRetryContext(lockedDir) = %v, want context.DeadlineExceeded", err)
+		}
+		if elapsed >= 2*time.Second {
+			t.Fatalf("RemoveAllWithRetryContext took %v, expected prompt abort near 120ms", elapsed)
 		}
 	}
 }

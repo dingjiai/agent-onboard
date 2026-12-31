@@ -2272,15 +2272,3 @@ func (h *logHub) Unsubscribe(ch chan sseEvent) {
 		close(ch)
 	}
 }
-
-func removeDirBestEffort(dir string) {
-	if strings.TrimSpace(dir) == "" {
-		return
-	}
-	for i := 0; i < 4; i++ {
-		if os.RemoveAll(dir) == nil {
-			return
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-}
