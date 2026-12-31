@@ -183,6 +183,69 @@ func (r *Runner) ActivateOfficialAuth(ctx context.Context, adapter agent.Adapter
 	return r.ActivateOfficialAuthWithWorkspace(ctx, adapter, "")
 }
 
+func (r *Runner) prepareOfficialSwitchLocked(writer config.Writer, scope, workspaceDir string) (*PrepareLoginResult, error) {
+	out := &PrepareLoginResult{}
+	stCfg, err := r.loadOrRecoverState()
+	if err != nil {
+		return nil, err
+	}
+	prevManaged := stCfg.ScopeManagedPresets(scope)
+	curSnap, preAbsent, err := capturePreLoginSnapshot(writer, scope, prevManaged)
+	if err != nil {
+		return nil, err
+	}
+	out.SavedToVault, err = r.snapshotLiveProfileToVault(writer, scope)
+	if err != nil {
+		return nil, err
+	}
+	prepRes, err := writer.PrepareOfficialLogin()
+	if err != nil {
+		return nil, err
+	}
+	if prepRes != nil {
+		if len(prepRes.WrittenPaths) > 0 {
+			out.Snapshot, out.CleanedConflict = curSnap, true
+		}
+		out.Warnings = append(out.Warnings, prepRes.Warnings...)
+	}
+	restoreIfMutated := func(cause error) error {
+		if out.Snapshot == nil {
+			return cause
+		}
+		if rbErr := restoreSnapshotFiles(curSnap); rbErr != nil {
+			return errors.Join(cause, rbErr)
+		}
+		return cause
+	}
+	pRes, pErr := writer.ApplyPresets(config.PresetSyncOptions{
+		TargetOS:     r.targetOS(),
+		Locale:       i18n.Current(),
+		WorkspaceDir: strings.TrimSpace(workspaceDir),
+		Prefs:        stCfg.ScopePresetPrefs(scope),
+		Managed:      prevManaged,
+	})
+	if pErr != nil {
+		return nil, restoreIfMutated(pErr)
+	}
+	if pRes != nil && len(pRes.WrittenPaths) > 0 {
+		out.PresetsApplied = true
+		out.Warnings = append(out.Warnings, pRes.Warnings...)
+		if out.Snapshot == nil {
+			out.Snapshot = curSnap
+		}
+		if err := appendCreatedTargets(curSnap, preAbsent, pRes.WrittenPaths); err != nil {
+			return nil, restoreIfMutated(err)
+		}
+		stCfg.SetScopeManagedPresets(scope, pRes.ManagedPresets)
+		if !slices.Equal(prevManaged, stCfg.ScopeManagedPresets(scope)) {
+			if saveErr := state.Save(r.AppHome, stCfg); saveErr != nil {
+				return nil, restoreIfMutated(saveErr)
+			}
+		}
+	}
+	return out, nil
+}
+
 // ActivateOfficialAuthWithWorkspace switches to an already-present official OAuth session
 // while honoring persisted preset preferences, managed preset tokens, and effective workspace trust.
 func (r *Runner) ActivateOfficialAuthWithWorkspace(_ context.Context, adapter agent.Adapter, workspaceDir string) (*AuthSwitchResult, error) {
@@ -207,67 +270,14 @@ func (r *Runner) ActivateOfficialAuthWithWorkspace(_ context.Context, adapter ag
 				Fix:   []string{i18n.Tf("请先执行官方账号登录（如 agent-onboard login --agent %s）。", "Run official login first (e.g. `agent-onboard login --agent %s`).", meta.ID)},
 			}
 		}
-		curSnap, preAbsent, snapErr := capturePreLoginSnapshot(writer, scope, nil)
-		if snapErr != nil {
-			return snapErr
-		}
-		saved, sErr := r.snapshotLiveProfileToVault(writer, scope)
-		if sErr != nil {
-			return sErr
-		}
-		res.SavedToVault = saved
-		prepRes, pErr := writer.PrepareOfficialLogin()
+		prep, pErr := r.prepareOfficialSwitchLocked(writer, scope, workspaceDir)
 		if pErr != nil {
 			return pErr
 		}
-		mutated := false
-		if prepRes != nil {
-			if len(prepRes.WrittenPaths) > 0 {
-				res.CleanedConflict = true
-				mutated = true
-			}
-			res.Warnings = append(res.Warnings, prepRes.Warnings...)
-		}
-		restoreIfMutated := func(cause error) error {
-			if !mutated {
-				return cause
-			}
-			if rbErr := restoreSnapshotFiles(curSnap); rbErr != nil {
-				return errors.Join(cause, rbErr)
-			}
-			return cause
-		}
-		stCfg, stErr := r.loadOrRecoverState()
-		if stErr != nil {
-			return restoreIfMutated(stErr)
-		}
-		if stCfg != nil {
-			pRes, pErr := writer.ApplyPresets(config.PresetSyncOptions{
-				TargetOS:     r.targetOS(),
-				Locale:       i18n.Current(),
-				WorkspaceDir: strings.TrimSpace(workspaceDir),
-				Prefs:        stCfg.ScopePresetPrefs(scope),
-				Managed:      stCfg.ScopeManagedPresets(scope),
-			})
-			if pErr != nil {
-				return restoreIfMutated(pErr)
-			}
-			if pRes != nil && len(pRes.WrittenPaths) > 0 {
-				mutated = true
-				if err := appendCreatedTargets(curSnap, preAbsent, pRes.WrittenPaths); err != nil {
-					return restoreIfMutated(err)
-				}
-				res.PresetsApplied = true
-				res.Warnings = append(res.Warnings, pRes.Warnings...)
-				prevManaged := stCfg.ScopeManagedPresets(scope)
-				stCfg.SetScopeManagedPresets(scope, pRes.ManagedPresets)
-				if !slices.Equal(prevManaged, stCfg.ScopeManagedPresets(scope)) {
-					if saveErr := state.Save(r.AppHome, stCfg); saveErr != nil {
-						return restoreIfMutated(saveErr)
-					}
-				}
-			}
-		}
+		res.SavedToVault = prep.SavedToVault
+		res.CleanedConflict = prep.CleanedConflict
+		res.PresetsApplied = prep.PresetsApplied
+		res.Warnings = prep.Warnings
 		res.AuthStatus = st
 		if updated, uErr := writer.InspectAuth(); uErr == nil {
 			res.AuthStatus = updated
@@ -350,72 +360,16 @@ func (r *Runner) PrepareOfficialLogin(adapter agent.Adapter) (*PrepareLoginResul
 // the target's enabled onboarding presets (including workspace trust) within the same atomic snapshot.
 func (r *Runner) PrepareOfficialLoginWithWorkspace(adapter agent.Adapter, workspaceDir string) (*PrepareLoginResult, error) {
 	deps := r.offlineDeps(adapter)
-	out := &PrepareLoginResult{}
+	var out *PrepareLoginResult
 
 	if err := r.withLock(func() error {
 		writer, wErr := adapter.Config(deps)
 		if wErr != nil {
 			return wErr
 		}
-		scope := agent.AuthScope(adapter)
-		stSnap, err := r.loadOrRecoverState()
-		if err != nil {
-			return err
-		}
-		curSnap, preAbsent, err := capturePreLoginSnapshot(writer, scope, stSnap.ScopeManagedPresets(scope))
-		if err != nil {
-			return err
-		}
-		out.SavedToVault, err = r.snapshotLiveProfileToVault(writer, scope)
-		if err != nil {
-			return err
-		}
-		prepRes, pErr := writer.PrepareOfficialLogin()
-		if pErr != nil {
-			return pErr
-		}
-		if prepRes != nil {
-			if len(prepRes.WrittenPaths) > 0 {
-				out.Snapshot, out.CleanedConflict = curSnap, true
-			}
-			out.Warnings = append(out.Warnings, prepRes.Warnings...)
-		}
-		restoreIfMutated := func(cause error) error {
-			if out.Snapshot == nil {
-				return cause
-			}
-			if rbErr := restoreSnapshotFiles(curSnap); rbErr != nil {
-				return errors.Join(cause, rbErr)
-			}
-			return cause
-		}
-		if stSnap != nil {
-			pRes, pErr := writer.ApplyPresets(config.PresetSyncOptions{
-				TargetOS:     r.targetOS(),
-				Locale:       i18n.Current(),
-				WorkspaceDir: strings.TrimSpace(workspaceDir),
-				Prefs:        stSnap.ScopePresetPrefs(scope),
-				Managed:      stSnap.ScopeManagedPresets(scope),
-			})
-			if pErr != nil {
-				return restoreIfMutated(pErr)
-			}
-			if pRes != nil && len(pRes.WrittenPaths) > 0 {
-				out.PresetsApplied = true
-				out.Warnings = append(out.Warnings, pRes.Warnings...)
-				if out.Snapshot == nil {
-					out.Snapshot = curSnap
-				}
-				if err := appendCreatedTargets(curSnap, preAbsent, pRes.WrittenPaths); err != nil {
-					return restoreIfMutated(err)
-				}
-				stSnap.SetScopeManagedPresets(scope, pRes.ManagedPresets)
-				if saveErr := state.Save(r.AppHome, stSnap); saveErr != nil {
-					return restoreIfMutated(saveErr)
-				}
-			}
-		}
-		return nil
+		var pErr error
+		out, pErr = r.prepareOfficialSwitchLocked(writer, agent.AuthScope(adapter), workspaceDir)
+		return pErr
 	}); err != nil {
 		return nil, err
 	}

@@ -26,6 +26,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/inspect"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/profile"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -1328,5 +1329,79 @@ func TestAntigravitySharedAuthNoteAndHelpCopy(t *testing.T) {
 		if !strings.Contains(out, "codex-app") {
 			t.Fatalf("%s help must document codex-app:\n%s", name, out)
 		}
+	}
+}
+
+func TestRunCitizenAPIKeyActionQuickSwitchMenuMapping(t *testing.T) {
+	t.Setenv("AGENT_ONBOARD_BASE_URL", "")
+	t.Setenv("AGENT_ONBOARD_API_KEY", "")
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("CODEX_API_KEY", "")
+
+	newCase := func(t *testing.T, input string) (*engine.Engine, *bytes.Buffer, string, engine.TargetStatus) {
+		t.Helper()
+		var out bytes.Buffer
+		p := ui.NewPrinter(strings.NewReader(input), &out, &out)
+		p.IsTTYFunc = func() bool { return true }
+		codexHome := filepath.Join(t.TempDir(), "codex")
+		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+			e.UI = p
+			e.Registry = agent.NewRegistry(codex.NewCLI())
+			e.AgentHomes = map[string]string{catalog.ComponentCodexCLI: codexHome}
+		})
+		if err := profile.Save(eng.AppHome, profile.SavedProfile{
+			AgentID: catalog.AuthScopeCodex,
+			BaseURL: "https://vault.example.com/v1",
+			APIKey:  "sk-vault-quick-switch-1234",
+			Model:   "gpt-5.4",
+		}); err != nil {
+			t.Fatalf("profile.Save: %v", err)
+		}
+		tg := engine.TargetStatus{
+			TargetID:        catalog.ComponentCodexCLI,
+			DisplayName:     "Codex CLI",
+			CredentialState: config.CredOfficialOAuth,
+			SavedProfile:    &profile.Summary{HasKey: true},
+		}
+		return eng, &out, codexHome, tg
+	}
+
+	// [0] Back -> no action, no config write.
+	eng0, _, home0, tg0 := newCase(t, "0\n")
+	if acted, rErr, err := runCitizenAPIKeyAction(context.Background(), eng0, codex.NewCLI(), tg0); acted || rErr != nil || err != nil {
+		t.Fatalf("choice 0 = (acted=%v rErr=%v err=%v), want (false, nil, nil)", acted, rErr, err)
+	}
+	if _, err := os.Stat(filepath.Join(home0, "config.toml")); !os.IsNotExist(err) {
+		t.Fatalf("choice 0 must not write config.toml, stat err=%v", err)
+	}
+
+	// [1] Quick switch back to vaulted API key.
+	eng1, _, home1, tg1 := newCase(t, "1\n")
+	if acted, rErr, err := runCitizenAPIKeyAction(context.Background(), eng1, codex.NewCLI(), tg1); !acted || rErr != nil || err != nil {
+		t.Fatalf("choice 1 = (acted=%v rErr=%v err=%v), want (true, nil, nil)", acted, rErr, err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(home1, "config.toml")); err != nil || !strings.Contains(string(raw), "https://vault.example.com/v1") {
+		t.Fatalf("choice 1 did not restore vaulted config: err=%v raw=%s", err, string(raw))
+	}
+
+	// [2] Shifted to RunConfigure -> writes new BaseURL & API Key.
+	eng2, _, home2, tg2 := newCase(t, "2\nhttps://new-relay.example.com/v1\nsk-new-relay-key-5678\ngpt-5.4\ny\n")
+	if acted, rErr, err := runCitizenAPIKeyAction(context.Background(), eng2, codex.NewCLI(), tg2); !acted || rErr != nil || err != nil {
+		t.Fatalf("choice 2 = (acted=%v rErr=%v err=%v), want (true, nil, nil)", acted, rErr, err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(home2, "config.toml")); err != nil || !strings.Contains(string(raw), "https://new-relay.example.com/v1") {
+		t.Fatalf("choice 2 did not write new config: err=%v raw=%s", err, string(raw))
+	}
+
+	// [3] Shifted to PrintManualConfigPaths -> prints path without writing config.toml.
+	eng3, out3, home3, tg3 := newCase(t, "3\n")
+	if acted, rErr, err := runCitizenAPIKeyAction(context.Background(), eng3, codex.NewCLI(), tg3); !acted || rErr != nil || err != nil {
+		t.Fatalf("choice 3 = (acted=%v rErr=%v err=%v), want (true, nil, nil)", acted, rErr, err)
+	}
+	if !strings.Contains(out3.String(), filepath.Join(home3, "config.toml")) {
+		t.Fatalf("choice 3 missing manual config path in output:\n%s", out3.String())
+	}
+	if _, err := os.Stat(filepath.Join(home3, "config.toml")); !os.IsNotExist(err) {
+		t.Fatalf("choice 3 must not write config.toml, stat err=%v", err)
 	}
 }

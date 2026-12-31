@@ -595,6 +595,14 @@ type citizenPrimaryAction struct {
 	manualNotices  []string
 }
 
+func formatManualUpdateNotice(name, latestVer string) string {
+	return i18n.Tf(
+		"%s 有新版 %s，请通过原安装方式更新。",
+		"%s %s is available. Update it using the original installation method.",
+		name, formatMenuVersion(latestVer),
+	)
+}
+
 func evaluateCitizenPrimary(summary *engine.DeviceSummary, tg engine.TargetStatus) citizenPrimaryAction {
 	act := citizenPrimaryAction{item: ui.MenuItem{Key: "1"}}
 
@@ -666,11 +674,7 @@ func evaluateCitizenPrimary(summary *engine.DeviceSummary, tg engine.TargetStatu
 			act.externalNpmIDs = append(act.externalNpmIDs, id)
 			updateLabels = append(updateLabels, name+" "+formatVersionArrow(curVer, latestVer))
 		default:
-			act.manualNotices = append(act.manualNotices, i18n.Tf(
-				"%s 有新版 %s，请通过原安装方式更新。",
-				"%s %s is available. Update it using the original installation method.",
-				name, formatMenuVersion(latestVer),
-			))
+			act.manualNotices = append(act.manualNotices, formatManualUpdateNotice(name, latestVer))
 		}
 	}
 	for _, d := range tg.RequiredDeps {
@@ -763,11 +767,7 @@ func evaluateCitizenRec(summary *engine.DeviceSummary, tg engine.TargetStatus) c
 			updateIDs = append(updateIDs, d.ID)
 			updateLabels = append(updateLabels, d.Name+" "+formatVersionArrow(d.Version, d.LatestVersion))
 		} else {
-			manualNotices = append(manualNotices, i18n.Tf(
-				"%s 有新版 %s，请通过原安装方式更新。",
-				"%s %s is available. Update it using the original installation method.",
-				d.Name, formatMenuVersion(d.LatestVersion),
-			))
+			manualNotices = append(manualNotices, formatManualUpdateNotice(d.Name, d.LatestVersion))
 		}
 	}
 
@@ -1047,22 +1047,33 @@ func formatAccountOverviewLines(eng *engine.Engine, tg engine.TargetStatus) []st
 }
 
 func runCitizenAPIKeyAction(ctx context.Context, eng *engine.Engine, adapter agent.Adapter, tg engine.TargetStatus) (acted bool, readErr error, err error) {
-	hasVaultKey := tg.SavedProfile != nil && tg.SavedProfile.HasKey
-	if hasVaultKey && tg.CredentialState != config.CredAPIKey {
-		items := []ui.MenuItem{
+	canQuickSwitch := tg.SavedProfile != nil && tg.SavedProfile.HasKey && tg.CredentialState != config.CredAPIKey
+	title := i18n.Tf("配置 %s — 选择方式", "Configure %s — Choose Mode", tg.DisplayName)
+	var items []ui.MenuItem
+	if canQuickSwitch {
+		title = "← " + tg.DisplayName + " · " + i18n.T("第三方 API Key", "Third-Party API Key")
+		items = []ui.MenuItem{
 			{Key: "1", Title: i18n.T("秒切回保险箱已存 API Key", "Switch back to vaulted API Key"), Desc: i18n.T("推荐，免重填直接切回第三方 API Key", "Recommended; switch back without re-entering credentials"), Tier: ui.MenuTierPrimary},
 			{Key: "2", Title: i18n.T("重新配置 BaseURL 与 Key", "Configure new Base URL & Key"), Desc: i18n.T("离线原样安全写入（不发网络请求）", "Offline verbatim save (no network requests)")},
 			{Key: "3", Title: i18n.T("自行配置（查看路径）", "Manual Setup (Show Paths)"), Desc: i18n.T("仅展示配置文件所在路径，不做任何写入", "Show config file paths only without writing anything")},
 			backMenuItem(),
 		}
-		eng.UI.ClearScreen()
-		eng.UI.MenuWithOverview("← "+tg.DisplayName+" · "+i18n.T("第三方 API Key", "Third-Party API Key"), "", nil, items)
-		mode, rErr := promptNumberChoice(eng.UI, i18n.T("\n  请选择 [0-3]: ", "\n  Select [0-3]: "), 3)
-		if rErr != nil {
-			return false, rErr, nil
+	} else {
+		items = []ui.MenuItem{
+			{Key: "1", Title: i18n.T("工具帮我配置", "Guided Setup"), Desc: i18n.T("输入 BaseURL 与 API Key，离线原样安全写入（不发网络请求）", "Enter Base URL and API Key; offline verbatim save (no network requests)"), Badge: i18n.T("推荐", "Recommended"), BadgeStatus: ui.StatusOK},
+			{Key: "2", Title: i18n.T("自行配置（跳过）", "Manual Setup (Skip)"), Desc: i18n.T("仅展示配置文件所在路径，不做任何写入", "Show config file paths only without writing anything")},
+			backMenuItem(),
 		}
-		switch mode {
-		case 1:
+	}
+	maxChoice := len(items) - 1
+	eng.UI.ClearScreen()
+	eng.UI.MenuWithOverview(title, "", nil, items)
+	mode, rErr := promptNumberChoice(eng.UI, i18n.Tf("\n  请选择 [0-%d]: ", "\n  Select [0-%d]: ", maxChoice), maxChoice)
+	if rErr != nil || mode == 0 {
+		return false, rErr, nil
+	}
+	if canQuickSwitch {
+		if mode == 1 {
 			res, aErr := eng.ActivateSavedAPIKey(ctx, tg.TargetID)
 			if aErr != nil {
 				return true, nil, aErr
@@ -1077,20 +1088,22 @@ func runCitizenAPIKeyAction(ctx context.Context, eng *engine.Engine, adapter age
 				printPostConfigureHintIfNeeded(eng, tg.TargetID)
 			}
 			return true, nil, nil
-		case 2:
-			cErr := eng.RunConfigure(ctx, engine.ConfigureOptions{Agent: tg.TargetID})
-			if cErr == nil {
-				printPostConfigureHintIfNeeded(eng, tg.TargetID)
-			}
-			return true, nil, cErr
-		case 3:
-			PrintManualConfigPaths(eng, adapter)
-			return true, nil, nil
-		default:
-			return false, nil, nil
 		}
+		mode--
 	}
-	return runConfigureForAdapter(ctx, eng, adapter)
+	switch mode {
+	case 1:
+		cErr := eng.RunConfigure(ctx, engine.ConfigureOptions{Agent: tg.TargetID})
+		if cErr == nil {
+			printPostConfigureHintIfNeeded(eng, tg.TargetID)
+		}
+		return true, nil, cErr
+	case 2:
+		PrintManualConfigPaths(eng, adapter)
+		return true, nil, nil
+	default:
+		return false, nil, nil
+	}
 }
 
 func runCitizenVerifyAction(ctx context.Context, eng *engine.Engine, tg engine.TargetStatus) (acted bool, readErr error, err error) {
@@ -1370,35 +1383,6 @@ func runTempVerifyForTarget(ctx context.Context, eng *engine.Engine, targetID st
 	}
 	eng.RenderTestConfigResult(res)
 	return true, nil, nil
-}
-
-func runConfigureForAdapter(ctx context.Context, eng *engine.Engine, target agent.Adapter) (acted bool, readErr error, err error) {
-	meta := target.Meta()
-	modeItems := []ui.MenuItem{
-		{Key: "1", Title: i18n.T("工具帮我配置", "Guided Setup"), Desc: i18n.T("输入 BaseURL 与 API Key，离线原样安全写入（不发网络请求）", "Enter Base URL and API Key; offline verbatim save (no network requests)"), Badge: i18n.T("推荐", "Recommended"), BadgeStatus: ui.StatusOK},
-		{Key: "2", Title: i18n.T("自行配置（跳过）", "Manual Setup (Skip)"), Desc: i18n.T("仅展示配置文件所在路径，不做任何写入", "Show config file paths only without writing anything")},
-		backMenuItem(),
-	}
-	eng.UI.ClearScreen()
-	eng.UI.Menu(i18n.Tf("配置 %s — 选择方式", "Configure %s — Choose Mode", meta.DisplayName), "", modeItems)
-
-	mode, rErr := promptNumberChoice(eng.UI, i18n.T("\n  请选择 [0-2]: ", "\n  Select [0-2]: "), 2)
-	if rErr != nil {
-		return false, rErr, nil
-	}
-	switch mode {
-	case 1:
-		cErr := eng.RunConfigure(ctx, engine.ConfigureOptions{Agent: meta.ID})
-		if cErr == nil {
-			printPostConfigureHintIfNeeded(eng, meta.ID)
-		}
-		return true, nil, cErr
-	case 2:
-		PrintManualConfigPaths(eng, target)
-		return true, nil, nil
-	default:
-		return false, nil, nil
-	}
 }
 
 // PrintManualConfigPaths prints the read-only configuration file paths for the
