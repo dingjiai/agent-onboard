@@ -137,6 +137,34 @@ func updateUserErr(title, cause, fix string, err error) *ui.UserError {
 	return &ui.UserError{Title: title, Cause: cause, Fix: []string{fix}, Err: err}
 }
 
+func validateUpdateURLs(urls []string, allowLoopbackHTTP bool, title, fix string) error {
+	for _, u := range urls {
+		if _, err := ValidateUpdateURL(u, allowLoopbackHTTP); err != nil {
+			return updateUserErr(title, err.Error(), fix, err)
+		}
+	}
+	return nil
+}
+
+func fetchVerifiedUpdateArtifact(ctx context.Context, client *http.Client, urls []string, destPath, expectedSHA256 string, cfg Config) error {
+	if len(urls) > 1 && len(cfg.UpdateBases) == 0 {
+		urls = netutil.RankMirrors(ctx, client, urls, nil, netutil.RankOptions{})
+	}
+	if err := download.FetchFileFromMirrors(ctx, client, urls, destPath, expectedSHA256, cfg.Progress); err != nil {
+		var policyErr *URLPolicyError
+		if errors.As(err, &policyErr) {
+			return updateUserErr(
+				i18n.T("更新下载重定向违反安全策略，已拒绝更新", "Update download redirect violated security policy; update refused"),
+				policyErr.Error(),
+				i18n.T("请确认更新源及下载跳转全程为可信 HTTPS 地址，或前往 GitHub Releases 手动下载。", "Confirm the update source and all redirect hops use trusted HTTPS URLs, or download manually from GitHub Releases."),
+				err,
+			)
+		}
+		return err
+	}
+	return nil
+}
+
 func ManifestURLFromBase(base string) string {
 	trimmed := strings.TrimRight(strings.TrimSpace(base), "/")
 	if trimmed == "" || strings.HasSuffix(strings.ToLower(trimmed), ".json") {
@@ -199,15 +227,13 @@ func ResolveManifestURLs(cfg Config) (urls []string, allowLoopbackHTTP bool) {
 
 func Check(ctx context.Context, cfg Config) (*CheckResult, error) {
 	manifestURLs, allowLoopbackHTTP := ResolveManifestURLs(cfg)
-	for _, u := range manifestURLs {
-		if _, err := ValidateUpdateURL(u, allowLoopbackHTTP); err != nil {
-			return nil, updateUserErr(
-				i18n.T("更新清单地址不安全，已拒绝检查更新", "Unsafe update manifest URL; update check refused"),
-				err.Error(),
-				i18n.T("请确认更新源为可信 HTTPS 地址，或前往 GitHub Releases 查看最新版本。", "Confirm the update source uses a trusted HTTPS URL, or check GitHub Releases for the latest version."),
-				err,
-			)
-		}
+	if err := validateUpdateURLs(
+		manifestURLs,
+		allowLoopbackHTTP,
+		i18n.T("更新清单地址不安全，已拒绝检查更新", "Unsafe update manifest URL; update check refused"),
+		i18n.T("请确认更新源为可信 HTTPS 地址，或前往 GitHub Releases 查看最新版本。", "Confirm the update source uses a trusted HTTPS URL, or check GitHub Releases for the latest version."),
+	); err != nil {
+		return nil, err
 	}
 	client, closeClient := policyHTTPClient(cfg, allowLoopbackHTTP)
 	defer closeClient()
@@ -282,6 +308,9 @@ func Stage(ctx context.Context, cfg Config) (*StagedUpdate, error) {
 		)
 	}
 
+	unsafeDownloadTitle := i18n.T("更新清单包含不安全的下载地址，已拒绝更新", "Update manifest contains an unsafe download URL; update refused")
+	unsafeDownloadFix := i18n.T("请确认更新源为可信 HTTPS 地址，或前往 GitHub Releases 手动下载。", "Confirm the update source uses a trusted HTTPS URL, or download manually from GitHub Releases.")
+
 	var (
 		useZip            bool
 		zipURLs           []string
@@ -298,15 +327,13 @@ func Stage(ctx context.Context, cfg Config) (*StagedUpdate, error) {
 			)
 		}
 		zURLs := art.Zip.CandidateURLs()
-		for _, u := range zURLs {
-			if _, uErr := ValidateUpdateURL(u, checkRes.AllowLoopbackHTTP); uErr != nil {
-				return nil, updateUserErr(
-					i18n.T("更新清单包含不安全的压缩包下载地址，已拒绝更新", "Update manifest contains an unsafe archive download URL; update refused"),
-					uErr.Error(),
-					i18n.T("请确认更新源为可信 HTTPS 地址，或前往 GitHub Releases 手动下载。", "Confirm the update source uses a trusted HTTPS URL, or download manually from GitHub Releases."),
-					uErr,
-				)
-			}
+		if err := validateUpdateURLs(
+			zURLs,
+			checkRes.AllowLoopbackHTTP,
+			i18n.T("更新清单包含不安全的压缩包下载地址，已拒绝更新", "Update manifest contains an unsafe archive download URL; update refused"),
+			unsafeDownloadFix,
+		); err != nil {
+			return nil, err
 		}
 		useZip = true
 		zipURLs = zURLs
@@ -323,15 +350,8 @@ func Stage(ctx context.Context, cfg Config) (*StagedUpdate, error) {
 				nil,
 			)
 		}
-		for _, u := range artifactURLs {
-			if _, uErr := ValidateUpdateURL(u, checkRes.AllowLoopbackHTTP); uErr != nil {
-				return nil, updateUserErr(
-					i18n.T("更新清单包含不安全的下载地址，已拒绝更新", "Update manifest contains an unsafe download URL; update refused"),
-					uErr.Error(),
-					i18n.T("请确认更新源为可信 HTTPS 地址，或前往 GitHub Releases 手动下载。", "Confirm the update source uses a trusted HTTPS URL, or download manually from GitHub Releases."),
-					uErr,
-				)
-			}
+		if err := validateUpdateURLs(artifactURLs, checkRes.AllowLoopbackHTTP, unsafeDownloadTitle, unsafeDownloadFix); err != nil {
+			return nil, err
 		}
 	}
 
@@ -351,19 +371,11 @@ func Stage(ctx context.Context, cfg Config) (*StagedUpdate, error) {
 	var stagedBinPath string
 	var zipErr error
 	if useZip {
-		if len(zipURLs) > 1 && len(cfg.UpdateBases) == 0 {
-			zipURLs = netutil.RankMirrors(ctx, client, zipURLs, nil, netutil.RankOptions{})
-		}
 		zipPath := filepath.Join(tmpDir, "update.zip")
-		if err := download.FetchFileFromMirrors(ctx, client, zipURLs, zipPath, expectedZipSHA256, cfg.Progress); err != nil {
+		if err := fetchVerifiedUpdateArtifact(ctx, client, zipURLs, zipPath, expectedZipSHA256, cfg); err != nil {
 			var policyErr *URLPolicyError
 			if errors.As(err, &policyErr) {
-				return nil, updateUserErr(
-					i18n.T("更新下载重定向违反安全策略，已拒绝更新", "Update download redirect violated security policy; update refused"),
-					policyErr.Error(),
-					i18n.T("请确认更新源及下载跳转全程为可信 HTTPS 地址，或前往 GitHub Releases 手动下载。", "Confirm the update source and all redirect hops use trusted HTTPS URLs, or download manually from GitHub Releases."),
-					err,
-				)
+				return nil, err
 			}
 			zipErr = err
 		} else {
@@ -402,30 +414,13 @@ func Stage(ctx context.Context, cfg Config) (*StagedUpdate, error) {
 		}
 	}
 	if stagedBinPath == "" {
-		for _, u := range artifactURLs {
-			if _, uErr := ValidateUpdateURL(u, checkRes.AllowLoopbackHTTP); uErr != nil {
-				return nil, updateUserErr(
-					i18n.T("更新清单包含不安全的下载地址，已拒绝更新", "Update manifest contains an unsafe download URL; update refused"),
-					uErr.Error(),
-					i18n.T("请确认更新源为可信 HTTPS 地址，或前往 GitHub Releases 手动下载。", "Confirm the update source uses a trusted HTTPS URL, or download manually from GitHub Releases."),
-					uErr,
-				)
+		if useZip {
+			if err := validateUpdateURLs(artifactURLs, checkRes.AllowLoopbackHTTP, unsafeDownloadTitle, unsafeDownloadFix); err != nil {
+				return nil, err
 			}
-		}
-		if len(artifactURLs) > 1 && len(cfg.UpdateBases) == 0 {
-			artifactURLs = netutil.RankMirrors(ctx, client, artifactURLs, nil, netutil.RankOptions{})
 		}
 		stagedBinPath = filepath.Join(tmpDir, filepath.Base(exePath)+".new")
-		if err := download.FetchFileFromMirrors(ctx, client, artifactURLs, stagedBinPath, expectedBinSHA256, cfg.Progress); err != nil {
-			var policyErr *URLPolicyError
-			if errors.As(err, &policyErr) {
-				return nil, updateUserErr(
-					i18n.T("更新下载重定向违反安全策略，已拒绝更新", "Update download redirect violated security policy; update refused"),
-					policyErr.Error(),
-					i18n.T("请确认更新源及下载跳转全程为可信 HTTPS 地址，或前往 GitHub Releases 手动下载。", "Confirm the update source and all redirect hops use trusted HTTPS URLs, or download manually from GitHub Releases."),
-					err,
-				)
-			}
+		if err := fetchVerifiedUpdateArtifact(ctx, client, artifactURLs, stagedBinPath, expectedBinSHA256, cfg); err != nil {
 			return nil, err
 		}
 	}

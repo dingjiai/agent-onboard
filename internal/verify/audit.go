@@ -141,16 +141,17 @@ type auditRunState struct {
 }
 
 type parsedModelResponse struct {
-	ReplyText, ThinkingText, EndpointUsed, SSEError, UpstreamErr                string
-	HasThinking, Truncated, UsedStream, AuthFailed, QuotaExhausted, RateLimited bool
-	ToolCalls                                                                   []auditToolCall
-	Usage                                                                       auditUsage
-	LatencyMs, TTFTMs, MaxStallMs                                               int64
-	ContentChunks                                                               int
-	HTTPStatus                                                                  int
-	RetryAfter                                                                  time.Duration
-	Handshake                                                                   AuditHandshake
-	HasHandshake                                                                bool
+	ReplyText, ThinkingText, EndpointUsed, SSEError, UpstreamErr                         string
+	ResponseID, TruncReason                                                              string
+	Matched, HasThinking, Truncated, UsedStream, AuthFailed, QuotaExhausted, RateLimited bool
+	ToolCalls                                                                            []auditToolCall
+	Usage                                                                                auditUsage
+	LatencyMs, TTFTMs, MaxStallMs                                                        int64
+	ContentChunks                                                                        int
+	HTTPStatus                                                                           int
+	RetryAfter                                                                           time.Duration
+	Handshake                                                                            AuditHandshake
+	HasHandshake                                                                         bool
 }
 
 // RunModelAudit runs the 2-step read-only link/protocol audit and animated Pelican SVG probe.
@@ -806,7 +807,7 @@ func (s *auditRunState) doSingleAuditCall(ctx context.Context, endpoint string, 
 	pt := bytes.TrimSpace(p)
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") || bytes.HasPrefix(pt, []byte("data:")) || bytes.HasPrefix(pt, []byte("event:")) {
 		out.UsedStream = true
-		sseReadErr := s.consumeAuditSSE(br, start, out)
+		sseReadErr := consumeSSE(br, s.opts.Protocol, start, redact.CollectEnvSecrets(s.opts.APIKey), out)
 		out.LatencyMs = time.Since(start).Milliseconds()
 		if out.TTFTMs == 0 && out.SSEError == "" && sseReadErr == nil {
 			out.TTFTMs = out.LatencyMs
@@ -905,7 +906,14 @@ func parseAuditOpenAIJSON(body []byte, out *parsedModelResponse) {
 		out.UpstreamErr = i18n.T("服务商协议不兼容：/v1/responses 返回了旧版 Chat Completions 格式（含 choices 字段）", "Incompatible provider protocol: /v1/responses returned legacy Chat Completions format (choices field)")
 		return
 	}
-	out.Truncated = parsed.Status == "incomplete" || (parsed.IncompleteDetails != nil && parsed.IncompleteDetails.Reason == "max_output_tokens")
+	if strings.EqualFold(strings.TrimSpace(parsed.Status), "incomplete") || (parsed.IncompleteDetails != nil && parsed.IncompleteDetails.Reason == "max_output_tokens") {
+		out.Truncated = true
+		if parsed.IncompleteDetails != nil && strings.TrimSpace(parsed.IncompleteDetails.Reason) != "" {
+			out.TruncReason = strings.TrimSpace(parsed.IncompleteDetails.Reason)
+		} else if out.TruncReason == "" {
+			out.TruncReason = "incomplete"
+		}
+	}
 	if u := parsed.Usage; u != nil {
 		out.Usage = auditUsage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, TotalTokens: u.TotalTokens}
 		if u.OutputTokensDetails != nil && u.OutputTokensDetails.ReasoningTokens > 0 {
@@ -963,6 +971,7 @@ func parseAuditAnthropicJSON(body []byte, out *parsedModelResponse) {
 
 func parseAuditGeminiJSON(body []byte, out *parsedModelResponse) {
 	var parsed struct {
+		ResponseID string `json:"responseId"`
 		Candidates []struct {
 			FinishReason string
 			Content      struct {
@@ -982,12 +991,19 @@ func parseAuditGeminiJSON(body []byte, out *parsedModelResponse) {
 		out.UpstreamErr = i18n.T("无法解析 Gemini generateContent JSON 响应", "failed to parse Gemini generateContent JSON payload")
 		return
 	}
+	if parsed.ResponseID != "" && out.ResponseID == "" {
+		out.ResponseID = parsed.ResponseID
+	}
 	if u := parsed.UsageMetadata; u != nil {
 		out.Usage = auditUsage{InputTokens: u.PromptTokenCount, OutputTokens: u.CandidatesTokenCount, ReasoningTokens: u.ThoughtsTokenCount, TotalTokens: u.TotalTokenCount}
 		out.HasThinking = out.HasThinking || u.ThoughtsTokenCount > 0
 	}
 	if len(parsed.Candidates) > 0 {
-		out.Truncated = strings.EqualFold(parsed.Candidates[0].FinishReason, "MAX_TOKENS")
+		out.Matched = true
+		if reason := strings.TrimSpace(parsed.Candidates[0].FinishReason); strings.EqualFold(reason, "MAX_TOKENS") {
+			out.Truncated = true
+			out.TruncReason = reason
+		}
 		var textBuf, thinkBuf strings.Builder
 		for _, p := range parsed.Candidates[0].Content.Parts {
 			if p.Thought {
@@ -1046,7 +1062,7 @@ func (a *auditSSEAcc) writeDelta(dst *strings.Builder, s string) bool {
 	return true
 }
 
-func (s *auditRunState) consumeAuditSSE(br *bufio.Reader, start time.Time, out *parsedModelResponse) error {
+func consumeSSE(br *bufio.Reader, proto provider.Protocol, start time.Time, secrets []string, out *parsedModelResponse) error {
 	acc := &auditSSEAcc{start: start, out: out, slots: map[int]*sseSlot{}}
 	var readErr error
 	for {
@@ -1055,16 +1071,24 @@ func (s *auditRunState) consumeAuditSSE(br *bufio.Reader, start time.Time, out *
 		payload = strings.TrimSpace(payload)
 		if ok && payload != "" && payload != "[DONE]" {
 			raw := []byte(payload)
-			if hasErr, errMsg := provider.InspectJSONErrorPayload(raw, redact.CollectEnvSecrets(s.opts.APIKey)...); hasErr {
+			if hasErr, errMsg := provider.InspectJSONErrorPayload(raw, secrets...); hasErr {
 				out.SSEError = errMsg
 				out.QuotaExhausted = provider.IsQuotaLikelyError(out.HTTPStatus, errMsg)
 				out.AuthFailed = !out.QuotaExhausted && provider.IsAuthFailureMessage(strings.ToLower(errMsg))
 				if out.SSEError == "" {
-					out.SSEError = i18n.T("上游 SSE 返回错误事件", "Upstream SSE returned an error event")
+					var evt struct{ Type string }
+					if json.Unmarshal(raw, &evt) == nil {
+						if safeType := truncateRunes(redact.ScrubLogText(redact.StripANSI(strings.TrimSpace(evt.Type)), secrets...), 64); safeType != "" {
+							out.SSEError = i18n.Tf("上游 SSE 返回错误事件（%s）", "Upstream SSE returned an error event (%s)", safeType)
+						}
+					}
+					if out.SSEError == "" {
+						out.SSEError = i18n.T("上游 SSE 返回错误事件", "Upstream SSE returned an error event")
+					}
 				}
 				break
 			}
-			switch s.opts.Protocol {
+			switch proto {
 			case provider.ProtocolAnthropicMessages:
 				acc.handleAnthropic(raw)
 			case provider.ProtocolGeminiGenerateContent:
@@ -1084,29 +1108,45 @@ func (s *auditRunState) consumeAuditSSE(br *bufio.Reader, start time.Time, out *
 		}
 	}
 	if out.SSEError == "" {
-		acc.finalize(s.opts.Protocol)
+		acc.finalize(proto)
 	}
 	return readErr
 }
 
 func (a *auditSSEAcc) handleOpenAI(payload []byte) {
 	var evt struct {
-		Type, Text, Arguments, Name string
-		OutputIndex                 int `json:"output_index"`
-		Delta, Response             json.RawMessage
-		Item                        *struct{ Type, Name, Arguments string }
+		ID, Type, Text, Arguments, Name string
+		OutputText                      string `json:"output_text"`
+		OutputIndex                     int    `json:"output_index"`
+		Delta, Response                 json.RawMessage
+		Item                            *struct{ Type, Name, Arguments string }
 	}
 	if json.Unmarshal(payload, &evt) != nil {
 		return
+	}
+	if a.out.ResponseID == "" {
+		if evt.ID != "" {
+			a.out.ResponseID = evt.ID
+		} else if len(evt.Response) > 0 {
+			var r struct{ ID string }
+			if json.Unmarshal(evt.Response, &r) == nil && r.ID != "" {
+				a.out.ResponseID = r.ID
+			}
+		}
 	}
 	var deltaStr string
 	_ = json.Unmarshal(evt.Delta, &deltaStr)
 	switch evt.Type {
 	case "error", "response.failed":
 		a.out.SSEError = i18n.Tf("上游 SSE 返回错误事件（%s）", "Upstream SSE returned an error event (%s)", evt.Type)
+		return
+	case "response.created", "response.in_progress":
+		a.out.Matched = true
 	case "response.output_text.delta":
+		a.out.Matched = true
 		a.oaGotTextDelta = a.writeDelta(&a.slot(evt.OutputIndex).Text, deltaStr) || a.oaGotTextDelta
 	case "response.output_text.done":
+		a.out.Matched = true
 		if evt.Text != "" {
 			a.slot(evt.OutputIndex).DoneText = evt.Text
 		}
@@ -1141,18 +1181,36 @@ func (a *auditSSEAcc) handleOpenAI(payload []byte) {
 			s.DoneArgs = evt.Arguments
 		}
 	case "response.completed", "response.incomplete":
-		a.out.Truncated = a.out.Truncated || evt.Type == "response.incomplete"
+		a.out.Matched = true
 		if len(evt.Response) > 0 {
 			parseAuditOpenAIJSON(evt.Response, &a.oaCompleted)
 		}
+		if evt.Type == "response.incomplete" {
+			a.out.Truncated = true
+			if a.oaCompleted.TruncReason == "" && a.out.TruncReason == "" {
+				a.out.TruncReason = "incomplete"
+			}
+		}
+	case "":
+		if deltaStr != "" {
+			a.out.Matched = true
+			a.oaGotTextDelta = a.writeDelta(&a.slot(evt.OutputIndex).Text, deltaStr) || a.oaGotTextDelta
+		}
+	}
+	if t := strings.TrimSpace(evt.OutputText); t != "" {
+		a.out.Matched = true
+		a.oaGotTextDelta = a.writeDelta(&a.slot(evt.OutputIndex).Text, t) || a.oaGotTextDelta
 	}
 }
 
 func (a *auditSSEAcc) handleAnthropic(payload []byte) {
 	var evt struct {
-		Type         string
-		Index        int
-		Message      *struct{ Usage *wireTokenUsage }
+		ID, Type string
+		Index    int
+		Message  *struct {
+			ID    string
+			Usage *wireTokenUsage
+		}
 		ContentBlock *anthropicWireBlock `json:"content_block"`
 		Delta        *struct {
 			Type, Text, Thinking string
@@ -1164,6 +1222,13 @@ func (a *auditSSEAcc) handleAnthropic(payload []byte) {
 	if json.Unmarshal(payload, &evt) != nil {
 		return
 	}
+	if a.out.ResponseID == "" {
+		if evt.ID != "" {
+			a.out.ResponseID = evt.ID
+		} else if evt.Message != nil && evt.Message.ID != "" {
+			a.out.ResponseID = evt.Message.ID
+		}
+	}
 	if evt.Message != nil && evt.Message.Usage != nil {
 		evt.Usage = evt.Message.Usage
 	}
@@ -1173,10 +1238,15 @@ func (a *auditSSEAcc) handleAnthropic(payload []byte) {
 	switch evt.Type {
 	case "error":
 		a.out.SSEError = i18n.T("上游 Anthropic SSE 返回错误事件", "Upstream Anthropic SSE returned an error event")
+	case "message_start", "message_stop":
+		a.out.Matched = true
 	case "content_block_start":
+		a.out.Matched = true
 		if cb := evt.ContentBlock; cb != nil {
 			blk := &sseSlot{Type: cb.Type, Name: cb.Name}
-			a.writeDelta(&blk.Text, cb.Text)
+			if cb.Type == "" || cb.Type == "text" {
+				a.writeDelta(&blk.Text, cb.Text)
+			}
 			if cb.Thinking != "" || cb.Type == "thinking" || cb.Type == "redacted_thinking" {
 				a.out.HasThinking = true
 				a.writeDelta(&blk.Think, cb.Thinking)
@@ -1188,12 +1258,21 @@ func (a *auditSSEAcc) handleAnthropic(payload []byte) {
 			}
 			a.slots[evt.Index] = blk
 		}
-	case "content_block_delta":
+	case "content_block_delta", "":
+		if evt.Type == "content_block_delta" {
+			a.out.Matched = true
+		}
 		if evt.Delta != nil {
 			blk := a.slot(evt.Index)
-			switch evt.Delta.Type {
+			switch strings.TrimSpace(evt.Delta.Type) {
 			case "text_delta":
-				a.writeDelta(&blk.Text, evt.Delta.Text)
+				if a.writeDelta(&blk.Text, evt.Delta.Text) {
+					a.out.Matched = true
+				}
+			case "":
+				if (blk.Type == "" || blk.Type == "text") && a.writeDelta(&blk.Text, evt.Delta.Text) {
+					a.out.Matched = true
+				}
 			case "thinking_delta":
 				a.out.HasThinking = a.writeDelta(&blk.Think, evt.Delta.Thinking) || a.out.HasThinking
 			case "input_json_delta":
@@ -1201,13 +1280,28 @@ func (a *auditSSEAcc) handleAnthropic(payload []byte) {
 			}
 		}
 	case "message_delta":
-		a.out.Truncated = a.out.Truncated || (evt.Delta != nil && evt.Delta.StopReason == "max_tokens")
+		a.out.Matched = true
+		if evt.Delta != nil {
+			if reason := strings.TrimSpace(evt.Delta.StopReason); strings.EqualFold(reason, "max_tokens") {
+				a.out.Truncated = true
+				a.out.TruncReason = reason
+			}
+		}
 	}
 }
 
 func (a *auditSSEAcc) handleGemini(payload []byte) {
 	var frame parsedModelResponse
 	parseAuditGeminiJSON(payload, &frame)
+	if frame.ResponseID != "" && a.out.ResponseID == "" {
+		a.out.ResponseID = frame.ResponseID
+	}
+	if frame.Matched {
+		a.out.Matched = true
+	}
+	if frame.TruncReason != "" {
+		a.out.TruncReason = frame.TruncReason
+	}
 	a.out.HasThinking, a.out.Truncated = a.out.HasThinking || frame.HasThinking, a.out.Truncated || frame.Truncated
 	a.writeDelta(&a.slot(0).Think, frame.ThinkingText)
 	a.writeDelta(&a.slot(0).Text, frame.ReplyText)
@@ -1252,6 +1346,9 @@ func (a *auditSSEAcc) finalize(proto provider.Protocol) {
 	}
 	if len(a.out.ToolCalls) == 0 {
 		a.out.ToolCalls = a.oaCompleted.ToolCalls
+	}
+	if a.oaCompleted.TruncReason != "" {
+		a.out.TruncReason = a.oaCompleted.TruncReason
 	}
 	a.out.HasThinking, a.out.Truncated = a.out.HasThinking || a.oaCompleted.HasThinking, a.out.Truncated || a.oaCompleted.Truncated
 	if a.oaCompleted.Usage.TotalTokens > 0 || a.oaCompleted.Usage.OutputTokens > 0 {

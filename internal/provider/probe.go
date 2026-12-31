@@ -108,9 +108,7 @@ func DoJSONProbe(ctx context.Context, opts JSONProbeOptions) (*JSONProbeResponse
 			proxyCfg = netutil.ResolveProxy(ctx)
 		}
 		client = netutil.NewHTTPClient(timeout, proxyCfg)
-		if tr, ok := client.Transport.(*http.Transport); ok {
-			defer tr.CloseIdleConnections()
-		}
+		defer client.CloseIdleConnections()
 	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)

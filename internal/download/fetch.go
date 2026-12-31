@@ -200,9 +200,7 @@ func FetchFile(ctx context.Context, opts Options) error {
 	client := opts.HTTPClient
 	if client == nil {
 		client = NewHTTPClient(netutil.ResolveProxy(ctx))
-		if tr, ok := client.Transport.(*http.Transport); ok {
-			defer tr.CloseIdleConnections()
-		}
+		defer client.CloseIdleConnections()
 	}
 	retries := opts.MaxRetries
 	if retries <= 0 {
@@ -294,9 +292,7 @@ func FetchFileFromMirrors(ctx context.Context, client *http.Client, urls []strin
 	}
 	if client == nil {
 		client = NewHTTPClient(netutil.ResolveProxy(ctx))
-		if tr, ok := client.Transport.(*http.Transport); ok {
-			defer tr.CloseIdleConnections()
-		}
+		defer client.CloseIdleConnections()
 	}
 
 	partPath := destPath + ".part"
@@ -352,9 +348,7 @@ func FetchBytesFromMirrors(ctx context.Context, urls []string, opts FetchBytesOp
 	client := opts.Client
 	if client == nil {
 		client = NewHTTPClient(netutil.ResolveProxy(ctx))
-		if tr, ok := client.Transport.(*http.Transport); ok {
-			defer tr.CloseIdleConnections()
-		}
+		defer client.CloseIdleConnections()
 	}
 	maxAttempts := opts.MaxAttempts
 	if maxAttempts <= 0 {

@@ -640,3 +640,94 @@ func TestFetchManifestFastFailsOnProxyError(t *testing.T) {
 		t.Fatalf("expected proxy hint first in Fix, got %v", ue.Fix)
 	}
 }
+
+func TestStageZipURLPolicyNoFallbackAndUnsafeRawURLRejected(t *testing.T) {
+	binPayload := []byte("raw-binary-payload")
+	binSum := sha256.Sum256(binPayload)
+	binSHA := hex.EncodeToString(binSum[:])
+	plat := runtime.GOOS + "/" + runtime.GOARCH
+
+	// Case 1: zip download hits a redirect URL policy violation -> must abort immediately without falling back to raw.bin.
+	var rawHits atomic.Int32
+	policySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			_ = json.NewEncoder(w).Encode(Manifest{
+				Version: "v0.6.0",
+				Artifacts: map[string]Artifact{
+					plat: {
+						URL:    "http://" + r.Host + "/raw.bin",
+						SHA256: binSHA,
+						Zip:    &Artifact{URL: "http://" + r.Host + "/redir.zip", SHA256: binSHA},
+					},
+				},
+			})
+		case "/redir.zip":
+			http.Redirect(w, r, "http://evil.example.com/update.zip", http.StatusFound)
+		case "/raw.bin":
+			rawHits.Add(1)
+			_, _ = w.Write(binPayload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer policySrv.Close()
+
+	exeDir := t.TempDir()
+	fakeExe := filepath.Join(exeDir, "agent-onboard.exe")
+	if err := os.WriteFile(fakeExe, []byte("old-v0.2.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Stage(context.Background(), Config{
+		CurrentVersion:      "0.2.0",
+		ExplicitManifestURL: policySrv.URL + "/manifest.json",
+		AllowLoopbackHTTP:   true,
+		HTTPClient:          policySrv.Client(),
+		ExePathFunc:         func() (string, error) { return fakeExe, nil },
+		TempRoots:           []string{t.TempDir()},
+		Getenv:              emptyGetenv,
+	})
+	var policyErr *URLPolicyError
+	if !errors.As(err, &policyErr) {
+		t.Fatalf("expected *URLPolicyError on zip redirect policy violation, got %v", err)
+	}
+	if rawHits.Load() != 0 {
+		t.Fatalf("expected zip URLPolicyError to short-circuit without falling back to raw.bin, got rawHits=%d", rawHits.Load())
+	}
+
+	// Case 2: zip fails with 502 and falls back to an unsafe plaintext non-loopback artifact URL -> rejected before download.
+	fallbackSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			_ = json.NewEncoder(w).Encode(Manifest{
+				Version: "v0.6.0",
+				Artifacts: map[string]Artifact{
+					plat: {
+						URL:    "http://evil.example.com/raw.bin",
+						SHA256: binSHA,
+						Zip:    &Artifact{URL: "http://" + r.Host + "/broken.zip", SHA256: binSHA},
+					},
+				},
+			})
+		case "/broken.zip":
+			w.WriteHeader(http.StatusBadGateway)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fallbackSrv.Close()
+
+	_, err = Stage(context.Background(), Config{
+		CurrentVersion:      "0.2.0",
+		ExplicitManifestURL: fallbackSrv.URL + "/manifest.json",
+		AllowLoopbackHTTP:   true,
+		HTTPClient:          fallbackSrv.Client(),
+		ExePathFunc:         func() (string, error) { return fakeExe, nil },
+		TempRoots:           []string{t.TempDir()},
+		Getenv:              emptyGetenv,
+	})
+	if !errors.As(err, &policyErr) {
+		t.Fatalf("expected *URLPolicyError when fallback artifact URL is unsafe HTTP, got %v", err)
+	}
+}

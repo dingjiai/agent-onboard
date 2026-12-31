@@ -22,11 +22,7 @@ var DefaultProbeURLs = map[string]string{
 	catalog.AuthScopeAntigravityCLI: "https://accounts.google.com/generate_204",
 }
 
-// CheckOfficialLoginGate performs a bounded 3.5s connectivity and geo-block precheck
-// before official OAuth login without touching any local configuration files.
-func (r *Runner) CheckOfficialLoginGate(ctx context.Context, authScope string) error {
-	probeCtx, cancel := context.WithTimeout(ctx, officialLoginProbeTimeout)
-	defer cancel()
+func (r *Runner) probeOfficialScope(ctx context.Context, authScope string, proxyCfg netutil.ProxyConfig) (netutil.EndpointProbeResult, bool) {
 	traceURL := DefaultProbeURLs[authScope]
 	if traceURL == "" {
 		traceURL = DefaultProbeURLs[catalog.AuthScopeCodex]
@@ -36,7 +32,15 @@ func (r *Runner) CheckOfficialLoginGate(ctx context.Context, authScope string) e
 		probeFn = r.NetworkProbeFn
 	}
 	checkGeo := authScope != catalog.AuthScopeAntigravityCLI
-	pr := probeFn(probeCtx, traceURL, r.resolveProxy(probeCtx), checkGeo)
+	return probeFn(ctx, traceURL, proxyCfg, checkGeo), checkGeo
+}
+
+// CheckOfficialLoginGate performs a bounded 3.5s connectivity and geo-block precheck
+// before official OAuth login without touching any local configuration files.
+func (r *Runner) CheckOfficialLoginGate(ctx context.Context, authScope string) error {
+	probeCtx, cancel := context.WithTimeout(ctx, officialLoginProbeTimeout)
+	defer cancel()
+	pr, checkGeo := r.probeOfficialScope(probeCtx, authScope, r.resolveProxy(probeCtx))
 	if !pr.Reachable {
 		if !pr.GeoBlocked && (pr.ErrorCategory == "hijacked" || pr.ErrorCategory == "http_error") {
 			if r.UI != nil {
@@ -122,10 +126,6 @@ func (r *Runner) CheckOfficialNetwork(ctx context.Context) OfficialNetworkStatus
 	defer cancel()
 
 	proxyCfg := r.resolveProxy(probeCtx)
-	probeFn := netutil.ProbeEndpoint
-	if r.NetworkProbeFn != nil {
-		probeFn = r.NetworkProbeFn
-	}
 
 	results := make([]OfficialScopeStatus, len(officialNetworkScopes))
 	var wg sync.WaitGroup
@@ -133,12 +133,7 @@ func (r *Runner) CheckOfficialNetwork(ctx context.Context) OfficialNetworkStatus
 		wg.Add(1)
 		go func(idx int, sc string) {
 			defer wg.Done()
-			traceURL := DefaultProbeURLs[sc]
-			if traceURL == "" {
-				traceURL = DefaultProbeURLs[catalog.AuthScopeCodex]
-			}
-			checkGeo := sc != catalog.AuthScopeAntigravityCLI
-			pr := probeFn(probeCtx, traceURL, proxyCfg, checkGeo)
+			pr, _ := r.probeOfficialScope(probeCtx, sc, proxyCfg)
 			results[idx] = classifyOfficialScopeStatus(pr)
 		}(i, scope)
 	}

@@ -572,23 +572,19 @@ func selectProbeModel(opts ProbeModelsOptions, models []string, defaultModel str
 	return selected
 }
 
-func probeGeminiModels(ctx context.Context, httpClient *http.Client, opts ProbeModelsOptions, key string) (*ModelsResult, error) {
-	base, err := NormalizeGeminiBaseURL(opts.BaseURL)
-	if err != nil {
-		return nil, err
-	}
-	meta := ProtocolMeta[ProtocolGeminiGenerateContent]
+func probeDualAuthModels(
+	ctx context.Context,
+	httpClient *http.Client,
+	opts ProbeModelsOptions,
+	key, base string,
+	meta ProtocolSpec,
+	makeHeaders func(mode string) map[string]string,
+	parseModels func(*JSONProbeResponse) ([]string, bool),
+) (*ModelsResult, error) {
 	endpoint := strings.TrimRight(base, "/") + meta.ModelsProbePath
-
 	authOrder := []string{AuthModeXAPIKey, AuthModeBearer}
 	if opts.AuthModeHint == AuthModeBearer {
 		authOrder = []string{AuthModeBearer, AuthModeXAPIKey}
-	}
-	makeHeaders := func(mode string) map[string]string {
-		if mode == AuthModeBearer {
-			return map[string]string{"Authorization": "Bearer " + key}
-		}
-		return map[string]string{"x-goog-api-key": key}
 	}
 
 	var (
@@ -599,46 +595,46 @@ func probeGeminiModels(ctx context.Context, httpClient *http.Client, opts ProbeM
 		degradeMode      = authOrder[0]
 	)
 	for _, mode := range authOrder {
-		probeRes, proxyCfg, reqErr := DoJSONProbe(ctx, JSONProbeOptions{
-			HTTPClient: httpClient, ProxyConfig: opts.ProxyConfig, Timeout: defaultHTTPTimeout,
-			Method: http.MethodGet, Endpoint: endpoint, Headers: makeHeaders(mode),
-			MaxBodyBytes: 2 << 20, Secrets: []string{key},
+		degradeMode = mode
+		res, proxyCfg, reqErr := DoJSONProbe(ctx, JSONProbeOptions{
+			HTTPClient:   httpClient,
+			ProxyConfig:  opts.ProxyConfig,
+			Timeout:      defaultHTTPTimeout,
+			MaxBodyBytes: 2 << 20,
+			Method:       http.MethodGet,
+			Endpoint:     endpoint,
+			Headers:      makeHeaders(mode),
+			Secrets:      []string{key},
 		})
 		if reqErr != nil {
 			return nil, buildConnectError(endpoint, reqErr, key, proxyCfg)
 		}
-		status := probeRes.StatusCode
+
+		status := res.StatusCode
 		switch {
 		case status >= 200 && status < 300:
-			if !probeRes.HasErrorPayload {
-				if models, parseErr := parseGeminiModels(probeRes.Body); parseErr == nil {
-					return &ModelsResult{
-						ResolvedBaseURL: base,
-						URLCorrected:    isBaseURLCorrected(opts.BaseURL, base),
-						AuthMode:        mode,
-						Models:          models,
-						SelectedModel:   selectProbeModel(opts, models, meta.DefaultModel),
-					}, nil
-				}
+			if parsed, ok := parseModels(res); ok {
+				return &ModelsResult{
+					ResolvedBaseURL: base,
+					URLCorrected:    isBaseURLCorrected(opts.BaseURL, base),
+					AuthMode:        mode,
+					Models:          parsed,
+					SelectedModel:   selectProbeModel(opts, parsed, meta.DefaultModel),
+				}, nil
 			}
-			if probeRes.HasErrorPayload && !IsQuotaLikelyError(status, probeRes.ErrorMessage) && IsAuthFailureMessage(strings.ToLower(probeRes.ErrorMessage)) {
+			if res.HasErrorPayload && !IsQuotaLikelyError(status, res.ErrorMessage) && IsAuthFailureMessage(strings.ToLower(res.ErrorMessage)) {
 				authFailures++
-				lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID
+				lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = http.StatusUnauthorized, res.ErrorMessage, res.RequestID
 				continue
 			}
-			// 200 SPA HTML or non-auth payload: degrade cleanly to Stage B (:generateContent).
-			degradeMode = mode
-		case status == http.StatusUnauthorized || (status == http.StatusForbidden && !IsQuotaLikelyError(status, probeRes.ErrorMessage)):
+		case status == http.StatusUnauthorized || (status == http.StatusForbidden && !IsQuotaLikelyError(status, res.ErrorMessage)):
 			authFailures++
-			lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = status, probeRes.ErrorMessage, probeRes.RequestID
+			lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = status, res.ErrorMessage, res.RequestID
 			continue
-		case (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) && !IsQuotaLikelyError(status, probeRes.ErrorMessage) && IsAuthFailureMessage(strings.ToLower(probeRes.ErrorMessage)):
+		case (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) && !IsQuotaLikelyError(status, res.ErrorMessage) && IsAuthFailureMessage(strings.ToLower(res.ErrorMessage)):
 			authFailures++
-			lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID
+			lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = http.StatusUnauthorized, res.ErrorMessage, res.RequestID
 			continue
-		default:
-			// 404/405/501/402/403-quota/429/5xx: degrade cleanly to Stage B (:generateContent).
-			degradeMode = mode
 		}
 		break
 	}
@@ -652,6 +648,28 @@ func probeGeminiModels(ctx context.Context, httpClient *http.Client, opts ProbeM
 		Models:          nil,
 		SelectedModel:   selectProbeModel(opts, nil, meta.DefaultModel),
 	}, nil
+}
+
+func probeGeminiModels(ctx context.Context, httpClient *http.Client, opts ProbeModelsOptions, key string) (*ModelsResult, error) {
+	base, err := NormalizeGeminiBaseURL(opts.BaseURL)
+	if err != nil {
+		return nil, err
+	}
+	return probeDualAuthModels(ctx, httpClient, opts, key, base, ProtocolMeta[ProtocolGeminiGenerateContent],
+		func(mode string) map[string]string {
+			if mode == AuthModeBearer {
+				return map[string]string{"Authorization": "Bearer " + key}
+			}
+			return map[string]string{"x-goog-api-key": key}
+		},
+		func(res *JSONProbeResponse) ([]string, bool) {
+			if res.HasErrorPayload {
+				return nil, false
+			}
+			models, err := parseGeminiModels(res.Body)
+			return models, err == nil
+		},
+	)
 }
 
 func parseGeminiModels(body []byte) ([]string, error) {
@@ -804,92 +822,18 @@ func probeAnthropicModels(ctx context.Context, httpClient *http.Client, opts Pro
 	if err != nil {
 		return nil, err
 	}
-	meta := ProtocolMeta[ProtocolAnthropicMessages]
-	endpoint := strings.TrimRight(base, "/") + meta.ModelsProbePath
-
-	authOrder := []string{AuthModeXAPIKey, AuthModeBearer}
-	if opts.AuthModeHint == AuthModeBearer {
-		authOrder = []string{AuthModeBearer, AuthModeXAPIKey}
-	}
-
-	makeHeaders := func(mode string) map[string]string {
-		h := map[string]string{"anthropic-version": AnthropicVersion}
-		if mode == AuthModeBearer {
-			h["Authorization"] = "Bearer " + key
-		} else {
-			h["x-api-key"] = key
-		}
-		return h
-	}
-
-	var (
-		authFailures     int
-		lastUnauthStatus int
-		lastUnauthMsg    string
-		lastUnauthReqID  string
-		degradeMode      = authOrder[0]
+	return probeDualAuthModels(ctx, httpClient, opts, key, base, ProtocolMeta[ProtocolAnthropicMessages],
+		func(mode string) map[string]string {
+			h := map[string]string{"anthropic-version": AnthropicVersion}
+			if mode == AuthModeBearer {
+				h["Authorization"] = "Bearer " + key
+			} else {
+				h["x-api-key"] = key
+			}
+			return h
+		},
+		parseModelsListPayload,
 	)
-	for _, mode := range authOrder {
-		degradeMode = mode
-		res, proxyCfg, reqErr := DoJSONProbe(ctx, JSONProbeOptions{
-			HTTPClient:   httpClient,
-			ProxyConfig:  opts.ProxyConfig,
-			Timeout:      defaultHTTPTimeout,
-			MaxBodyBytes: 2 << 20,
-			Method:       http.MethodGet,
-			Endpoint:     endpoint,
-			Headers:      makeHeaders(mode),
-			Secrets:      []string{key},
-		})
-		if reqErr != nil {
-			return nil, buildConnectError(endpoint, reqErr, key, proxyCfg)
-		}
-
-		status := res.StatusCode
-		switch {
-		case status >= 200 && status < 300:
-			if parsed, ok := parseModelsListPayload(res); ok {
-				return &ModelsResult{
-					ResolvedBaseURL: base,
-					URLCorrected:    isBaseURLCorrected(opts.BaseURL, base),
-					AuthMode:        mode,
-					Models:          parsed,
-					SelectedModel:   selectProbeModel(opts, parsed, meta.DefaultModel),
-				}, nil
-			}
-			if res.HasErrorPayload && !IsQuotaLikelyError(status, res.ErrorMessage) && IsAuthFailureMessage(strings.ToLower(res.ErrorMessage)) {
-				authFailures++
-				lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = http.StatusUnauthorized, res.ErrorMessage, res.RequestID
-				continue
-			}
-			break
-
-		case status == http.StatusUnauthorized || (status == http.StatusForbidden && !IsQuotaLikelyError(status, res.ErrorMessage)):
-			authFailures++
-			lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = status, res.ErrorMessage, res.RequestID
-			continue
-
-		case (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) && !IsQuotaLikelyError(status, res.ErrorMessage) && IsAuthFailureMessage(strings.ToLower(res.ErrorMessage)):
-			authFailures++
-			lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = http.StatusUnauthorized, res.ErrorMessage, res.RequestID
-			continue
-
-		default:
-			break
-		}
-		break
-	}
-
-	if authFailures == len(authOrder) {
-		return nil, buildUnauthorizedError(lastUnauthStatus, lastUnauthMsg, lastUnauthReqID)
-	}
-	return &ModelsResult{
-		ResolvedBaseURL: base,
-		URLCorrected:    isBaseURLCorrected(opts.BaseURL, base),
-		AuthMode:        degradeMode,
-		Models:          nil,
-		SelectedModel:   selectProbeModel(opts, nil, meta.DefaultModel),
-	}, nil
 }
 
 func buildConnectError(endpoint string, reqErr error, key string, proxyCfg netutil.ProxyConfig) error {

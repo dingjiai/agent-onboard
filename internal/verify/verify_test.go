@@ -165,13 +165,13 @@ func TestProbeProtocolStrictnessAndAnthropicAuthFallback(t *testing.T) {
 	}
 
 	// 7. SSE error frames and ping-only streams are rejected.
-	if _, _, sseErr, _, ok := parseSSEReply([]byte("data: {\"type\":\"ping\"}\n\n")); ok || sseErr != "" {
+	if _, _, sseErr, _, ok := parseSSEReply(provider.ProtocolOpenAIResponses, []byte("data: {\"type\":\"ping\"}\n\n")); ok || sseErr != "" {
 		t.Fatalf("expected ping-only SSE to be rejected, got ok=%v err=%q", ok, sseErr)
 	}
-	if _, _, sseErr, _, ok := parseSSEReply([]byte("data: {\"type\":\"error\",\"error\":{\"message\":\"rate limit\"}}\n\n")); ok || sseErr == "" {
+	if _, _, sseErr, _, ok := parseSSEReply(provider.ProtocolAnthropicMessages, []byte("data: {\"type\":\"error\",\"error\":{\"message\":\"rate limit\"}}\n\n")); ok || sseErr == "" {
 		t.Fatalf("expected SSE error frame to be rejected, got ok=%v err=%q", ok, sseErr)
 	}
-	if _, _, sseErr, _, ok := parseSSEReply([]byte("data: {\"type\":\"response.failed\"}\n\n")); ok || sseErr == "" {
+	if _, _, sseErr, _, ok := parseSSEReply(provider.ProtocolOpenAIResponses, []byte("data: {\"type\":\"response.failed\"}\n\n")); ok || sseErr == "" {
 		t.Fatalf("expected SSE response.failed to be rejected, got ok=%v err=%q", ok, sseErr)
 	}
 
@@ -207,7 +207,7 @@ func TestProbeProtocolStrictnessAndAnthropicAuthFallback(t *testing.T) {
 	if revErr != nil || revRes == nil || revRes.AuthMode != config.AuthModeXAPIKey {
 		t.Fatalf("expected Bearer -> x-api-key fallback on 200 wrapped auth error, got res=%+v err=%v", revRes, revErr)
 	}
-	if _, _, sseErr, _, ok := parseSSEReply([]byte(`data: {"type":"response.failed","response":{"error":{"code":"insufficient_quota","message":"quota for `+secret+`"}}}`+"\n\n"), secret); ok || !strings.Contains(sseErr, "quota") || strings.Contains(sseErr, secret) {
+	if _, _, sseErr, _, ok := parseSSEReply(provider.ProtocolOpenAIResponses, []byte(`data: {"type":"response.failed","response":{"error":{"code":"insufficient_quota","message":"quota for `+secret+`"}}}`+"\n\n"), secret); ok || !strings.Contains(sseErr, "quota") || strings.Contains(sseErr, secret) {
 		t.Fatalf("expected nested response.failed details with secret redacted, got ok=%v err=%q", ok, sseErr)
 	}
 }
@@ -324,7 +324,7 @@ func TestParseSSEReplyFiltersThinkingAndDetectsTruncation(t *testing.T) {
 		`data: {"type":"response.incomplete","response":{"id":"resp_t1","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}`,
 		"",
 	}, "\n")
-	if _, reply, sseErr, truncReason, ok := parseSSEReply([]byte(openaiTruncSSE)); !ok || sseErr != "" || reply != "" || truncReason != "max_output_tokens" {
+	if _, reply, sseErr, truncReason, ok := parseSSEReply(provider.ProtocolOpenAIResponses, []byte(openaiTruncSSE)); !ok || sseErr != "" || reply != "" || truncReason != "max_output_tokens" {
 		t.Fatalf("OpenAI reasoning-only incomplete SSE: got reply=%q sseErr=%q trunc=%q ok=%v", reply, sseErr, truncReason, ok)
 	}
 
@@ -336,7 +336,7 @@ func TestParseSSEReplyFiltersThinkingAndDetectsTruncation(t *testing.T) {
 		`data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}`,
 		"",
 	}, "\n")
-	if _, reply, sseErr, truncReason, ok := parseSSEReply([]byte(anthTruncSSE)); !ok || sseErr != "" || reply != "" || truncReason != "max_tokens" {
+	if _, reply, sseErr, truncReason, ok := parseSSEReply(provider.ProtocolAnthropicMessages, []byte(anthTruncSSE)); !ok || sseErr != "" || reply != "" || truncReason != "max_tokens" {
 		t.Fatalf("Anthropic thinking-only max_tokens SSE: got reply=%q sseErr=%q trunc=%q ok=%v", reply, sseErr, truncReason, ok)
 	}
 
@@ -418,13 +418,13 @@ func TestProbeReplyTextStripsANSIAndScrubsSecrets(t *testing.T) {
 func TestParseSSEReplyAndProbeGeminiSSEStream(t *testing.T) {
 	gemSSE := "data: {\"responseId\":\"gem-sse-1\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"internal reasoning\",\"thought\":true}]}}]}\n\n" +
 		"data: {\"responseId\":\"gem-sse-1\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"你好\"},{\"text\":\"世界\"}]},\"finishReason\":\"STOP\"}]}\n\n"
-	id, reply, sseErr, truncReason, ok := parseSSEReply([]byte(gemSSE))
+	id, reply, sseErr, truncReason, ok := parseSSEReply(provider.ProtocolGeminiGenerateContent, []byte(gemSSE))
 	if !ok || sseErr != "" || truncReason != "" || id != "gem-sse-1" || reply != "你好世界" {
 		t.Fatalf("parseSSEReply(Gemini SSE) = (id=%q reply=%q err=%q trunc=%q ok=%v), want (gem-sse-1, 你好世界, \"\", \"\", true)", id, reply, sseErr, truncReason, ok)
 	}
 
 	gemTruncSSE := "data: {\"responseId\":\"gem-sse-2\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"thinking only\",\"thought\":true}]},\"finishReason\":\"MAX_TOKENS\"}]}\n\n"
-	id2, reply2, sseErr2, truncReason2, ok2 := parseSSEReply([]byte(gemTruncSSE))
+	id2, reply2, sseErr2, truncReason2, ok2 := parseSSEReply(provider.ProtocolGeminiGenerateContent, []byte(gemTruncSSE))
 	if !ok2 || sseErr2 != "" || id2 != "gem-sse-2" || reply2 != "" || truncReason2 != "MAX_TOKENS" {
 		t.Fatalf("parseSSEReply(Gemini MAX_TOKENS SSE) = (id=%q reply=%q err=%q trunc=%q ok=%v)", id2, reply2, sseErr2, truncReason2, ok2)
 	}
@@ -437,5 +437,50 @@ func TestParseSSEReplyAndProbeGeminiSSEStream(t *testing.T) {
 	res, err := ProbeGeminiGenerateContentWithAuth(context.Background(), srv.Client(), srv.URL, "sk-gem-sse", "gemini-2.5-pro", config.AuthModeXAPIKey)
 	if err != nil || res.ReplyText != "你好世界" {
 		t.Fatalf("ProbeGeminiGenerateContentWithAuth(SSE) = (%+v, %v), want ReplyText=你好世界", res, err)
+	}
+}
+
+func TestParseSSEReplyProtocolEdgeCasesAndErrorTypeRedaction(t *testing.T) {
+	// 1. Anthropic empty delta.type: accepted for text block, ignored for thinking block.
+	anthEmptyDeltaType := strings.Join([]string{
+		`data: {"type":"message_start","message":{"id":"msg_e1"}}`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","text":"leaked"}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"text":"hidden"}}`,
+		`data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":"你"}}`,
+		`data: {"type":"content_block_delta","index":1,"delta":{"text":"好"}}`,
+		"",
+	}, "\n")
+	if id, reply, sseErr, _, ok := parseSSEReply(provider.ProtocolAnthropicMessages, []byte(anthEmptyDeltaType)); !ok || sseErr != "" || id != "msg_e1" || reply != "你好" {
+		t.Fatalf("Anthropic empty delta.type = (id=%q reply=%q err=%q ok=%v), want (msg_e1, 你好, \"\", true)", id, reply, sseErr, ok)
+	}
+	if _, reply, sseErr, _, ok := parseSSEReply(provider.ProtocolAnthropicMessages, []byte("data: {\"delta\":{\"text\":\"bare\"}}\n\n")); !ok || sseErr != "" || reply != "bare" {
+		t.Fatalf("Anthropic bare delta = (reply=%q err=%q ok=%v), want (bare, \"\", true)", reply, sseErr, ok)
+	}
+
+	// 2. OpenAI output_text.done, top-level output_text, bare string delta, and completed-as-incomplete.
+	if _, reply, sseErr, _, ok := parseSSEReply(provider.ProtocolOpenAIResponses, []byte("data: {\"type\":\"response.output_text.done\",\"text\":\"done-only\"}\n\n")); !ok || sseErr != "" || reply != "done-only" {
+		t.Fatalf("OpenAI output_text.done = (reply=%q err=%q ok=%v)", reply, sseErr, ok)
+	}
+	if _, reply, sseErr, _, ok := parseSSEReply(provider.ProtocolOpenAIResponses, []byte("data: {\"output_text\":\"top-level\"}\n\n")); !ok || sseErr != "" || reply != "top-level" {
+		t.Fatalf("OpenAI top-level output_text = (reply=%q err=%q ok=%v)", reply, sseErr, ok)
+	}
+	if _, reply, sseErr, _, ok := parseSSEReply(provider.ProtocolOpenAIResponses, []byte("data: {\"delta\":\"raw-delta\"}\n\n")); !ok || sseErr != "" || reply != "raw-delta" {
+		t.Fatalf("OpenAI bare delta = (reply=%q err=%q ok=%v)", reply, sseErr, ok)
+	}
+	oaCompletedIncomplete := `data: {"type":"response.completed","response":{"id":"resp_ci","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}` + "\n\n"
+	if id, reply, sseErr, trunc, ok := parseSSEReply(provider.ProtocolOpenAIResponses, []byte(oaCompletedIncomplete)); !ok || sseErr != "" || id != "resp_ci" || reply != "" || trunc != "max_output_tokens" {
+		t.Fatalf("OpenAI completed incomplete = (id=%q reply=%q err=%q trunc=%q ok=%v)", id, reply, sseErr, trunc, ok)
+	}
+
+	// 3. Cross-protocol SSE frame rejected.
+	if _, _, sseErr, _, ok := parseSSEReply(provider.ProtocolOpenAIResponses, []byte("data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_x\"}}\n\n")); ok || sseErr != "" {
+		t.Fatalf("expected cross-protocol Anthropic frame rejected under OpenAI, got ok=%v err=%q", ok, sseErr)
+	}
+
+	// 4. Empty-message SSE error event scrubs secrets and strips ANSI from evt.Type.
+	const secret = "sk-sse-type-secret-998877"
+	errFrame := `data: {"error":{"code":""},"type":"\u001b[31mfatal-` + secret + `"}` + "\n\n"
+	if _, _, sseErr, _, ok := parseSSEReply(provider.ProtocolOpenAIResponses, []byte(errFrame), secret); ok || sseErr == "" || strings.Contains(sseErr, secret) || strings.Contains(sseErr, "\x1b[") {
+		t.Fatalf("expected redacted/ANSI-stripped SSEError, got ok=%v err=%q", ok, sseErr)
 	}
 }
