@@ -3965,17 +3965,7 @@ func TestGUIPolishAssetContracts(t *testing.T) {
 		t.Fatalf("#btnClose must use an inline monochrome SVG")
 	}
 
-	// 7. fsutil.IsUNCOrDevicePath rejects forward-slash and mixed NT device prefixes as well as UNC.
-	for _, p := range []string{`\\server\share`, `//server/share`, `\??\C:\Windows`, `/??/C:/Windows`, `\??/C:/Windows`, `/??\C:\Windows`} {
-		if !fsutil.IsUNCOrDevicePath(p) {
-			t.Fatalf("expected fsutil.IsUNCOrDevicePath(%q) = true", p)
-		}
-	}
-	if fsutil.IsUNCOrDevicePath(`C:\Users\demo`) {
-		t.Fatal("expected normal local path not treated as UNC/device path")
-	}
-
-	// 8. handleTestConfig preserves legitimate xai-* model IDs while stripping ANSI and exact secrets.
+	// 7. handleTestConfig preserves legitimate xai-* model IDs while stripping ANSI and exact secrets.
 	const secretKey = "sk-test-gui-model-exact-987654"
 	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

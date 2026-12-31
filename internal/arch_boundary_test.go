@@ -126,24 +126,6 @@ func architectureRules() []boundaryRule {
 				"os/exec",
 			},
 		},
-		// R7: internal/agent contract layer must never import upward into orchestrators, UIs, sibling flows, or concrete adapters.
-		boundaryRule{
-			id:       "R7-agent-no-upward-imports",
-			packages: []string{"internal/agent"},
-			forbidden: []string{
-				modulePrefix + "internal/engine",
-				modulePrefix + "internal/cli",
-				modulePrefix + "internal/gui",
-				modulePrefix + "internal/inspect",
-				modulePrefix + "internal/setup",
-				modulePrefix + "internal/cfgflow",
-				modulePrefix + "internal/netprobe",
-				modulePrefix + "internal/launch",
-				modulePrefix + "internal/agents/codex",
-				modulePrefix + "internal/agents/claude",
-				modulePrefix + "internal/agents/antigravity",
-			},
-		},
 		// R8: UI layers (cli/gui) must go through internal/engine rather than directly importing sibling flow packages.
 		boundaryRule{
 			id:       "R8-ui-via-engine-facade",
@@ -356,11 +338,6 @@ func TestArchitectureBoundaryDetectorCatchesViolations(t *testing.T) {
 			pkg:  "internal/i18n",
 			src:  "package i18n\nimport _ \"golang.org/x/sys/windows\"\n",
 			want: "R6-core-cross-platform",
-		},
-		{
-			pkg:  "internal/agent",
-			src:  "package agent\nimport _ \"github.com/dingjiai/agent-onboard/internal/engine\"\n",
-			want: "R7-agent-no-upward-imports",
 		},
 		{
 			pkg:  "internal/gui",

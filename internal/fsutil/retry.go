@@ -94,17 +94,11 @@ func RenameDirWithRetry(oldpath, newpath string) error {
 
 // RemoveAllWithRetry wraps os.RemoveAll with RetryFileOp for transient file-lock resilience.
 func RemoveAllWithRetry(path string) error {
-	return RemoveAllWithRetryContext(context.Background(), path)
-}
-
-// RemoveAllWithRetryContext wraps os.RemoveAll with RetryFileOpContext so callers
-// such as shutdown cleanup can bound retry wait time on persistently locked directories.
-func RemoveAllWithRetryContext(ctx context.Context, path string) error {
 	if path == "" {
 		return nil
 	}
 	target := fixLongPlatformPath(path)
-	return RetryFileOpContext(ctx, func() error {
+	return RetryFileOp(func() error {
 		err := os.RemoveAll(target)
 		if err != nil {
 			clearReadOnlyPath(target)

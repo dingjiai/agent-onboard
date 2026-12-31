@@ -1116,8 +1116,7 @@ func consumeSSE(br *bufio.Reader, proto provider.Protocol, start time.Time, secr
 func (a *auditSSEAcc) handleOpenAI(payload []byte) {
 	var evt struct {
 		ID, Type, Text, Arguments, Name string
-		OutputText                      string `json:"output_text"`
-		OutputIndex                     int    `json:"output_index"`
+		OutputIndex                     int `json:"output_index"`
 		Delta, Response                 json.RawMessage
 		Item                            *struct{ Type, Name, Arguments string }
 	}
@@ -1191,15 +1190,6 @@ func (a *auditSSEAcc) handleOpenAI(payload []byte) {
 				a.out.TruncReason = "incomplete"
 			}
 		}
-	case "":
-		if deltaStr != "" {
-			a.out.Matched = true
-			a.oaGotTextDelta = a.writeDelta(&a.slot(evt.OutputIndex).Text, deltaStr) || a.oaGotTextDelta
-		}
-	}
-	if t := strings.TrimSpace(evt.OutputText); t != "" {
-		a.out.Matched = true
-		a.oaGotTextDelta = a.writeDelta(&a.slot(evt.OutputIndex).Text, t) || a.oaGotTextDelta
 	}
 }
 
@@ -1258,20 +1248,16 @@ func (a *auditSSEAcc) handleAnthropic(payload []byte) {
 			}
 			a.slots[evt.Index] = blk
 		}
-	case "content_block_delta", "":
-		if evt.Type == "content_block_delta" {
-			a.out.Matched = true
-		}
+	case "content_block_delta":
+		a.out.Matched = true
 		if evt.Delta != nil {
 			blk := a.slot(evt.Index)
 			switch strings.TrimSpace(evt.Delta.Type) {
 			case "text_delta":
-				if a.writeDelta(&blk.Text, evt.Delta.Text) {
-					a.out.Matched = true
-				}
+				a.writeDelta(&blk.Text, evt.Delta.Text)
 			case "":
-				if (blk.Type == "" || blk.Type == "text") && a.writeDelta(&blk.Text, evt.Delta.Text) {
-					a.out.Matched = true
+				if blk.Type == "" || blk.Type == "text" {
+					a.writeDelta(&blk.Text, evt.Delta.Text)
 				}
 			case "thinking_delta":
 				a.out.HasThinking = a.writeDelta(&blk.Think, evt.Delta.Thinking) || a.out.HasThinking

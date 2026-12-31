@@ -1824,10 +1824,6 @@ func (s *Server) handleWorkspaceDir(w http.ResponseWriter, r *http.Request) {
 			}
 			targetDir = picked
 		}
-		if fsutil.IsUNCOrDevicePath(targetDir) {
-			writeJSON(rw, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("不支持网络共享或设备路径（UNC）", "UNC or device paths are not supported")})
-			return
-		}
 		effective, custom, err := s.eng.SetWorkspaceDir(targetDir)
 		if err != nil {
 			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())

@@ -5,7 +5,6 @@ package fsutil
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -122,7 +121,11 @@ func resolveStrictExistingPath(path string) (string, error) {
 	return windows.UTF16ToString(buf[:n]), nil
 }
 
-func clearReadOnlyWithAttrs(pathPtr *uint16, attrs uint32) {
+func clearReadOnlyAttr(pathPtr *uint16) {
+	attrs, err := windows.GetFileAttributes(pathPtr)
+	if err != nil || attrs == windows.INVALID_FILE_ATTRIBUTES {
+		return
+	}
 	if (attrs & windows.FILE_ATTRIBUTE_READONLY) != 0 {
 		newAttrs := attrs &^ windows.FILE_ATTRIBUTE_READONLY
 		if newAttrs == 0 {
@@ -132,49 +135,10 @@ func clearReadOnlyWithAttrs(pathPtr *uint16, attrs uint32) {
 	}
 }
 
-func clearReadOnlyAttr(pathPtr *uint16) {
-	attrs, err := windows.GetFileAttributes(pathPtr)
-	if err != nil || attrs == windows.INVALID_FILE_ATTRIBUTES {
-		return
-	}
-	clearReadOnlyWithAttrs(pathPtr, attrs)
-}
-
 func clearReadOnlyPath(path string) {
-	root := fixLongWinPath(path)
-	ptr, err := windows.UTF16PtrFromString(root)
-	if err != nil {
-		return
+	if ptr, err := windows.UTF16PtrFromString(fixLongWinPath(path)); err == nil {
+		clearReadOnlyAttr(ptr)
 	}
-	attrs, err := windows.GetFileAttributes(ptr)
-	if err != nil || attrs == windows.INVALID_FILE_ATTRIBUTES {
-		return
-	}
-	clearReadOnlyWithAttrs(ptr, attrs)
-	if (attrs&windows.FILE_ATTRIBUTE_DIRECTORY) == 0 || (attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-		return
-	}
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || p == root {
-			return nil
-		}
-		pPtr, pErr := windows.UTF16PtrFromString(fixLongWinPath(p))
-		if pErr != nil {
-			return nil
-		}
-		pAttrs, aErr := windows.GetFileAttributes(pPtr)
-		if aErr != nil || pAttrs == windows.INVALID_FILE_ATTRIBUTES {
-			return nil
-		}
-		if (pAttrs & windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		clearReadOnlyWithAttrs(pPtr, pAttrs)
-		return nil
-	})
 }
 
 // DefaultDesktopDir resolves the active user's Desktop folder via KnownFolderPath,

@@ -24,3 +24,5 @@ id_ed25519*
 /agent-onboard-linux-*
 /agent-onboard-darwin-*
 *.old
+__pycache__/
+*.py[cod]

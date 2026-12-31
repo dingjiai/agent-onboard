@@ -105,6 +105,15 @@ func IsRetryableError(err error) bool {
 	if cat, _ := netutil.ClassifyNetworkError(err, netutil.ProxyConfig{}); cat == "tls" {
 		return false
 	}
+	lower := strings.ToLower(err.Error())
+	for _, pat := range []string{
+		"unsupported protocol scheme", "missing protocol scheme", "invalid control character",
+		"first path segment in url cannot contain colon",
+	} {
+		if strings.Contains(lower, pat) {
+			return false
+		}
+	}
 
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
@@ -121,11 +130,12 @@ func IsRetryableError(err error) bool {
 	if errors.As(err, &opErr) {
 		return true
 	}
-	// Fallback for unexported net/http HTTP/2 stream/GOAWAY errors and flattened socket drops.
-	lower := strings.ToLower(err.Error())
 	for _, token := range []string{
-		"connection reset", "broken pipe", "forcibly closed",
-		"server sent goaway", "stream error:", "transport is closing",
+		"connection reset", "connection refused", "connection aborted", "forcibly closed",
+		"broken pipe", "unexpected eof", "i/o timeout", "timed out", "tls handshake timeout",
+		"temporary failure", "server misbehaving", "try again", "network is unreachable",
+		"no route to host", "host is down", "server sent goaway", "stream error:",
+		"transport is closing",
 	} {
 		if strings.Contains(lower, token) {
 			return true

@@ -642,6 +642,7 @@ func TestFetchManifestFastFailsOnProxyError(t *testing.T) {
 }
 
 func TestStageZipURLPolicyNoFallbackAndUnsafeRawURLRejected(t *testing.T) {
+	fastTimers(t)
 	binPayload := []byte("raw-binary-payload")
 	binSum := sha256.Sum256(binPayload)
 	binSHA := hex.EncodeToString(binSum[:])

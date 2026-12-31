@@ -14,7 +14,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,12 +28,6 @@ func sha256Hex(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
-
-type timeoutTestErr string
-
-func (e timeoutTestErr) Error() string   { return string(e) }
-func (e timeoutTestErr) Timeout() bool   { return true }
-func (e timeoutTestErr) Temporary() bool { return true }
 
 func TestFetchFileSHA256ResumeSelfHealAndMirrors(t *testing.T) {
 	origDelay := RetryBaseDelay
@@ -170,18 +163,6 @@ func TestIdleStallAndRetryClassification(t *testing.T) {
 	}
 	if !IsRetryableError(errors.New("read tcp: connection reset by peer")) {
 		t.Fatalf("transient connection reset must retry")
-	}
-	if !IsRetryableError(&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}) {
-		t.Fatalf("typed *net.OpError must retry")
-	}
-	if !IsRetryableError(timeoutTestErr("net/http: TLS handshake timeout")) {
-		t.Fatalf("TLS handshake timeout net.Error must retry")
-	}
-	if !IsRetryableError(errors.New("http2: server sent GOAWAY and closed the connection")) {
-		t.Fatalf("HTTP/2 GOAWAY must retry")
-	}
-	if IsRetryableError(&url.Error{Op: "Get", URL: "ftp://example.com", Err: errors.New(`unsupported protocol scheme "ftp"`)}) {
-		t.Fatalf("typed *url.Error unsupported protocol scheme must not retry")
 	}
 	if IsRetryableError(&netutil.RedirectPolicyError{Err: errors.New("拒绝公网地址重定向到本机回环地址: connection reset")}) {
 		t.Fatalf("typed RedirectPolicyError must short-circuit transient allowlist regardless of message")

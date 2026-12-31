@@ -3,7 +3,6 @@
 package gui
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -37,13 +36,9 @@ func LaunchAppWindow(targetURL string) (func(), error) {
 					_ = cmd.Wait()
 					_ = fsutil.RemoveAllWithRetry(tmpProfile)
 				}()
-				return func() {
-					ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
-					defer cancel()
-					_ = fsutil.RemoveAllWithRetryContext(ctx, tmpProfile)
-				}, nil
+				return func() { _ = os.RemoveAll(tmpProfile) }, nil
 			}
-			_ = fsutil.RemoveAllWithRetry(tmpProfile)
+			_ = os.RemoveAll(tmpProfile)
 		}
 	}
 

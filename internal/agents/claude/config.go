@@ -537,6 +537,12 @@ func isActiveClaudeSwitchValue(v any) bool {
 	case string:
 		s := strings.ToLower(strings.TrimSpace(val))
 		return s != "" && s != "0" && s != "false"
+	case float64:
+		return val != 0
+	case int:
+		return val != 0
+	case int64:
+		return val != 0
 	case json.Number:
 		if i, err := val.Int64(); err == nil {
 			return i != 0

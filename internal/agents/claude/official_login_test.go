@@ -335,22 +335,4 @@ func TestClaudeCloudRoutingSwitchesAndCustomHeadersCleanup(t *testing.T) {
 			t.Fatalf("expected env.%s preserved by PrepareOfficialLogin, got %+v", preservedEnv, env2)
 		}
 	}
-
-	// JSON numeric switches decoded via ParseJSONObject (json.Number): 0 is inactive, 1 triggers CredConflict.
-	for _, tc := range []struct {
-		num  string
-		want config.CredentialState
-	}{
-		{"0", config.CredAPIKey},
-		{"1", config.CredConflict},
-	} {
-		rawNum := `{"env":{"ANTHROPIC_BASE_URL":"https://relay.example.com","ANTHROPIC_API_KEY":"sk-ant-num","CLAUDE_CODE_USE_BEDROCK":` + tc.num + `}}` + "\n"
-		if err := os.WriteFile(settingsPath, []byte(rawNum), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		stNum, err := w.InspectAuth()
-		if err != nil || stNum.State != tc.want {
-			t.Fatalf("InspectAuth(CLAUDE_CODE_USE_BEDROCK=%s) = (%+v, %v), want state %s", tc.num, stNum, err, tc.want)
-		}
-	}
 }

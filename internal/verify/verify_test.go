@@ -453,19 +453,18 @@ func TestParseSSEReplyProtocolEdgeCasesAndErrorTypeRedaction(t *testing.T) {
 	if id, reply, sseErr, _, ok := parseSSEReply(provider.ProtocolAnthropicMessages, []byte(anthEmptyDeltaType)); !ok || sseErr != "" || id != "msg_e1" || reply != "你好" {
 		t.Fatalf("Anthropic empty delta.type = (id=%q reply=%q err=%q ok=%v), want (msg_e1, 你好, \"\", true)", id, reply, sseErr, ok)
 	}
-	if _, reply, sseErr, _, ok := parseSSEReply(provider.ProtocolAnthropicMessages, []byte("data: {\"delta\":{\"text\":\"bare\"}}\n\n")); !ok || sseErr != "" || reply != "bare" {
-		t.Fatalf("Anthropic bare delta = (reply=%q err=%q ok=%v), want (bare, \"\", true)", reply, sseErr, ok)
-	}
 
-	// 2. OpenAI output_text.done, top-level output_text, bare string delta, and completed-as-incomplete.
+	// 2. OpenAI output_text.done, delta + trailing top-level output_text deduplication, and completed-as-incomplete.
 	if _, reply, sseErr, _, ok := parseSSEReply(provider.ProtocolOpenAIResponses, []byte("data: {\"type\":\"response.output_text.done\",\"text\":\"done-only\"}\n\n")); !ok || sseErr != "" || reply != "done-only" {
 		t.Fatalf("OpenAI output_text.done = (reply=%q err=%q ok=%v)", reply, sseErr, ok)
 	}
-	if _, reply, sseErr, _, ok := parseSSEReply(provider.ProtocolOpenAIResponses, []byte("data: {\"output_text\":\"top-level\"}\n\n")); !ok || sseErr != "" || reply != "top-level" {
-		t.Fatalf("OpenAI top-level output_text = (reply=%q err=%q ok=%v)", reply, sseErr, ok)
-	}
-	if _, reply, sseErr, _, ok := parseSSEReply(provider.ProtocolOpenAIResponses, []byte("data: {\"delta\":\"raw-delta\"}\n\n")); !ok || sseErr != "" || reply != "raw-delta" {
-		t.Fatalf("OpenAI bare delta = (reply=%q err=%q ok=%v)", reply, sseErr, ok)
+	oaDeltaPlusCompleted := strings.Join([]string{
+		`data: {"type":"response.output_text.delta","delta":"你好"}`,
+		`data: {"type":"response.completed","output_text":"你好","response":{"id":"resp_d1","output":[{"type":"message","content":[{"type":"output_text","text":"你好"}]}]}}`,
+		"",
+	}, "\n")
+	if id, reply, sseErr, _, ok := parseSSEReply(provider.ProtocolOpenAIResponses, []byte(oaDeltaPlusCompleted)); !ok || sseErr != "" || id != "resp_d1" || reply != "你好" {
+		t.Fatalf("OpenAI delta+completed = (id=%q reply=%q err=%q ok=%v), want single 你好", id, reply, sseErr, ok)
 	}
 	oaCompletedIncomplete := `data: {"type":"response.completed","response":{"id":"resp_ci","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}` + "\n\n"
 	if id, reply, sseErr, trunc, ok := parseSSEReply(provider.ProtocolOpenAIResponses, []byte(oaCompletedIncomplete)); !ok || sseErr != "" || id != "resp_ci" || reply != "" || trunc != "max_output_tokens" {
