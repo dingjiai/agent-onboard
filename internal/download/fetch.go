@@ -98,12 +98,15 @@ func IsRetryableError(err error) bool {
 		errors.Is(err, os.ErrPermission) || errors.Is(err, os.ErrInvalid) || errors.Is(err, os.ErrExist) {
 		return false
 	}
+	var redirectErr *netutil.RedirectPolicyError
+	if errors.As(err, &redirectErr) {
+		return false
+	}
 	if cat, _ := netutil.ClassifyNetworkError(err, netutil.ProxyConfig{}); cat == "tls" {
 		return false
 	}
 	lower := strings.ToLower(err.Error())
 	for _, pat := range []string{
-		"refusing redirect", "refusing cross-host redirect", "stopped after ",
 		"unsupported protocol scheme", "missing protocol scheme", "invalid control character",
 		"first path segment in url cannot contain colon",
 	} {

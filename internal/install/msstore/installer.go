@@ -15,7 +15,6 @@ import (
 	"html"
 	"io"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -383,7 +382,7 @@ func (c *StoreAppInstaller) FetchOpenAIUpdateManifest(ctx context.Context) (Remo
 			if err := validateCustomMSIXURL(dl); err != nil {
 				return RemoteVersionInfo{}, fmt.Errorf(i18n.T("OpenAI 发布清单中的下载地址未通过安全校验：%w", "OpenAI release feed downloadUrl failed security validation: %w"), err)
 			}
-			if !isLoopbackMSStoreURL(base) && isLoopbackMSStoreURL(dl) {
+			if !netutil.IsLoopbackURL(base) && netutil.IsLoopbackURL(dl) {
 				return RemoteVersionInfo{}, errors.New(i18n.T("拒绝远端发布清单指向本机回环地址", "refusing remote release feed pointing to loopback URL"))
 			}
 			downloadURL = dl
@@ -1481,19 +1480,6 @@ func (c *StoreAppInstaller) fetchFE3UpdateRevisions(ctx context.Context, cookie,
 	return out, nil
 }
 
-func isLoopbackMSStoreURL(raw string) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return false
-	}
-	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
-	if h == "localhost" {
-		return true
-	}
-	addr, err := netip.ParseAddr(h)
-	return err == nil && addr.Unmap().IsLoopback()
-}
-
 func validateCustomMSIXURL(raw string) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" {
@@ -1503,7 +1489,7 @@ func validateCustomMSIXURL(raw string) error {
 	if scheme == "https" {
 		return nil
 	}
-	if scheme == "http" && isLoopbackMSStoreURL(raw) {
+	if scheme == "http" && netutil.IsLoopbackURL(raw) {
 		return nil
 	}
 	return errors.New(i18n.T("出于安全要求，自定义 MSIX 地址必须使用 HTTPS（本地回环地址除外）", "For security reasons, custom MSIX URLs must use HTTPS (except loopback addresses)"))
@@ -1523,43 +1509,22 @@ func isAllowedFE3HTTPURL(raw string) bool {
 }
 
 func wrapMSStoreHTTPClient(base *http.Client, initialURL string) *http.Client {
-	c := http.Client{}
-	if base != nil {
-		c = *base
-	}
 	u, err := url.Parse(strings.TrimSpace(initialURL))
-	startLoopback := isLoopbackMSStoreURL(initialURL)
-	startLoopbackHTTP := err == nil && strings.EqualFold(u.Scheme, "http") && startLoopback
+	startLoopbackHTTP := err == nil && strings.EqualFold(u.Scheme, "http") && netutil.IsLoopbackHost(u.Hostname())
 	startFE3HTTP := isAllowedFE3HTTPURL(initialURL)
-	prevRedirect := c.CheckRedirect
-	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 10 {
-			return errors.New("stopped after 10 redirects")
-		}
+	return netutil.WrapRedirectGuard(base, initialURL, func(req *http.Request) error {
 		target := req.URL.String()
 		if strings.EqualFold(req.URL.Scheme, "http") {
-			allowLoopHop := startLoopbackHTTP && isLoopbackMSStoreURL(target)
+			allowLoopHop := startLoopbackHTTP && netutil.IsLoopbackHost(req.URL.Hostname())
 			allowFE3Hop := startFE3HTTP && isAllowedFE3HTTPURL(target)
 			if !allowLoopHop && !allowFE3Hop {
 				return errors.New(i18n.T("拒绝非 HTTPS 或降级重定向地址", "refusing non-HTTPS or downgrade redirect URL"))
 			}
-		}
-		if !strings.EqualFold(req.URL.Scheme, "http") && !strings.EqualFold(req.URL.Scheme, "https") {
+		} else if !strings.EqualFold(req.URL.Scheme, "https") {
 			return errors.New(i18n.T("拒绝不支持的重定向协议", "refusing unsupported redirect scheme"))
 		}
-		targetLoopback := isLoopbackMSStoreURL(target)
-		if !startLoopback && targetLoopback {
-			return errors.New(i18n.T("拒绝公网地址重定向到本机回环地址", "refusing redirect from public URL to loopback host"))
-		}
-		if startLoopback && !targetLoopback {
-			return errors.New(i18n.T("拒绝本机回环地址重定向到外部域名", "refusing redirect from loopback URL to external host"))
-		}
-		if prevRedirect != nil {
-			return prevRedirect(req, via)
-		}
 		return nil
-	}
-	return &c
+	})
 }
 
 func monikerFamilyKey(moniker string) string {
@@ -1653,7 +1618,7 @@ func (c *StoreAppInstaller) fetchFE3RevisionURL(ctx context.Context, rev fe3Revi
 
 	var bestURL, bestDigest string
 	bestRank := 0
-	fe3Loopback := isLoopbackMSStoreURL(c.fe3Base())
+	fe3Loopback := netutil.IsLoopbackURL(c.fe3Base())
 	dec := xml.NewDecoder(bytes.NewReader(raw))
 	for {
 		tok, tErr := dec.Token()
@@ -1671,7 +1636,7 @@ func (c *StoreAppInstaller) fetchFE3RevisionURL(ctx context.Context, rev fe3Revi
 		u := strings.TrimSpace(html.UnescapeString(loc.URL))
 		lower := strings.ToLower(u)
 		digest := strings.TrimSpace(loc.FileDigest)
-		targetLoopback := isLoopbackMSStoreURL(u)
+		targetLoopback := netutil.IsLoopbackURL(u)
 		if !fe3Loopback && targetLoopback {
 			continue
 		}

@@ -500,10 +500,7 @@ func (s *Server) writeGUIURLFile() {
 	if !loopbackGUIURLPattern.MatchString(u) {
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return
-	}
-	if err := os.WriteFile(p, []byte(u), 0o600); err != nil {
+	if err := fsutil.AtomicWriteFileNoFollow(p, []byte(u), 0o600); err != nil {
 		return
 	}
 	s.nativeMu.Lock()

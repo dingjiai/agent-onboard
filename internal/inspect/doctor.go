@@ -473,6 +473,7 @@ func SelectDoctorFixes(items []detect.CheckItem) (string, []string) {
 type lookToolCacheKey struct {
 	name       string
 	versionArg string
+	extraDirs  string
 }
 
 type lookToolCacheVal struct {
@@ -487,7 +488,21 @@ func memoizeLookTool(
 	var mu sync.Mutex
 	cache := map[lookToolCacheKey]lookToolCacheVal{}
 	return func(ctx context.Context, name string, extraDirs []string, versionArg string) (string, string, bool) {
-		key := lookToolCacheKey{name: strings.ToLower(strings.TrimSpace(name)), versionArg: strings.TrimSpace(versionArg)}
+		var dirsKey string
+		if len(extraDirs) > 0 {
+			norm := make([]string, 0, len(extraDirs))
+			for _, d := range extraDirs {
+				if p := fsutil.NormalizePath(d); p != "" {
+					norm = append(norm, p)
+				}
+			}
+			dirsKey = strings.Join(norm, "\x00")
+		}
+		key := lookToolCacheKey{
+			name:       strings.ToLower(strings.TrimSpace(name)),
+			versionArg: strings.TrimSpace(versionArg),
+			extraDirs:  dirsKey,
+		}
 		mu.Lock()
 		if hit, ok := cache[key]; ok {
 			mu.Unlock()

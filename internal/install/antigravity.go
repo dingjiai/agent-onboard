@@ -101,55 +101,23 @@ func AntigravityPlatformKey(targetOS, targetArch string, isMusl bool) (string, e
 	return goos + "_" + arch, nil
 }
 
-func isLoopbackAntigravityURL(raw string) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return false
-	}
-	return isLoopbackMacAppHost(u.Hostname())
-}
-
 func validateAntigravityURL(raw string, allowLoopbackHTTP bool) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" || u.User != nil || u.Opaque != "" {
 		return fmt.Errorf(i18n.T("无效的 Antigravity 下载地址：%q", "invalid Antigravity download URL: %q"), raw)
 	}
-	if strings.EqualFold(u.Scheme, "https") || (allowLoopbackHTTP && strings.EqualFold(u.Scheme, "http") && isLoopbackMacAppHost(u.Hostname())) {
+	if strings.EqualFold(u.Scheme, "https") || (allowLoopbackHTTP && strings.EqualFold(u.Scheme, "http") && netutil.IsLoopbackHost(u.Hostname())) {
 		return nil
 	}
 	return fmt.Errorf(i18n.T("拒绝非 HTTPS 的 Antigravity 下载地址：%q", "refusing non-HTTPS Antigravity URL: %q"), raw)
 }
 
 func wrapAntigravityHTTPClient(base *http.Client, initialURL string) *http.Client {
-	c := http.Client{}
-	if base != nil {
-		c = *base
-	}
 	u, err := url.Parse(strings.TrimSpace(initialURL))
-	startLoopback := isLoopbackAntigravityURL(initialURL)
-	startLoopbackHTTP := err == nil && strings.EqualFold(u.Scheme, "http") && startLoopback
-	prevRedirect := c.CheckRedirect
-	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 10 {
-			return errors.New("stopped after 10 redirects")
-		}
-		target := req.URL.String()
-		if err := validateAntigravityURL(target, startLoopbackHTTP); err != nil {
-			return err
-		}
-		targetLoopback := isLoopbackAntigravityURL(target)
-		if !startLoopback && targetLoopback {
-			return errors.New(i18n.T("拒绝公网地址重定向到本机回环地址", "refusing redirect from public URL to loopback host"))
-		}
-		if startLoopback && !targetLoopback {
-			return errors.New(i18n.T("拒绝本机回环测试地址重定向到外部域名", "refusing redirect from loopback URL to external host"))
-		}
-		if prevRedirect != nil {
-			return prevRedirect(req, via)
-		}
-		return nil
-	}
-	return &c
+	startLoopbackHTTP := err == nil && strings.EqualFold(u.Scheme, "http") && netutil.IsLoopbackHost(u.Hostname())
+	return netutil.WrapRedirectGuard(base, initialURL, func(req *http.Request) error {
+		return validateAntigravityURL(req.URL.String(), startLoopbackHTTP)
+	})
 }
 
 func resolveAntigravityManifestBases(baseURL string, extraBases []string) []string {
@@ -185,7 +153,7 @@ func resolveAntigravityManifestBases(baseURL string, extraBases []string) []stri
 func fetchAntigravityManifestFromBase(ctx context.Context, client *http.Client, base, platKey string) (*AntigravityManifest, error) {
 	manifestURL := strings.TrimRight(strings.TrimSpace(base), "/") + "/" + platKey + ".json"
 	manifestURLParsed, _ := url.Parse(manifestURL)
-	manifestLoopback := isLoopbackAntigravityURL(manifestURL)
+	manifestLoopback := netutil.IsLoopbackURL(manifestURL)
 	manifestLoopbackHTTP := manifestURLParsed != nil && strings.EqualFold(manifestURLParsed.Scheme, "http") && manifestLoopback
 	if err := validateAntigravityURL(manifestURL, manifestLoopbackHTTP); err != nil {
 		return nil, err
@@ -217,10 +185,10 @@ func fetchAntigravityManifestFromBase(ctx context.Context, client *http.Client, 
 	if err := validateAntigravityURL(m.URL, manifestLoopbackHTTP); err != nil {
 		return nil, err
 	}
-	if !manifestLoopback && isLoopbackAntigravityURL(m.URL) {
+	if !manifestLoopback && netutil.IsLoopbackURL(m.URL) {
 		return nil, errors.New(i18n.T("拒绝远端清单指向本机回环地址", "refusing remote manifest pointing to loopback URL"))
 	}
-	if manifestLoopback && !isLoopbackAntigravityURL(m.URL) {
+	if manifestLoopback && !netutil.IsLoopbackURL(m.URL) {
 		return nil, errors.New(i18n.T("拒绝本机回环清单指向外部下载地址", "refusing loopback manifest pointing to external download URL"))
 	}
 	return &m, nil

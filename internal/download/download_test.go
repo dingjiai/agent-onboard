@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 )
 
 func sha256Hex(b []byte) string {
@@ -161,6 +163,9 @@ func TestIdleStallAndRetryClassification(t *testing.T) {
 	}
 	if !IsRetryableError(errors.New("read tcp: connection reset by peer")) {
 		t.Fatalf("transient connection reset must retry")
+	}
+	if IsRetryableError(&netutil.RedirectPolicyError{Err: errors.New("拒绝公网地址重定向到本机回环地址: connection reset")}) {
+		t.Fatalf("typed RedirectPolicyError must short-circuit transient allowlist regardless of message")
 	}
 	if IsRetryableError(errors.New("some unknown non-transient error")) {
 		t.Fatalf("unknown non-transient errors must not retry under allowlist")

@@ -144,8 +144,13 @@ func TestEvaluateUpdateAndURLPolicy(t *testing.T) {
 		t.Fatalf("expected loopback -> loopback HTTP redirect allowed, got %v", err)
 	}
 	pubNext, _ := http.NewRequest(http.MethodGet, "https://github.com/dingjiai/agent-onboard/releases/download/v1/bin", nil)
+	pubNext.Header.Set("Authorization", "Bearer secret")
+	pubNext.Header.Set("X-Goog-Api-Key", "AIzaSecret")
 	if err := policy(pubNext, []*http.Request{pubStart}); err != nil {
 		t.Fatalf("expected public -> public HTTPS redirect allowed, got %v", err)
+	}
+	if pubNext.Header.Get("Authorization") != "" || pubNext.Header.Get("X-Goog-Api-Key") != "" {
+		t.Fatalf("expected sensitive headers stripped across hosts, got %v", pubNext.Header)
 	}
 }
 

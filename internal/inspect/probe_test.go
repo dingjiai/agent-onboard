@@ -686,3 +686,31 @@ func TestInspectDeviceUsesLookupEnvFnForTargetEnvKeyVars(t *testing.T) {
 		t.Fatalf("expected EnvKeyVars to read via LookupEnvFn ([OPENAI_API_KEY]), got %v", summary.Targets[0].EnvKeyVars)
 	}
 }
+
+func TestMemoizeLookToolDistinguishesExtraDirs(t *testing.T) {
+	var calls int
+	wrapped := memoizeLookTool(func(_ context.Context, name string, extraDirs []string, _ string) (string, string, bool) {
+		calls++
+		if len(extraDirs) > 0 {
+			return filepath.Join(extraDirs[0], name), "v22.0.0", true
+		}
+		return "/usr/bin/" + name, "v20.0.0", true
+	})
+
+	dirA := filepath.Join(t.TempDir(), "managed")
+	bin1, ver1, ok1 := wrapped(context.Background(), "node", []string{dirA}, "-v")
+	bin2, ver2, ok2 := wrapped(context.Background(), "node", []string{dirA + string(filepath.Separator)}, "-v")
+	bin3, ver3, ok3 := wrapped(context.Background(), "node", nil, "-v")
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatalf("unexpected miss: %v %v %v", ok1, ok2, ok3)
+	}
+	if bin1 != bin2 || ver1 != ver2 {
+		t.Fatalf("normalized extraDirs should hit cache: (%q,%q) vs (%q,%q)", bin1, ver1, bin2, ver2)
+	}
+	if ver3 != "v20.0.0" || bin3 == bin1 {
+		t.Fatalf("different extraDirs reused stale cache entry: got (%q,%q)", bin3, ver3)
+	}
+	if calls != 2 {
+		t.Fatalf("underlying lookFn calls = %d, want 2", calls)
+	}
+}

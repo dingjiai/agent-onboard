@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -281,29 +282,103 @@ func NewHTTPClient(timeout time.Duration, cfg ProxyConfig) *http.Client {
 	return &http.Client{Transport: NewTransport(cfg), Timeout: timeout, CheckRedirect: defaultCheckRedirect}
 }
 
+// RedirectPolicyError marks a rejected HTTP redirect (non-retryable).
+type RedirectPolicyError struct{ Err error }
+
+func (e *RedirectPolicyError) Error() string { return e.Err.Error() }
+func (e *RedirectPolicyError) Unwrap() error { return e.Err }
+
+func IsLoopbackHost(host string) bool {
+	h := strings.TrimSpace(host)
+	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") && len(h) > 2 {
+		h = h[1 : len(h)-1]
+	}
+	h = strings.TrimSuffix(strings.ToLower(h), ".")
+	if h == "localhost" {
+		return true
+	}
+	addr, err := netip.ParseAddr(h)
+	return err == nil && addr.Unmap().IsLoopback()
+}
+
+func IsLoopbackURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && IsLoopbackHost(u.Hostname())
+}
+
+// StripCrossHostAuthHeaders strips auth headers if req differs in host:port
+// from any earlier request in via (including via[0] on multi-hop redirects).
+func StripCrossHostAuthHeaders(req *http.Request, via ...*http.Request) {
+	reqHost := urlHostWithPort(req.URL)
+	for _, prev := range via {
+		if prev != nil && !strings.EqualFold(reqHost, urlHostWithPort(prev.URL)) {
+			for _, h := range []string{"X-Api-Key", "X-Goog-Api-Key", "Authorization", "Proxy-Authorization", "Cookie"} {
+				req.Header.Del(h)
+			}
+			return
+		}
+	}
+}
+
+func WrapRedirectGuard(base *http.Client, initialURL string, validateHop func(*http.Request) error) *http.Client {
+	var c http.Client
+	if base != nil {
+		c = *base
+	}
+	startLoopback := IsLoopbackURL(initialURL)
+	prevRedirect := c.CheckRedirect
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return &RedirectPolicyError{Err: errors.New("stopped after 10 redirects")}
+		}
+		if validateHop != nil {
+			if err := validateHop(req); err != nil {
+				return &RedirectPolicyError{Err: err}
+			}
+		}
+		targetLoopback := IsLoopbackHost(req.URL.Hostname())
+		if !startLoopback && targetLoopback {
+			return &RedirectPolicyError{Err: errors.New(i18n.T("拒绝公网地址重定向到本机回环地址", "refusing redirect from public URL to loopback host"))}
+		}
+		if startLoopback && !targetLoopback {
+			return &RedirectPolicyError{Err: errors.New(i18n.T("拒绝本机回环地址重定向到外部域名", "refusing redirect from loopback URL to external host"))}
+		}
+		if len(via) > 0 {
+			prev := via[len(via)-1]
+			if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+				return &RedirectPolicyError{Err: fmt.Errorf("refusing redirect downgrade from %s to %s", prev.URL.Scheme, req.URL.Scheme)}
+			}
+			StripCrossHostAuthHeaders(req, via...)
+		}
+		if prevRedirect != nil {
+			return prevRedirect(req, via)
+		}
+		return nil
+	}
+	return &c
+}
+
 func defaultCheckRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
-		return fmt.Errorf("stopped after 10 redirects")
+		return &RedirectPolicyError{Err: errors.New("stopped after 10 redirects")}
 	}
 	if len(via) == 0 {
 		return nil
 	}
 	prev := via[len(via)-1]
 	if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
-		return fmt.Errorf("refusing redirect downgrade from %s to %s", prev.URL.Scheme, req.URL.Scheme)
+		return &RedirectPolicyError{Err: fmt.Errorf("refusing redirect downgrade from %s to %s", prev.URL.Scheme, req.URL.Scheme)}
 	}
 	if strings.EqualFold(prev.Method, http.MethodPost) && !strings.EqualFold(req.Method, http.MethodPost) {
-		return fmt.Errorf("refusing redirect method downgrade from %s to %s", prev.Method, req.Method)
+		return &RedirectPolicyError{Err: fmt.Errorf("refusing redirect method downgrade from %s to %s", prev.Method, req.Method)}
 	}
+	StripCrossHostAuthHeaders(req, via...)
 	if !strings.EqualFold(urlHostWithPort(req.URL), urlHostWithPort(prev.URL)) {
-		for _, h := range []string{"X-Api-Key", "X-Goog-Api-Key", "Authorization", "Proxy-Authorization", "Cookie"} {
-			req.Header.Del(h)
-		}
 		hasAuth := func(r *http.Request) bool {
 			return r != nil && (r.Header.Get("Authorization") != "" || r.Header.Get("X-Api-Key") != "" || r.Header.Get("X-Goog-Api-Key") != "")
 		}
 		if hasAuth(prev) || hasAuth(via[0]) {
-			return fmt.Errorf("refusing cross-host redirect with credentials from %s to %s", redact.ScrubText(prev.URL.Host), redact.ScrubText(req.URL.Host))
+			return &RedirectPolicyError{Err: fmt.Errorf("refusing cross-host redirect with credentials from %s to %s", redact.ScrubText(prev.URL.Host), redact.ScrubText(req.URL.Host))}
 		}
 	}
 	return nil

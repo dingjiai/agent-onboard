@@ -24,6 +24,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -186,24 +187,9 @@ func EvaluateMacAppUpdate(curVer, curBuild, latestVer, latestBuild string) bool 
 	return false
 }
 
-func isLoopbackMacAppHost(host string) bool {
-	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-	if h == "localhost" {
-		return true
-	}
-	if addr, err := netip.ParseAddr(h); err == nil {
-		return addr.Unmap().IsLoopback()
-	}
-	return false
-}
-
 // IsLoopbackMacAppURL reports whether raw points to a loopback host (localhost, 127.0.0.0/8, ::1, IPv4-mapped IPv6 loopback).
 func IsLoopbackMacAppURL(raw string) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return false
-	}
-	return isLoopbackMacAppHost(u.Hostname())
+	return netutil.IsLoopbackURL(raw)
 }
 
 // DeriveAllowedHostSuffix derives the official vendor host suffix (last two DNS labels,
@@ -237,7 +223,7 @@ func ValidateMacAppURL(raw, allowedHostSuffix string, allowCustomHost bool) erro
 	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
 	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
 	if scheme == "http" {
-		if allowCustomHost && isLoopbackMacAppHost(host) {
+		if allowCustomHost && netutil.IsLoopbackHost(host) {
 			return nil
 		}
 		return fmt.Errorf(i18n.T("拒绝非 HTTPS 的 macOS 应用下载地址：%q", "refusing non-HTTPS macOS app URL: %q"), raw)
@@ -325,35 +311,12 @@ func (t *macAppGuardedTransport) lastURL() string {
 // (public -> loopback SSRF AND loopback -> public codesign bypass), tracks the final URL,
 // and caps streamed response bytes when maxBytes > 0.
 func wrapMacAppHTTPClient(base *http.Client, initialURL, allowedHostSuffix string, allowCustomHost bool, maxBytes int64) (*http.Client, *macAppGuardedTransport) {
-	c := http.Client{Timeout: 0}
-	if base != nil {
-		c = *base
-	}
-	startLoopback := IsLoopbackMacAppURL(initialURL)
-	tr := &macAppGuardedTransport{base: c.Transport, maxBytes: maxBytes, finalURL: initialURL}
-	c.Transport = tr
-	prevRedirect := c.CheckRedirect
-	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 10 {
-			return errors.New("stopped after 10 redirects")
-		}
-		target := req.URL.String()
-		if err := ValidateMacAppURL(target, allowedHostSuffix, allowCustomHost); err != nil {
-			return err
-		}
-		targetLoopback := IsLoopbackMacAppURL(target)
-		if !startLoopback && targetLoopback {
-			return errors.New(i18n.T("拒绝公网地址重定向到本机回环地址", "refusing redirect from public URL to loopback host"))
-		}
-		if startLoopback && !targetLoopback {
-			return errors.New(i18n.T("拒绝本机回环测试地址重定向到外部域名", "refusing redirect from loopback URL to external host"))
-		}
-		if prevRedirect != nil {
-			return prevRedirect(req, via)
-		}
-		return nil
-	}
-	return &c, tr
+	guarded := netutil.WrapRedirectGuard(base, initialURL, func(req *http.Request) error {
+		return ValidateMacAppURL(req.URL.String(), allowedHostSuffix, allowCustomHost)
+	})
+	tr := &macAppGuardedTransport{base: guarded.Transport, maxBytes: maxBytes, finalURL: initialURL}
+	guarded.Transport = tr
+	return guarded, tr
 }
 
 func resolveMacAppcastOverride(spec catalog.ComponentSpec, explicit string) string {

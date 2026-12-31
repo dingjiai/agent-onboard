@@ -207,7 +207,36 @@ func TestClassifyNetworkErrorAndRedirectPolicy(t *testing.T) {
 	uHTTPS, _ := url.Parse("https://a.example.com/file")
 	uHTTP, _ := url.Parse("http://a.example.com/file")
 	err := defaultCheckRedirect(&http.Request{Method: http.MethodGet, URL: uHTTP}, []*http.Request{{Method: http.MethodGet, URL: uHTTPS}})
-	if err == nil || !strings.Contains(err.Error(), "refusing redirect downgrade") {
-		t.Fatalf("expected HTTPS->HTTP downgrade error, got %v", err)
+	var rpe *RedirectPolicyError
+	if err == nil || !errors.As(err, &rpe) || !strings.Contains(err.Error(), "refusing redirect downgrade") {
+		t.Fatalf("expected typed RedirectPolicyError for HTTPS->HTTP downgrade, got %v", err)
+	}
+
+	guarded := WrapRedirectGuard(nil, "https://cdn.example.com/pkg.zip", nil)
+	pubReq, _ := http.NewRequest(http.MethodGet, "https://cdn.example.com/pkg.zip", nil)
+	loopReq, _ := http.NewRequest(http.MethodGet, "https://127.0.0.1:8080/pkg.zip", nil)
+	if err := guarded.CheckRedirect(loopReq, []*http.Request{pubReq}); !errors.As(err, &rpe) {
+		t.Fatalf("expected RedirectPolicyError for public->loopback redirect, got %v", err)
+	}
+
+	crossReq, _ := http.NewRequest(http.MethodGet, "https://mirror.example.org/pkg.zip", nil)
+	crossReq.Header.Set("Authorization", "Bearer secret")
+	crossReq.Header.Set("X-Goog-Api-Key", "AIzaSecret")
+	if err := guarded.CheckRedirect(crossReq, []*http.Request{pubReq}); err != nil {
+		t.Fatalf("unexpected error on allowed cross-host HTTPS redirect: %v", err)
+	}
+	if crossReq.Header.Get("Authorization") != "" || crossReq.Header.Get("X-Goog-Api-Key") != "" {
+		t.Fatalf("expected sensitive headers stripped across hosts, got %v", crossReq.Header)
+	}
+
+	// Second hop on same hostB after hostA -> hostB/1 must still strip headers re-copied from via[0].
+	hop2Req, _ := http.NewRequest(http.MethodGet, "https://mirror.example.org/pkg-final.zip", nil)
+	hop2Req.Header.Set("Authorization", "Bearer secret")
+	hop2Req.Header.Set("X-Goog-Api-Key", "AIzaSecret")
+	if err := guarded.CheckRedirect(hop2Req, []*http.Request{pubReq, crossReq}); err != nil {
+		t.Fatalf("unexpected error on 2nd hop cross-host HTTPS redirect: %v", err)
+	}
+	if hop2Req.Header.Get("Authorization") != "" || hop2Req.Header.Get("X-Goog-Api-Key") != "" {
+		t.Fatalf("expected sensitive headers stripped on 2nd hop relative to via[0], got %v", hop2Req.Header)
 	}
 }

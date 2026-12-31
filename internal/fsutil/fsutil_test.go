@@ -734,3 +734,70 @@ func TestContainmentRejectsDanglingSymlinksAndLoops(t *testing.T) {
 		t.Fatal("IsSameOrDescendant(symlink loop) = true, want false")
 	}
 }
+
+func TestRemoveAllWithRetryClearsNestedReadOnly(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "tree")
+	nestedDir := filepath.Join(root, ".git", "objects", "pack")
+	if err := os.MkdirAll(nestedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	roFile := filepath.Join(nestedDir, "pack-readonly.idx")
+	if err := os.WriteFile(roFile, []byte("immutable"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(roFile, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveAllWithRetry(root); err != nil {
+		t.Fatalf("RemoveAllWithRetry failed on nested read-only file: %v", err)
+	}
+	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected root removed, stat err=%v", err)
+	}
+
+	if runtime.GOOS == "windows" {
+		// Directory junction lexically before a read-only sibling must not abort
+		// sibling traversal and must not clear read-only bits outside root.
+		outside := filepath.Join(t.TempDir(), "outside")
+		if err := os.MkdirAll(outside, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outsideRO := filepath.Join(outside, "keep-ro.txt")
+		if err := os.WriteFile(outsideRO, []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(outsideRO, 0o444); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Chmod(outsideRO, 0o644) }()
+
+		jRoot := filepath.Join(t.TempDir(), "jtree")
+		if err := os.MkdirAll(jRoot, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		junc := filepath.Join(jRoot, "a-junction")
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", junc, outside).CombinedOutput(); err != nil {
+			t.Fatalf("mklink /J failed: %v (%s)", err, string(out))
+		}
+		siblingRO := filepath.Join(jRoot, "z-sibling-ro.txt")
+		if err := os.WriteFile(siblingRO, []byte("remove-me"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(siblingRO, 0o444); err != nil {
+			t.Fatal(err)
+		}
+		if err := RemoveAllWithRetry(jRoot); err != nil {
+			t.Fatalf("RemoveAllWithRetry with junction + sibling read-only failed: %v", err)
+		}
+		if _, err := os.Stat(jRoot); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected jRoot removed, stat err=%v", err)
+		}
+		info, err := os.Stat(outsideRO)
+		if err != nil {
+			t.Fatalf("outside junction target should still exist: %v", err)
+		}
+		if info.Mode().Perm()&0o200 != 0 {
+			t.Fatalf("junction target read-only bit must not be cleared, mode=%v", info.Mode())
+		}
+	}
+}

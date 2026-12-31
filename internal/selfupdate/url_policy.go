@@ -2,12 +2,12 @@ package selfupdate
 
 import (
 	"net/http"
-	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 )
 
 const DefaultMaxRedirectHops = 10
@@ -24,19 +24,7 @@ func (e *URLPolicyError) Error() string {
 }
 
 func IsStrictLoopbackHost(host string) bool {
-	h := strings.TrimSpace(host)
-	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") && len(h) > 2 {
-		h = h[1 : len(h)-1]
-	}
-	h = strings.TrimSuffix(h, ".")
-	if h == "" {
-		return false
-	}
-	if strings.EqualFold(h, "localhost") {
-		return true
-	}
-	addr, err := netip.ParseAddr(h)
-	return err == nil && addr.Unmap().IsLoopback()
+	return netutil.IsLoopbackHost(host)
 }
 
 func IsStrictLoopbackHTTPURL(rawURL string) bool {
@@ -90,12 +78,15 @@ func BuildRedirectPolicy(allowLoopbackHTTP bool, maxHops int) func(req *http.Req
 	if maxHops <= 0 {
 		maxHops = DefaultMaxRedirectHops
 	}
+	wrapErr := func(reason string) error {
+		return &netutil.RedirectPolicyError{Err: &URLPolicyError{Reason: reason}}
+	}
 	return func(req *http.Request, via []*http.Request) error {
 		if req == nil || req.URL == nil {
-			return &URLPolicyError{Reason: i18n.T("安全红线：重定向目标为空", "security policy: redirect target is empty")}
+			return wrapErr(i18n.T("安全红线：重定向目标为空", "security policy: redirect target is empty"))
 		}
 		if len(via) >= maxHops {
-			return &URLPolicyError{Reason: i18n.Tf("安全红线：更新重定向次数超过上限（%d 次）", "security policy: update redirect count exceeded limit (%d)", maxHops)}
+			return wrapErr(i18n.Tf("安全红线：更新重定向次数超过上限（%d 次）", "security policy: update redirect count exceeded limit (%d)", maxHops))
 		}
 		startLoopback := false
 		startLoopbackHTTP := false
@@ -106,32 +97,30 @@ func BuildRedirectPolicy(allowLoopbackHTTP bool, maxHops int) func(req *http.Req
 		for _, prevReq := range via {
 			if prevReq != nil && prevReq.URL != nil {
 				if _, err := ValidateUpdateURL(prevReq.URL.String(), startLoopbackHTTP); err != nil {
-					return err
+					return &netutil.RedirectPolicyError{Err: err}
 				}
 			}
 		}
 		if len(via) > 0 {
 			targetLoopback := IsStrictLoopbackHost(req.URL.Hostname())
 			if !startLoopback && targetLoopback {
-				return &URLPolicyError{Reason: i18n.T("安全红线：拒绝公网更新地址重定向到本机回环地址", "security policy: refusing redirect from public update URL to loopback host")}
+				return wrapErr(i18n.T("安全红线：拒绝公网更新地址重定向到本机回环地址", "security policy: refusing redirect from public update URL to loopback host"))
 			}
 			if startLoopback && !targetLoopback {
-				return &URLPolicyError{Reason: i18n.T("安全红线：拒绝本机回环更新地址重定向到外部域名", "security policy: refusing redirect from loopback update URL to external host")}
+				return wrapErr(i18n.T("安全红线：拒绝本机回环更新地址重定向到外部域名", "security policy: refusing redirect from loopback update URL to external host"))
 			}
 			prev := via[len(via)-1]
 			if prev != nil && prev.URL != nil {
 				if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
-					return &URLPolicyError{Reason: i18n.Tf("安全红线：拒绝从 %s 降级重定向到 %s", "security policy: refusing downgrade redirect from %s to %s", prev.URL.Scheme, req.URL.Scheme)}
-				}
-				if !strings.EqualFold(req.URL.Host, prev.URL.Host) {
-					for _, h := range []string{"X-Api-Key", "Authorization", "Proxy-Authorization", "Cookie"} {
-						req.Header.Del(h)
-					}
+					return wrapErr(i18n.Tf("安全红线：拒绝从 %s 降级重定向到 %s", "security policy: refusing downgrade redirect from %s to %s", prev.URL.Scheme, req.URL.Scheme))
 				}
 			}
+			netutil.StripCrossHostAuthHeaders(req, via...)
 		}
-		_, err := ValidateUpdateURL(req.URL.String(), startLoopbackHTTP)
-		return err
+		if _, err := ValidateUpdateURL(req.URL.String(), startLoopbackHTTP); err != nil {
+			return &netutil.RedirectPolicyError{Err: err}
+		}
+		return nil
 	}
 }
 
