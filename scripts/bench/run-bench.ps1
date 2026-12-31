@@ -73,6 +73,22 @@ function Build-BenchBinaries {
     Write-Host "Binaries built in $payloadDir"
 }
 
+function Read-SharedLines {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    try {
+        $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)
+        try {
+            $out = @()
+            while (-not $sr.EndOfStream) {
+                $ln = $sr.ReadLine()
+                if ($ln) { $out += $ln }
+            }
+            return $out
+        } finally { $sr.Dispose() }
+    } catch { return @() }
+}
+
 function Sync-BenchScripts {
     $dstScripts = Join-Path $payloadDir 'scripts'
     if (Test-Path -LiteralPath $dstScripts) { Remove-Item -LiteralPath $dstScripts -Recurse -Force }
@@ -178,20 +194,17 @@ function Invoke-SandboxFurnace {
 
     $deadline = (Get-Date).AddMinutes($FurnaceTimeoutMinutes)
     $lastLines = 0
-    $resultsFile = Join-Path $runDir 'results.jsonl'
+    $resultsFile = Join-Path $runDir ("results-$Furnace.jsonl")
 
     while ((Get-Date) -lt $deadline) {
         if (Test-Path -LiteralPath $resultsFile) {
-            $curLines = @(Get-Content -LiteralPath $resultsFile -ErrorAction SilentlyContinue).Count
-            if ($curLines -gt $lastLines) {
-                $newEntries = @(Get-Content -LiteralPath $resultsFile -ErrorAction SilentlyContinue)[$lastLines..($curLines - 1)]
-                foreach ($line in $newEntries) {
-                    try {
-                        $o = $line | ConvertFrom-Json
-                        Write-Host ("  [{0}] {1} ({2}ms) {3}" -f $o.status, $o.case_id, $o.duration_ms, $o.summary)
-                    } catch {}
-                }
-                $lastLines = $curLines
+            $allLines = @(Read-SharedLines -Path $resultsFile)
+            while ($lastLines -lt $allLines.Count) {
+                try {
+                    $o = $allLines[$lastLines] | ConvertFrom-Json
+                    Write-Host ("  [{0}] {1} ({2}ms) {3}" -f $o.status, $o.case_id, $o.duration_ms, $o.summary)
+                    $lastLines++
+                } catch { break }
             }
         }
         if (Test-Path -LiteralPath $doneFlag) {

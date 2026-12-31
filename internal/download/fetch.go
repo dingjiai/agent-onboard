@@ -948,7 +948,8 @@ func downloadChunkOnce(ctx context.Context, client *http.Client, targetURL strin
 		timer.Reset(idleTimeout)
 	}
 
-	if resp.StatusCode == http.StatusOK {
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusBadRequest, http.StatusForbidden, http.StatusRequestedRangeNotSatisfiable, http.StatusNotImplemented:
 		return errParallelUnsupported
 	}
 	if resp.StatusCode != http.StatusPartialContent {

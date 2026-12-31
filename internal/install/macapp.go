@@ -788,6 +788,7 @@ func InstallMacApp(ctx context.Context, opts MacAppInstallOptions) (MacAppInstal
 	defer func() {
 		_ = os.Remove(zipPath)
 		_ = os.Remove(zipPath + ".part")
+		_ = os.Remove(zipPath + ".part.parallel")
 	}()
 
 	custom := resolveMacAppcastOverride(spec, opts.AppcastURLOverride) != ""
@@ -795,13 +796,30 @@ func InstallMacApp(ctx context.Context, opts MacAppInstallOptions) (MacAppInstal
 	if err := ValidateMacAppURL(rel.DownloadURL, allowedSuffix, custom); err != nil {
 		return MacAppInstallResult{}, err
 	}
-	dlClient, tr := wrapMacAppHTTPClient(opts.HTTPClient, rel.DownloadURL, allowedSuffix, custom, MaxMacAppArchiveBytes)
+	baseClient := opts.HTTPClient
+	if baseClient == nil {
+		baseClient = download.NewHTTPClient(netutil.ResolveProxy(ctx))
+		defer baseClient.CloseIdleConnections()
+	}
+	var finalMu sync.Mutex
+	finalURL := rel.DownloadURL
+	dlClient := netutil.WrapRedirectGuard(baseClient, rel.DownloadURL, func(req *http.Request) error {
+		if err := ValidateMacAppURL(req.URL.String(), allowedSuffix, custom); err != nil {
+			return err
+		}
+		finalMu.Lock()
+		finalURL = req.URL.String()
+		finalMu.Unlock()
+		return nil
+	})
 	if err := download.FetchFile(ctx, download.Options{
-		URL:        rel.DownloadURL,
-		DestPath:   zipPath,
-		SkipSHA256: true,
-		HTTPClient: dlClient,
-		Progress:   opts.Progress,
+		URL:         rel.DownloadURL,
+		DestPath:    zipPath,
+		SkipSHA256:  true,
+		MaxBytes:    MaxMacAppArchiveBytes,
+		Concurrency: 6,
+		HTTPClient:  dlClient,
+		Progress:    opts.Progress,
 	}); err != nil {
 		return MacAppInstallResult{}, err
 	}
@@ -852,8 +870,10 @@ func InstallMacApp(ctx context.Context, opts MacAppInstallOptions) (MacAppInstal
 	// Gate codesign verification on the FINAL resolved download URL after redirects.
 	// Test-only loopback overrides (AGENT_ONBOARD_CODEX_APP_URL=http://127.0.0.1:...)
 	// serve unsigned mock zips; official feeds and non-loopback URLs always verify codesign.
-	finalURL := tr.lastURL()
-	if !custom || !IsLoopbackMacAppURL(finalURL) {
+	finalMu.Lock()
+	resolvedFinalURL := finalURL
+	finalMu.Unlock()
+	if !custom || !IsLoopbackMacAppURL(resolvedFinalURL) {
 		if err := verifyMacAppCodeSignature(ctx, stagedApp, matchOpts.BundleID, spec.MacApp.TeamID); err != nil {
 			return MacAppInstallResult{}, err
 		}
@@ -1047,7 +1067,7 @@ func sweepStaleMacAppArtifacts(cacheDir, appsDir, compSlug string) {
 					continue
 				}
 				name := e.Name()
-				if strings.HasPrefix(name, prefix) && (strings.HasSuffix(name, ".zip") || strings.HasSuffix(name, ".zip.part")) {
+				if strings.HasPrefix(name, prefix) && (strings.HasSuffix(name, ".zip") || strings.HasSuffix(name, ".zip.part") || strings.HasSuffix(name, ".zip.part.parallel")) {
 					_ = os.Remove(filepath.Join(cacheDir, name))
 				}
 			}

@@ -12,11 +12,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/install"
@@ -466,7 +469,9 @@ func TestCodexAppUpgradePrioritizesNewerOpenAICDNAndGuardsFE3ReinstallLoop(t *te
 			}
 			_, _ = w.Write([]byte(`{"schemaVersion":1,"packageVersion":"26.1209.2433.0","packages":[{"architecture":"x64","downloadUrl":"` + srv.URL + `/openai/releases/26.1209.2433.0/ChatGPT-x64.msix"}]}`))
 		case r.URL.Path == "/openai/releases/26.1209.2433.0/ChatGPT-x64.msix":
-			oaiVersionedHits++
+			if r.Method != http.MethodHead {
+				oaiVersionedHits++
+			}
 			_, _ = w.Write([]byte("OPENAI_NEWER_MSIX"))
 		case strings.HasPrefix(r.URL.Path, "/v7.0/products"):
 			_, _ = w.Write([]byte(`{"Products":[{"DisplaySkuAvailabilities":[{"Sku":{"Properties":{"FulfillmentData":"{\"WuCategoryId\":\"12345678-aaaa-bbbb-cccc-1234567890ab\"}"}}}]}]}`))
@@ -595,20 +600,32 @@ func TestFetchOpenAIReleaseFeedArchAndURLValidation(t *testing.T) {
 
 func TestCodexAppUpgradeNeverFallsBackToRootMSIXOrReinstallsSameVersion(t *testing.T) {
 	var manifestBody string
-	var versionedHits, rootHits int
+	var versionedHits, rootHits, headHits int
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/openai/windows-release.json":
 			_, _ = w.Write([]byte(manifestBody))
 		case "/openai/releases/26.1209.4107.0/ChatGPT-x64.msix":
-			versionedHits++
+			if r.Method == http.MethodHead {
+				headHits++
+			} else {
+				versionedHits++
+			}
 			w.WriteHeader(http.StatusNotFound)
 		case "/openai/releases/26.1209.2770.0/ChatGPT-x64.msix":
-			versionedHits++
+			if r.Method == http.MethodHead {
+				headHits++
+			} else {
+				versionedHits++
+			}
 			_, _ = w.Write([]byte("SAME_VERSION_MSIX"))
 		case "/openai/ChatGPT-x64.msix":
-			rootHits++
+			if r.Method == http.MethodHead {
+				headHits++
+			} else {
+				rootHits++
+			}
 			_, _ = w.Write([]byte("ROOT_OLD_MSIX"))
 		default:
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -617,7 +634,7 @@ func TestCodexAppUpgradeNeverFallsBackToRootMSIXOrReinstallsSameVersion(t *testi
 	defer srv.Close()
 
 	t.Run("Upgrade 404 on versioned URL must NEVER fall back to root MSIX", func(t *testing.T) {
-		versionedHits, rootHits = 0, 0
+		versionedHits, rootHits, headHits = 0, 0, 0
 		manifestBody = `{"schemaVersion":1,"packageVersion":"26.1209.4107.0","packages":[{"architecture":"x64","downloadUrl":"` + srv.URL + `/openai/releases/26.1209.4107.0/ChatGPT-x64.msix"}]}`
 		inst := NewCodexAppInstaller(StoreAppInstaller{
 			AppHome:            t.TempDir(),
@@ -641,7 +658,7 @@ func TestCodexAppUpgradeNeverFallsBackToRootMSIXOrReinstallsSameVersion(t *testi
 	})
 
 	t.Run("Upgrade with equal release feed version must NOT reinstall", func(t *testing.T) {
-		versionedHits, rootHits = 0, 0
+		versionedHits, rootHits, headHits = 0, 0, 0
 		manifestBody = `{"schemaVersion":1,"packageVersion":"26.1209.2770.0","packages":[{"architecture":"x64","downloadUrl":"` + srv.URL + `/openai/releases/26.1209.2770.0/ChatGPT-x64.msix"}]}`
 		inst := NewCodexAppInstaller(StoreAppInstaller{
 			AppHome:            t.TempDir(),
@@ -659,8 +676,8 @@ func TestCodexAppUpgradeNeverFallsBackToRootMSIXOrReinstallsSameVersion(t *testi
 		if err == nil {
 			t.Fatalf("expected error when release feed version is equal and FE3 fails, got res=%+v", res)
 		}
-		if versionedHits != 0 || rootHits != 0 {
-			t.Fatalf("same-version upgrade must download nothing, got versioned=%d root=%d", versionedHits, rootHits)
+		if versionedHits != 0 || rootHits != 0 || headHits != 0 {
+			t.Fatalf("same-version upgrade must download/probe nothing, got versioned=%d root=%d head=%d", versionedHits, rootHits, headHits)
 		}
 	})
 
@@ -849,7 +866,9 @@ func TestCodexAppShortCircuitCacheReuseAndCorruptSelfHeal(t *testing.T) {
 		case r.URL.Path == "/openai/windows-release.json":
 			_, _ = w.Write([]byte(`{"schemaVersion":1,"packageVersion":"26.1209.4107.0","packages":[{"architecture":"x64","downloadUrl":"` + srv.URL + `/openai/releases/26.1209.4107.0/ChatGPT-x64.msix"}]}`))
 		case r.URL.Path == "/openai/releases/26.1209.4107.0/ChatGPT-x64.msix":
-			oaiDownloads++
+			if r.Method != http.MethodHead {
+				oaiDownloads++
+			}
 			_, _ = w.Write([]byte("MOCK_737MB_MSIX_PAYLOAD"))
 		case strings.HasPrefix(r.URL.Path, "/v7.0/products") || strings.HasPrefix(r.URL.Path, "/fe3"):
 			fe3Hits++
@@ -929,7 +948,9 @@ func TestCodexAppShortCircuitCacheReuseAndCorruptSelfHeal(t *testing.T) {
 		validDigest := base64.StdEncoding.EncodeToString(sum[:])
 		var dlHits int
 		fe3Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			dlHits++
+			if r.Method != http.MethodHead {
+				dlHits++
+			}
 			_, _ = w.Write(payload)
 		}))
 		defer fe3Srv.Close()
@@ -1336,7 +1357,9 @@ func TestFE3DigestHTTPSPreferenceXMLEscapeAndRedirects(t *testing.T) {
 <FileLocation><Url>` + srv.URL + `/cdn/local.msix</Url><FileDigest>` + validDigest + `</FileDigest></FileLocation>
 </FileLocations></GetExtendedUpdateInfo2Result></GetExtendedUpdateInfo2Response></s:Body></s:Envelope>`))
 		case "/cdn/local.msix":
-			dlHits++
+			if r.Method != http.MethodHead {
+				dlHits++
+			}
 			_, _ = w.Write(payload)
 		case "/redir-ext":
 			http.Redirect(w, r, "https://example.com/pkg.msix", http.StatusFound)
@@ -1537,15 +1560,30 @@ func (e mockExitCodeErr) Error() string { return "exit status" }
 func (e mockExitCodeErr) ExitCode() int { return e.code }
 
 func TestCodexAppElevatedHResultAndMissingDepFallbackToFE3(t *testing.T) {
-	// 1. wrapAppxScript preserves full 32-bit HRESULT (including 0x8024xxxx etc.) via exit code.
+	// 1. wrapAppxScript preserves full 32-bit HRESULT, uses scoped XPath EventLog query,
+	//    protects OutputEncoding, and contains zero double quotes.
 	script := wrapAppxScript("Add-AppxPackage -Path 'a.msix'")
-	for _, want := range []string{`0x[89a-fA-F][0-9a-fA-F]{7}`, `ToInt32($Matches[0], 16)`, `exit $hr`} {
+	for _, want := range []string{
+		`0x[89a-fA-F][0-9a-fA-F]{7}`,
+		`ToInt32($picked, 16)`,
+		`Microsoft-Windows-AppXDeploymentServer/Operational`,
+		`InnerException`,
+		`try { [Console]::OutputEncoding`,
+		`exit $hr`,
+	} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("wrapAppxScript missing %q: %s", want, script)
 		}
 	}
+	if strings.Contains(script, `"`) {
+		t.Fatalf("wrapAppxScript must not contain double quotes: %s", script)
+	}
+	if strings.Contains(script, "Get-AppxLog") {
+		t.Fatalf("wrapAppxScript must not call un-scoped slow Get-AppxLog: %s", script)
+	}
 
-	// 2. wrapAppxErr formats high-bit uint32 exit codes and signed ExitCode() errors as hex HRESULT.
+	// 2. wrapAppxErr formats high-bit uint32 exit codes and signed ExitCode() errors as hex HRESULT,
+	//    even alongside localized text lacking the hex code.
 	if got := wrapAppxErr(nil, 0x80073cf3, "").Error(); !strings.Contains(got, "0x80073cf3") {
 		t.Fatalf("wrapAppxErr(0x80073cf3) = %q, want hex HRESULT", got)
 	}
@@ -1555,6 +1593,21 @@ func TestCodexAppElevatedHResultAndMissingDepFallbackToFE3(t *testing.T) {
 	signedHR := int(int32(-2147009293)) // 0x80073cf3 as signed int32
 	if got := wrapAppxErr(mockExitCodeErr{code: signedHR}, 0, "").Error(); !strings.Contains(got, "0x80073cf3") {
 		t.Fatalf("wrapAppxErr(signed ExitCode) = %q, want 0x80073cf3", got)
+	}
+	locErr := wrapAppxErr(mockExitCodeErr{code: signedHR}, 0, "部署失败：缺少框架依赖")
+	if !strings.Contains(locErr.Error(), "0x80073cf3") || !strings.Contains(locErr.Error(), "缺少框架依赖") || !isAppxMissingDepErr(locErr) {
+		t.Fatalf("wrapAppxErr lost HRESULT or missing-dep detection: %q", locErr.Error())
+	}
+
+	if runtime.GOOS == "windows" {
+		// Real PS 5.1 check: inner COM HRESULT (0x80073cf3) must NOT be clobbered by 0x80131500 in message.
+		innerThrow := `$in = New-Object System.Runtime.InteropServices.COMException('missing dep', -2147009293); throw (New-Object System.Exception('outer 0x80131500 [ActivityId] 11111111-2222-3333-4444-555555555555', $in))`
+		cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", wrapAppxScript(innerThrow))
+		out, err := cmd.CombinedOutput()
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || uint32(ee.ExitCode()) != 0x80073cf3 {
+			t.Fatalf("PS 5.1 wrapAppxScript exit = %#v (out=%q), want HRESULT 0x80073cf3", err, string(out))
+		}
 	}
 
 	// 3. Bare OpenAI MSIX missing-dependency failure (0x80073cf3) must skip root OpenAI MSIX
@@ -1677,7 +1730,9 @@ func TestDownloadAndInstallMSIXReusesReconciledBundleCacheAfterRetry(t *testing.
 
 	var downloads atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		downloads.Add(1)
+		if r.Method != http.MethodHead {
+			downloads.Add(1)
+		}
 		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(bundleBytes)))
 		_, _ = w.Write(bundleBytes)
 	}))
@@ -1794,5 +1849,56 @@ func TestNewStoreAppInstallerFromSpecAndDefaultFallbacks(t *testing.T) {
 	custom := &StoreAppInstaller{AppID: "custom-app", ProductID: "9CUSTOM123", MainPackageKeywords: []string{"acme.app"}}
 	if custom.displayName() != "custom-app" || !slices.Equal(custom.excludePackageKeywords(), []string{"runtime"}) {
 		t.Fatalf("custom installer fallback = (name=%q excl=%v)", custom.displayName(), custom.excludePackageKeywords())
+	}
+}
+
+func TestDownloadAndInstallMSIXUsesParallelRangeDownload(t *testing.T) {
+	// 9 MiB payload (> default 8 MiB parallel threshold) to exercise Concurrency: 6 Range chunks.
+	const payloadSize = 9 << 20
+	payload := make([]byte, payloadSize)
+	for i := range payload {
+		payload[i] = byte((i*31 + 7) & 0xff)
+	}
+	sha1Sum := sha1.Sum(payload)
+	digest := base64.StdEncoding.EncodeToString(sha1Sum[:])
+
+	var headHits, rangeHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			headHits.Add(1)
+		}
+		if strings.HasPrefix(r.Header.Get("Range"), "bytes=") {
+			rangeHits.Add(1)
+		}
+		http.ServeContent(w, r, "codex.msix", time.Unix(1700000000, 0), bytes.NewReader(payload))
+	}))
+	defer srv.Close()
+
+	appHome := t.TempDir()
+	cacheDir := filepath.Join(appHome, "cache", "codex-app")
+	var deployed bool
+	inst := NewCodexAppInstaller(StoreAppInstaller{
+		AppHome:      appHome,
+		TargetOS:     "windows",
+		TargetArch:   "amd64",
+		HTTPClient:   srv.Client(),
+		IsElevatedFn: func() bool { return true },
+		Runner: func(context.Context, string, []string, []string) (string, error) {
+			deployed = true
+			return "", nil
+		},
+	})
+	mainPkg := resolvedPackage{
+		URL:        srv.URL + "/codex.msix",
+		FileDigest: digest,
+	}
+	if err := inst.downloadAndInstallMSIX(context.Background(), mainPkg, nil, cacheDir, "26.1218.14179.0"); err != nil {
+		t.Fatalf("parallel MSIX download failed: %v", err)
+	}
+	if !deployed {
+		t.Fatal("expected deploy runner to be invoked")
+	}
+	if headHits.Load() < 1 || rangeHits.Load() < 2 {
+		t.Fatalf("expected parallel Range download (head>=1, range>=2), got head=%d range=%d", headHits.Load(), rangeHits.Load())
 	}
 }

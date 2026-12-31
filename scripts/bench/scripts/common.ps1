@@ -26,7 +26,7 @@ function Initialize-BenchContext {
     $script:BenchInDir   = $InDir
     $script:BenchOutDir  = $OutDir
     $script:BenchProfile = $Profile
-    $script:ResultsFile  = Join-Path $OutDir 'results.jsonl'
+    $script:ResultsFile  = Join-Path $OutDir ("results-$Furnace.jsonl")
     $script:ArtifactsDir = Join-Path (Join-Path $OutDir 'artifacts') $Furnace
     $script:CaseCounter  = 0
     $script:PassCount    = 0

@@ -616,10 +616,11 @@ func TestSweepStaleMacAppArtifacts(t *testing.T) {
 	}
 	staleZip := filepath.Join(cacheDir, "codex-app-999.zip")
 	stalePart := filepath.Join(cacheDir, "codex-app-999.zip.part")
+	staleParallel := filepath.Join(cacheDir, "codex-app-999.zip.part.parallel")
 	keepCache := filepath.Join(cacheDir, "other-app-1.zip")
 	keepAppFile := filepath.Join(keepApp, "keep.txt")
 	staleStageFile := filepath.Join(staleStage, "partial.bin")
-	for _, f := range []string{staleZip, stalePart, keepCache, keepAppFile, staleStageFile} {
+	for _, f := range []string{staleZip, stalePart, staleParallel, keepCache, keepAppFile, staleStageFile} {
 		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -627,7 +628,7 @@ func TestSweepStaleMacAppArtifacts(t *testing.T) {
 
 	sweepStaleMacAppArtifacts(cacheDir, appsDir, "codex-app")
 
-	for _, removed := range []string{staleZip, stalePart, staleStage} {
+	for _, removed := range []string{staleZip, stalePart, staleParallel, staleStage} {
 		if _, err := os.Stat(removed); !os.IsNotExist(err) {
 			t.Fatalf("expected stale artifact %s removed, stat err=%v", removed, err)
 		}

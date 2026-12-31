@@ -78,40 +78,43 @@ try {
         }
     }
 
-    # 4b. Historical pinned-version downgrade install (codex-cli & claude-cli, zero config writes)
-    $pinnedCases = @(
-        @{ target = 'codex-cli';  ver = '0.179.0' },
-        @{ target = 'claude-cli'; ver = '2.1.352' }
-    )
-    foreach ($pc in $pinnedCases) {
+    # 4b. Historical pinned-version downgrade + 4c. Real upgrade lifecycle (zero config writes)
+    $getAgentVer = {
+        param([string]$target)
+        $dr = Invoke-BenchProcess -FilePath $exe -Arguments @('doctor', '--json', '--target', $target) -TimeoutSec 60
+        $ver = ''; $inst = $false
+        if ($dr.ExitCode -eq 0) {
+            try {
+                $ag = ($dr.StdOut | ConvertFrom-Json).report.agents.PSObject.Properties[$target].Value
+                if ($null -ne $ag) { $inst = ($ag.installed -eq $true); $ver = "$($ag.version)".Trim() }
+            } catch {}
+        }
+        return [pscustomobject]@{ ExitCode = $dr.ExitCode; Installed = $inst; Version = $ver; Combined = $dr.Combined }
+    }
+    foreach ($pc in @(@{ target = 'codex-cli'; ver = '0.179.0' }, @{ target = 'claude-cli'; ver = '2.1.352' })) {
         Invoke-BenchCase -CaseId "f1-install-$($pc.target)-pinned-version" -Suite 'f1' -Dimension 'install-version' -Target $pc.target -AssertZeroConfigWrite -Body {
             $r = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', $pc.target, '--version', $pc.ver) -TimeoutSec 600
-            $ok = ($r.ExitCode -eq 0)
-            $verMatch = $false
-            $outText = $r.Combined
-            $exitCode = $r.ExitCode
-            $docExit = -1
+            $ok = ($r.ExitCode -eq 0); $verMatch = $false; $outText = $r.Combined; $exitCode = $r.ExitCode; $docExit = -1
             if ($ok) {
-                $dr = Invoke-BenchProcess -FilePath $exe -Arguments @('doctor', '--json', '--target', $pc.target) -TimeoutSec 60
-                $docExit = $dr.ExitCode
-                $outText = $outText + "`n--- doctor --json ---`n" + $dr.Combined
-                if ($dr.ExitCode -eq 0) {
-                    try {
-                        $obj = $dr.StdOut | ConvertFrom-Json
-                        $ag = $obj.report.agents.PSObject.Properties[$pc.target].Value
-                        $pat = '(?<![0-9.])' + [regex]::Escape($pc.ver) + '(?![0-9.])'
-                        $verMatch = ($null -ne $ag) -and ($ag.installed -eq $true) -and ("$($ag.version)" -match $pat)
-                    } catch { $verMatch = $false }
-                } else {
-                    $exitCode = $dr.ExitCode
-                }
-                if (-not $verMatch) {
-                    $ok = $false
-                    if ($exitCode -eq 0) { $exitCode = 1 }
-                }
+                $d = & $getAgentVer $pc.target
+                $docExit = $d.ExitCode; $outText += "`n--- doctor --json ---`n" + $d.Combined
+                $pat = '(?<![0-9.])' + [regex]::Escape($pc.ver) + '(?![0-9.])'
+                $verMatch = ($d.ExitCode -eq 0) -and $d.Installed -and ($d.Version -match $pat)
+                if (-not $verMatch) { $ok = $false; $exitCode = if ($d.ExitCode -ne 0) { $d.ExitCode } else { 1 } }
             }
             return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $exitCode; Summary = "pinned $($pc.ver) exit=$($r.ExitCode) doctorExit=$docExit verMatch=$verMatch"; Output = $outText }
         }
+    }
+    Invoke-BenchCase -CaseId 'f1-upgrade-codex-cli-to-latest' -Suite 'f1' -Dimension 'install-version' -Target 'codex-cli' -AssertZeroConfigWrite -Body {
+        $before = & $getAgentVer 'codex-cli'
+        if ($before.ExitCode -ne 0 -or -not $before.Installed -or ($before.Version -notmatch '(?<![0-9.])0\.179\.0(?![0-9.])')) {
+            return @{ Status = 'FAIL'; ExitCode = 1; Summary = "pre-upgrade expected 0.179.0, got '$($before.Version)'"; Output = $before.Combined }
+        }
+        $r = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'codex-cli') -TimeoutSec 600
+        $after = & $getAgentVer 'codex-cli'
+        $upgraded = ($r.ExitCode -eq 0) -and ($after.ExitCode -eq 0) -and $after.Installed -and ($after.Version -match '\d+\.\d+\.\d+') -and ($after.Version -notmatch '(?<![0-9.])0\.179\.0(?![0-9.])')
+        $exitCode = if ($upgraded) { 0 } elseif ($r.ExitCode -ne 0) { $r.ExitCode } else { 1 }
+        return @{ Status = $(if ($upgraded) { 'PASS' } else { 'FAIL' }); ExitCode = $exitCode; Summary = "upgrade $($before.Version)->$($after.Version) exit=$($r.ExitCode) upgraded=$upgraded"; Output = ($r.Combined + "`n--- doctor --json ---`n" + $after.Combined) }
     }
 
     # codex-app in Windows Sandbox (OpenAI direct download is ~745MB; allow 720s for download + MSIX deploy)
@@ -267,30 +270,44 @@ try {
             } catch {}
             Start-Sleep -Milliseconds 300
         }
-        $unauthCode = 0
-        $unauthVerCode = 0
+        $probeSummary = @()
+        $allRejected = $false
+        $diagLines = @("gui.url=$foundUrl exited=$($p.HasExited)")
         if ($foundUrl) {
+            $prev100 = [System.Net.ServicePointManager]::Expect100Continue
+            [System.Net.ServicePointManager]::Expect100Continue = $false
             try {
-                $resp = Invoke-WebRequest -Uri ($foundUrl + '/api/inspect') -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop
-                $unauthCode = [int]$resp.StatusCode
-            } catch {
-                if ($_.Exception.Response) {
-                    $unauthCode = [int]$_.Exception.Response.StatusCode
+                $probes = @(
+                    @{ name = 'inspect';    method = 'GET';  path = '/api/inspect'; headers = @{}; body = '' },
+                    @{ name = 'ver';        method = 'GET';  path = '/api/versions?component_id=codex-cli'; headers = @{}; body = '' },
+                    @{ name = 'cfgPost';    method = 'POST'; path = '/api/configure'; headers = @{}; body = '{"target_id":"codex-cli","base_url":"http://127.0.0.1:18080/mode/ok/v1"}' },
+                    @{ name = 'launchPost'; method = 'POST'; path = '/api/workspace'; headers = @{}; body = '{"target_id":"codex-cli"}' },
+                    @{ name = 'badTok';     method = 'GET';  path = '/api/inspect'; headers = @{ 'X-Session-Token' = 'invalid-bench-token' }; body = '' }
+                )
+                $allRejected = $true
+                foreach ($pr in $probes) {
+                    $code = 0
+                    try {
+                        $params = @{ Uri = ($foundUrl + $pr.path); Method = $pr.method; UseBasicParsing = $true; TimeoutSec = 5; ErrorAction = 'Stop' }
+                        if ($pr.headers.Count -gt 0) { $params['Headers'] = $pr.headers }
+                        if ($pr.method -eq 'POST') { $params['ContentType'] = 'application/json'; $params['Body'] = $pr.body }
+                        $code = [int](Invoke-WebRequest @params).StatusCode
+                    } catch {
+                        if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
+                        else { $diagLines += "$($pr.name) err: $($_.Exception.Message)" }
+                    }
+                    $probeSummary += "$($pr.name)=$code"
+                    if ($code -ne 401 -and $code -ne 403) { $allRejected = $false }
                 }
-            }
-            try {
-                $respV = Invoke-WebRequest -Uri ($foundUrl + '/api/versions?component_id=codex-cli') -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop
-                $unauthVerCode = [int]$respV.StatusCode
-            } catch {
-                if ($_.Exception.Response) {
-                    $unauthVerCode = [int]$_.Exception.Response.StatusCode
-                }
+            } finally {
+                [System.Net.ServicePointManager]::Expect100Continue = $prev100
             }
         }
         try { if (-not $p.HasExited) { $p.Kill() } } catch {}
         Get-Process -Name 'msedge', 'msedgewebview2' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-        $ok = ($foundUrl -match '^http://127\.0\.0\.1:\d+') -and ($unauthCode -eq 401 -or $unauthCode -eq 403) -and ($unauthVerCode -eq 401 -or $unauthVerCode -eq 403)
-        return @{ Status = $(if ($ok) { 'PASS' } else { 'WARN' }); Summary = "gui.url=$foundUrl unauthHTTP=$unauthCode unauthVerHTTP=$unauthVerCode" }
+        $ok = ($foundUrl -match '^http://127\.0\.0\.1:\d+') -and $allRejected
+        $st = if ($ok) { 'PASS' } elseif (-not $foundUrl) { 'WARN' } else { 'FAIL' }
+        return @{ Status = $st; Summary = ("gui.url=$foundUrl " + ($probeSummary -join ' ')); Output = ($diagLines -join "`n") }
     }
 
     # 11. Single-target uninstall sequence (zero config touches!) + self uninstall (standalone + sibling preservation)

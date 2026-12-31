@@ -1026,33 +1026,54 @@ func runBuildReport(args []string) error {
 	csvPath := filepath.Join(*runDir, "metrics.csv")
 	reportPath := filepath.Join(*runDir, "report.md")
 
-	f, err := os.Open(resultsPath)
-	if err != nil {
-		return err
+	// Prefer per-furnace results-*.jsonl when present and write the merged results.jsonl;
+	// fall back to existing results.jsonl (e.g. macOS bench or historical runs).
+	perFurnace, _ := filepath.Glob(filepath.Join(*runDir, "results-*.jsonl"))
+	sort.Strings(perFurnace)
+	inputPaths := perFurnace
+	if len(inputPaths) == 0 {
+		inputPaths = []string{resultsPath}
 	}
-	defer f.Close()
 
 	var recs []benchRecord
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	lineNo := 0
-	for sc.Scan() {
-		lineNo++
-		line := strings.TrimSpace(strings.TrimPrefix(sc.Text(), "\xef\xbb\xbf"))
-		if line == "" {
-			continue
+	var mergedLines []string
+	for _, p := range inputPaths {
+		f, err := os.Open(p)
+		if err != nil {
+			return err
 		}
-		var r benchRecord
-		if jErr := json.Unmarshal([]byte(line), &r); jErr != nil {
-			return fmt.Errorf("malformed JSONL at %s:%d: %w", resultsPath, lineNo, jErr)
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+		lineNo := 0
+		for sc.Scan() {
+			lineNo++
+			line := strings.TrimSpace(strings.TrimPrefix(sc.Text(), "\xef\xbb\xbf"))
+			if line == "" {
+				continue
+			}
+			var r benchRecord
+			if jErr := json.Unmarshal([]byte(line), &r); jErr != nil {
+				_ = f.Close()
+				return fmt.Errorf("malformed JSONL at %s:%d: %w", p, lineNo, jErr)
+			}
+			recs = append(recs, r)
+			if len(perFurnace) > 0 {
+				mergedLines = append(mergedLines, line)
+			}
 		}
-		recs = append(recs, r)
-	}
-	if err := sc.Err(); err != nil {
-		return fmt.Errorf("failed reading %s: %w", resultsPath, err)
+		scErr := sc.Err()
+		_ = f.Close()
+		if scErr != nil {
+			return fmt.Errorf("failed reading %s: %w", p, scErr)
+		}
 	}
 	if len(recs) == 0 {
 		return fmt.Errorf("results.jsonl is empty in %s", *runDir)
+	}
+	if len(perFurnace) > 0 {
+		if err := os.WriteFile(resultsPath, []byte(strings.Join(mergedLines, "\n")+"\n"), 0o644); err != nil {
+			return fmt.Errorf("failed writing merged %s: %w", resultsPath, err)
+		}
 	}
 
 	// Write 21-column metrics.csv.

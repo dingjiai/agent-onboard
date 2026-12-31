@@ -8,7 +8,7 @@ REPO_DIR="${2:?repo_dir required}"
 OUT_DIR="${3:?out_dir required}"
 PROFILE="${4:-full}"
 
-RESULTS_FILE="$OUT_DIR/results.jsonl"
+RESULTS_FILE="$OUT_DIR/results-wsl.jsonl"
 ARTIFACTS_DIR="$OUT_DIR/artifacts/wsl"
 mkdir -p "$OUT_DIR" "$ARTIFACTS_DIR"
 
@@ -111,9 +111,21 @@ reset_app_state() {
   fi
 }
 
+app_disk_kb() {
+  local total=0 kb=""
+  for d in "$HOME/.config/agent-onboard" "$HOME/.local/share/agent-onboard"; do
+    if [ -d "$d" ]; then
+      kb="$(du -sk "$d" 2>/dev/null | awk '{print $1}' || true)"
+      if [ -n "$kb" ]; then total=$((total + kb)); fi
+    fi
+  done
+  printf '%s' "$total"
+}
+
 record_result() {
   local case_id="$1" suite="$2" round="$3" dim="$4" target="$5" mirror="$6" netprof="$7"
   local status="$8" dur_ms="$9" exit_code="${10}" summary="${11}" err_snip="${12}" art="${13}" leak_ok="${14}"
+  local disk_delta_mb="${15:-0}"
   TOTAL_CNT=$((TOTAL_CNT + 1))
   case "$status" in
     PASS) PASS_CNT=$((PASS_CNT + 1)) ;;
@@ -128,10 +140,10 @@ record_result() {
   if [ -d "$app_dir/cache/npm-cache" ]; then
     cache_mb="$(du -sm "$app_dir/cache/npm-cache" 2>/dev/null | awk '{print $1}')"
   fi
-  printf '{"timestamp":"%s","platform":"wsl-linux","furnace":"wsl","case_id":"%s","suite":"%s","round":%s,"dimension":"%s","target":"%s","mirror":"%s","network_profile":"%s","status":"%s","duration_ms":%s,"exit_code":%s,"disk_delta_mb":0,"npm_cache_mb":%s,"config_diff":"","path_diff":"","leak_check_pass":%s,"summary":"%s","error_snippet":"%s","artifact_path":"%s"}\n' \
+  printf '{"timestamp":"%s","platform":"wsl-linux","furnace":"wsl","case_id":"%s","suite":"%s","round":%s,"dimension":"%s","target":"%s","mirror":"%s","network_profile":"%s","status":"%s","duration_ms":%s,"exit_code":%s,"disk_delta_mb":%s,"npm_cache_mb":%s,"config_diff":"","path_diff":"","leak_check_pass":%s,"summary":"%s","error_snippet":"%s","artifact_path":"%s"}\n' \
     "$ts" "$(json_escape "$case_id")" "$(json_escape "$suite")" "$round" "$(json_escape "$dim")" \
     "$(json_escape "$target")" "$(json_escape "$mirror")" "$(json_escape "$netprof")" \
-    "$status" "$dur_ms" "$exit_code" "$cache_mb" "$leak_ok" \
+    "$status" "$dur_ms" "$exit_code" "$disk_delta_mb" "$cache_mb" "$leak_ok" \
     "$(json_escape "$summary")" "$(json_escape "$err_snip")" "$(json_escape "$art")" \
     >> "$RESULTS_FILE"
   echo "  [$status] [wsl] $case_id (${dur_ms}ms) $summary"
@@ -150,9 +162,10 @@ check_secret_leak() {
 run_case() {
   local case_id="$1" dim="$2" target="$3" mirror="$4" netprof="$5" round="$6" zero_cfg="$7" expect_zero="$8"
   shift 8
-  local fp_before fp_after t0 t1 dur rc=0 status="PASS" err_snip="" art="" leak_ok="true"
+  local fp_before fp_after kb_before kb_after disk_delta t0 t1 dur rc=0 status="PASS" err_snip="" art="" leak_ok="true"
   local tmp_log="$ISOLATED_ROOT/last.log"
   fp_before="$(config_fingerprint)"
+  kb_before="$(app_disk_kb)"
   t0="$(now_ms)"
   set +e
   "$@" >"$tmp_log" 2>&1
@@ -161,6 +174,8 @@ run_case() {
   t1="$(now_ms)"
   dur=$((t1 - t0))
   fp_after="$(config_fingerprint)"
+  kb_after="$(app_disk_kb)"
+  disk_delta="$(LC_ALL=C awk -v a="$kb_after" -v b="$kb_before" 'BEGIN { printf "%.3f", (a - b) / 1024.0 }')"
 
   if [ "$expect_zero" = "1" ] && [ "$rc" -ne 0 ]; then
     status="FAIL"
@@ -186,7 +201,7 @@ run_case() {
     cp "$tmp_log" "$art" 2>/dev/null || true
   fi
 
-  record_result "$case_id" "wsl" "$round" "$dim" "$target" "$mirror" "$netprof" "$status" "$dur" "$rc" "exit=$rc" "$err_snip" "$art" "$leak_ok"
+  record_result "$case_id" "wsl" "$round" "$dim" "$target" "$mirror" "$netprof" "$status" "$dur" "$rc" "exit=$rc" "$err_snip" "$art" "$leak_ok" "$disk_delta"
 }
 
 # Start local Linux Mock API (HTTP + HTTPS)
@@ -222,21 +237,33 @@ run_case "wsl-install-codex-cli" "install" "codex-cli" "all-open-race" "direct" 
 run_case "wsl-install-claude-cli" "install" "claude-cli" "all-open-race" "direct" 1 1 1 "$EXE" install --target claude-cli
 run_case "wsl-install-antigravity-cli" "install" "antigravity-cli" "r2-mirror-pool" "direct" 1 1 1 timeout 600 "$EXE" install --target antigravity-cli
 
-# 3b. Historical pinned-version downgrade install (codex-cli & claude-cli, zero config writes)
-PINNED_CHECK_CMD='
-exe="$1"; target="$2"; ver="$3"
-"$exe" install --target "$target" --version "$ver" || exit $?
-doc_out="$("$exe" doctor --json --target "$target")" || { rc=$?; printf "%s\n" "$doc_out"; exit "$rc"; }
-python3 -c '\''import json,re,sys
-d=json.loads(sys.argv[1])
-a=d.get("report",{}).get("agents",{}).get(sys.argv[2],{})
-ok=bool(a.get("installed")) and bool(re.search(r"(?<![0-9.])"+re.escape(sys.argv[3])+r"(?![0-9.])", str(a.get("version",""))))
-sys.exit(0 if ok else 1)'\'' "$doc_out" "$target" "$ver" || { printf "version mismatch for %s (want %s):\n%s\n" "$target" "$ver" "$doc_out"; exit 1; }
+# 3b/3c. Historical pinned-version downgrade + real upgrade lifecycle (zero config writes)
+VERSION_CHECK_CMD='
+exe="$1"; mode="$2"; target="$3"; ver="$4"
+check_ver() {
+  local doc_out
+  doc_out="$("$exe" doctor --json --target "$target")" || { printf "%s\n" "$doc_out"; return 1; }
+  python3 -c '\''import json,re,sys
+a=json.loads(sys.argv[1]).get("report",{}).get("agents",{}).get(sys.argv[2],{})
+v=str(a.get("version","")).strip(); pat=r"(?<![0-9.])"+re.escape(sys.argv[4])+r"(?![0-9.])"
+ok=bool(a.get("installed")) and (bool(re.search(pat,v)) if sys.argv[3]=="eq" else (bool(re.search(r"\d+\.\d+\.\d+",v)) and not bool(re.search(pat,v))))
+sys.exit(0 if ok else 1)'\'' "$doc_out" "$target" "$1" "$ver" || { printf "ver check (%s %s) failed:\n%s\n" "$1" "$ver" "$doc_out"; return 1; }
+}
+if [ "$mode" = "pin" ]; then
+  "$exe" install --target "$target" --version "$ver" || exit $?
+  check_ver eq
+else
+  check_ver eq || { echo "pre-upgrade expected $ver"; exit 1; }
+  "$exe" install --target "$target" || exit $?
+  check_ver ne
+fi
 '
 run_case "wsl-install-codex-cli-pinned-version" "install-version" "codex-cli" "" "direct" 1 1 1 \
-  timeout 600 bash -c "$PINNED_CHECK_CMD" _ "$EXE" codex-cli 0.179.0
+  timeout 600 bash -c "$VERSION_CHECK_CMD" _ "$EXE" pin codex-cli 0.179.0
 run_case "wsl-install-claude-cli-pinned-version" "install-version" "claude-cli" "" "direct" 1 1 1 \
-  timeout 600 bash -c "$PINNED_CHECK_CMD" _ "$EXE" claude-cli 2.1.352
+  timeout 600 bash -c "$VERSION_CHECK_CMD" _ "$EXE" pin claude-cli 2.1.352
+run_case "wsl-upgrade-codex-cli-to-latest" "install-version" "codex-cli" "" "direct" 1 1 1 \
+  timeout 600 bash -c "$VERSION_CHECK_CMD" _ "$EXE" upgrade codex-cli 0.179.0
 
 # 4. Offline verbatim configure & pure in-memory verify across all 3 protocols
 run_case "wsl-configure-codex" "configure" "codex-cli" "" "direct" 1 0 1 env AGENT_ONBOARD_API_KEY="$SECRET_CODEX" "$EXE" configure --target codex-cli --yes --base-url "$MOCK_HTTP/mode/ok/v1" --model gpt-5.4
