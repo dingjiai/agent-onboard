@@ -93,6 +93,27 @@ function Read-SharedLines {
     }
 }
 
+function Write-HostDoneFlag {
+    param(
+        [Parameter(Mandatory = $true)][string]$Furnace,
+        [Parameter(Mandatory = $true)][string]$Status,
+        [string]$Notes = ''
+    )
+    $path = Join-Path $runDir ("done-$Furnace.json")
+    $payload = [ordered]@{
+        furnace     = $Furnace
+        status      = $Status
+        finished_at = (Get-Date).ToUniversalTime().ToString('o')
+        total       = 0
+        pass        = 0
+        fail        = 0
+        warn        = 0
+        skip        = 0
+        notes       = $Notes
+    } | ConvertTo-Json
+    Set-Content -LiteralPath $path -Value $payload -Encoding UTF8
+}
+
 function Sync-BenchScripts {
     $dstScripts = Join-Path $payloadDir 'scripts'
     if (Test-Path -LiteralPath $dstScripts) { Remove-Item -LiteralPath $dstScripts -Recurse -Force }
@@ -191,7 +212,9 @@ function Invoke-SandboxFurnace {
         Stop-WindowsSandboxCleanly -GraceSeconds 5 -CooldownSeconds 20
     }
     if (-not $booted) {
-        Write-Warning "Furnace $Furnace failed to boot Windows Sandbox after $maxBootAttempts attempts."
+        $msg = "Furnace $Furnace failed to boot Windows Sandbox after $maxBootAttempts attempts."
+        Write-Warning $msg
+        Write-HostDoneFlag -Furnace $Furnace -Status 'BOOT_FAILED' -Notes $msg
         Stop-WindowsSandboxCleanly -GraceSeconds 5 -CooldownSeconds 10
         return
     }
@@ -226,7 +249,11 @@ function Invoke-SandboxFurnace {
     }
 
     $sw.Stop()
-    Write-Warning "Furnace $Furnace timed out after $FurnaceTimeoutMinutes minutes! Terminating Sandbox..."
+    $msg = "Furnace $Furnace timed out after $FurnaceTimeoutMinutes minutes!"
+    Write-Warning "$msg Terminating Sandbox..."
+    if (-not (Test-Path -LiteralPath $doneFlag)) {
+        Write-HostDoneFlag -Furnace $Furnace -Status 'TIMED_OUT' -Notes $msg
+    }
     Stop-WindowsSandboxCleanly -GraceSeconds 10 -CooldownSeconds 15
 }
 
@@ -272,6 +299,9 @@ function Invoke-WslSuite {
         & wsl.exe -d $distro -- bash $scriptWsl $inWsl $repoWsl $outWsl $Profile
         if ($LASTEXITCODE -ne 0) {
             Write-Warning "WSL suite exited with code $LASTEXITCODE (results preserved in $runDir)"
+            if (-not (Test-Path -LiteralPath (Join-Path $runDir 'done-wsl.json'))) {
+                Write-HostDoneFlag -Furnace 'wsl' -Status 'CRASHED' -Notes "WSL suite exited with code $LASTEXITCODE without done-wsl.json"
+            }
         }
         return
     }
@@ -294,6 +324,9 @@ function Invoke-WslSuite {
                 ubuntu:24.04 bash -lc $cmd
             if ($LASTEXITCODE -ne 0) {
                 Write-Warning "Docker Linux suite exited with code $LASTEXITCODE (results preserved in $runDir)"
+                if (-not (Test-Path -LiteralPath (Join-Path $runDir 'done-wsl.json'))) {
+                    Write-HostDoneFlag -Furnace 'wsl' -Status 'CRASHED' -Notes "Docker Linux suite exited with code $LASTEXITCODE without done-wsl.json"
+                }
             }
             return
         }

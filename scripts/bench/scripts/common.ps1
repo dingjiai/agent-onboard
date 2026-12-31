@@ -285,9 +285,17 @@ function Write-BenchResult {
         artifact_path   = $ArtifactPath
     }
     $json = ($rec | ConvertTo-Json -Compress -Depth 5)
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $bytes = $utf8NoBom.GetBytes($json + "`n")
     for ($retry = 1; $retry -le 12; $retry++) {
         try {
-            Add-Content -LiteralPath $script:ResultsFile -Value $json -Encoding UTF8 -ErrorAction Stop
+            $fs = New-Object System.IO.FileStream($script:ResultsFile, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+            try {
+                $fs.Write($bytes, 0, $bytes.Length)
+                $fs.Flush()
+            } finally {
+                $fs.Dispose()
+            }
             break
         } catch {
             if ($retry -eq 12) { throw }

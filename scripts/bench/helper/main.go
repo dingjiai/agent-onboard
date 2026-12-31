@@ -1115,22 +1115,46 @@ func runBuildReport(args []string) error {
 			invViolations++
 		}
 	}
-	total := len(recs)
-	passRate := math.Round(float64(all.pass)*10000.0/float64(total)) / 100.0
-	totalSec := math.Round(all.sumMS/100.0) / 10.0
+	type furnaceDone struct {
+		Furnace string `json:"furnace"`
+		Status  string `json:"status"`
+		Notes   string `json:"notes"`
+	}
+	cleanMD := func(s string) string {
+		return strings.TrimSpace(strings.NewReplacer("|", "/", "\r", "", "\n", " ").Replace(s))
+	}
+	doneByFurnace := map[string]furnaceDone{}
+	var incompleteFurnaces []furnaceDone
+	if doneFiles, _ := filepath.Glob(filepath.Join(*runDir, "done-*.json")); len(doneFiles) > 0 {
+		sort.Strings(doneFiles)
+		for _, df := range doneFiles {
+			baseName := filepath.Base(df)
+			inferred := strings.TrimSuffix(strings.TrimPrefix(baseName, "done-"), ".json")
+			raw, rErr := os.ReadFile(df)
+			if rErr != nil {
+				d := furnaceDone{Furnace: inferred, Status: "CORRUPT_DONE", Notes: fmt.Sprintf("failed reading %s: %v", baseName, rErr)}
+				doneByFurnace[inferred] = d
+				incompleteFurnaces = append(incompleteFurnaces, d)
+				continue
+			}
+			var d furnaceDone
+			if jErr := json.Unmarshal(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}), &d); jErr != nil || strings.TrimSpace(d.Furnace) == "" {
+				note := fmt.Sprintf("malformed %s", baseName)
+				if jErr != nil {
+					note = fmt.Sprintf("malformed %s: %v", baseName, jErr)
+				}
+				d = furnaceDone{Furnace: inferred, Status: "CORRUPT_DONE", Notes: note}
+				doneByFurnace[inferred] = d
+				incompleteFurnaces = append(incompleteFurnaces, d)
+				continue
+			}
+			doneByFurnace[d.Furnace] = d
+			if !strings.EqualFold(strings.TrimSpace(d.Status), "COMPLETED") {
+				incompleteFurnaces = append(incompleteFurnaces, d)
+			}
+		}
+	}
 
-	var md strings.Builder
-	fmt.Fprintf(&md, "# agent-onboard Exhaustive Real-World Bench Report\n\n")
-	fmt.Fprintf(&md, "- **Run Directory**: `%s`\n", *runDir)
-	fmt.Fprintf(&md, "- **Generated At**: %s\n", time.Now().Format("2006-01-02 15:04:05 -0700"))
-	fmt.Fprintf(&md, "- **Total Cases**: **%d** (PASS: **%d** | FAIL: **%d** | WARN: **%d** | SKIP: **%d** | Pass Rate: **%.2f%%**)\n", total, all.pass, all.fail, all.warn, all.skip, passRate)
-	fmt.Fprintf(&md, "- **Cumulative Case Execution Time**: **%.1fs** (~%.1f min)\n", totalSec, totalSec/60.0)
-	fmt.Fprintf(&md, "- **Security & Invariant Audit**: Secret Leaks = **%d** | Config-Touch Violations = **%d**\n\n", secretLeaks, invViolations)
-
-	// 1. Platform & Furnace Overview
-	md.WriteString("## 1. Platform & Furnace Overview\n\n")
-	md.WriteString("| Platform | Furnace | Total | PASS | FAIL | WARN | SKIP | Pass Rate | Sum Time (s) |\n")
-	md.WriteString("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	byPF := map[string][]benchRecord{}
 	for _, r := range recs {
 		k := r.Platform + "|" + r.Furnace
@@ -1141,12 +1165,62 @@ func runBuildReport(args []string) error {
 		pfKeys = append(pfKeys, k)
 	}
 	sort.Strings(pfKeys)
+
+	// In per-furnace mode (results-*.jsonl or any done-*.json present), missing done-<f>.json is fail-closed.
+	requireDone := len(perFurnace) > 0 || len(doneByFurnace) > 0
+	if requireDone {
+		for _, k := range pfKeys {
+			furnace := strings.SplitN(k, "|", 2)[1]
+			if _, ok := doneByFurnace[furnace]; !ok {
+				d := furnaceDone{Furnace: furnace, Status: "MISSING_DONE", Notes: fmt.Sprintf("missing done-%s.json (possible crash or host timeout)", furnace)}
+				doneByFurnace[furnace] = d
+				incompleteFurnaces = append(incompleteFurnaces, d)
+			}
+		}
+	}
+
+	total := len(recs)
+	passRate := math.Round(float64(all.pass)*10000.0/float64(total)) / 100.0
+	totalSec := math.Round(all.sumMS/100.0) / 10.0
+
+	var md strings.Builder
+	fmt.Fprintf(&md, "# agent-onboard Exhaustive Real-World Bench Report\n\n")
+	if len(incompleteFurnaces) > 0 {
+		var parts []string
+		for _, cf := range incompleteFurnaces {
+			note := cleanMD(cf.Notes)
+			if note != "" {
+				parts = append(parts, fmt.Sprintf("%s (%s: %s)", cf.Furnace, cleanMD(cf.Status), note))
+			} else {
+				parts = append(parts, fmt.Sprintf("%s (%s)", cf.Furnace, cleanMD(cf.Status)))
+			}
+		}
+		fmt.Fprintf(&md, "> **WARNING: INCOMPLETE RUN** — %d furnace(s) did not complete: %s\n\n", len(incompleteFurnaces), strings.Join(parts, "; "))
+	}
+	fmt.Fprintf(&md, "- **Run Directory**: `%s`\n", *runDir)
+	fmt.Fprintf(&md, "- **Generated At**: %s\n", time.Now().Format("2006-01-02 15:04:05 -0700"))
+	fmt.Fprintf(&md, "- **Total Cases**: **%d** (PASS: **%d** | FAIL: **%d** | WARN: **%d** | SKIP: **%d** | Pass Rate: **%.2f%%**)\n", total, all.pass, all.fail, all.warn, all.skip, passRate)
+	fmt.Fprintf(&md, "- **Cumulative Case Execution Time**: **%.1fs** (~%.1f min)\n", totalSec, totalSec/60.0)
+	fmt.Fprintf(&md, "- **Security & Invariant Audit**: Secret Leaks = **%d** | Config-Touch Violations = **%d**\n", secretLeaks, invViolations)
+	fmt.Fprintf(&md, "- **Harness Status**: Incomplete Furnaces = **%d**\n\n", len(incompleteFurnaces))
+
+	// 1. Platform & Furnace Overview
+	md.WriteString("## 1. Platform & Furnace Overview\n\n")
+	md.WriteString("| Platform | Furnace | Run Status | Total | PASS | FAIL | WARN | SKIP | Pass Rate | Sum Time (s) |\n")
+	md.WriteString("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, k := range pfKeys {
 		parts := strings.SplitN(k, "|", 2)
 		grp := byPF[k]
 		g := summarizeStatuses(grp)
-		fmt.Fprintf(&md, "| %s | %s | %d | %d | %d | %d | %d | %.1f%% | %.1f |\n",
-			parts[0], parts[1], len(grp), g.pass, g.fail, g.warn, g.skip, float64(g.pass)*100.0/float64(len(grp)), g.sumMS/1000.0)
+		runStatus := "N/A"
+		if d, ok := doneByFurnace[parts[1]]; ok && strings.TrimSpace(d.Status) != "" {
+			runStatus = cleanMD(d.Status)
+			if !strings.EqualFold(runStatus, "COMPLETED") {
+				runStatus = "**" + runStatus + "**"
+			}
+		}
+		fmt.Fprintf(&md, "| %s | %s | %s | %d | %d | %d | %d | %d | %.1f%% | %.1f |\n",
+			parts[0], parts[1], runStatus, len(grp), g.pass, g.fail, g.warn, g.skip, float64(g.pass)*100.0/float64(len(grp)), g.sumMS/1000.0)
 	}
 	md.WriteString("\n")
 
@@ -1237,6 +1311,16 @@ func runBuildReport(args []string) error {
 			issues = append(issues, r)
 		}
 	}
+	for _, cf := range incompleteFurnaces {
+		issues = append(issues, benchRecord{
+			Status:       cleanMD(cf.Status),
+			Platform:     "furnace",
+			CaseID:       "furnace-" + cf.Furnace,
+			Dimension:    "harness",
+			Summary:      cleanMD(cf.Notes),
+			ArtifactPath: "fatal-" + cf.Furnace + ".log",
+		})
+	}
 	fmt.Fprintf(&md, "## 5. Failure & Warning Catalog (%d items)\n\n", len(issues))
 	if len(issues) == 0 {
 		md.WriteString("Zero failures or warnings recorded across all runs.\n")
@@ -1270,5 +1354,8 @@ func runBuildReport(args []string) error {
 		return err
 	}
 	fmt.Printf("Generated report: %s (CSV: %s)\n", reportPath, csvPath)
+	if len(incompleteFurnaces) > 0 {
+		return fmt.Errorf("%d furnace(s) did not complete cleanly (see %s)", len(incompleteFurnaces), reportPath)
+	}
 	return nil
 }
