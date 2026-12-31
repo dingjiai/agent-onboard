@@ -34,13 +34,14 @@ const (
 	auditConcurrencyN    = 5
 )
 
-// AuditRunOptions configures a pure in-memory 7-check link & protocol audit + animated SVG probe.
+// AuditRunOptions configures a pure in-memory 9-check link, protocol & anti-downgrade audit + animated SVG probe.
 type AuditRunOptions struct {
 	Protocol         provider.Protocol
 	BaseURL          string
 	APIKey           string
 	Model            string
 	AuthMode         config.AuthMode
+	ReasoningEffort  string
 	HTTPClient       *http.Client
 	ProxyConfig      *netutil.ProxyConfig
 	OnProgress       func(done, total int, stage string)
@@ -86,11 +87,22 @@ type AuditStreamMetrics struct {
 	Truncated       bool    `json:"truncated"`
 }
 
+type AuditCandyResult struct {
+	Passed          bool   `json:"passed"`
+	AnswerExcerpt   string `json:"answer_excerpt,omitempty"`
+	LatencyMs       int64  `json:"latency_ms,omitempty"`
+	OutputTokens    int    `json:"output_tokens,omitempty"`
+	ReasoningTokens int    `json:"reasoning_tokens,omitempty"`
+}
+
 type AuditReport struct {
 	Protocol        string                  `json:"protocol"`
 	Endpoint        string                  `json:"endpoint"`
 	AuthMode        string                  `json:"auth_mode"`
 	Model           string                  `json:"model"`
+	ReturnedModel   string                  `json:"returned_model,omitempty"`
+	ReasoningEffort string                  `json:"reasoning_effort,omitempty"`
+	EffectiveEffort string                  `json:"effective_effort,omitempty"`
 	TotalDurationMs int64                   `json:"total_duration_ms"`
 	AllPassed       bool                    `json:"all_passed"`
 	Findings        []AuditFinding          `json:"findings"`
@@ -98,6 +110,7 @@ type AuditReport struct {
 	Concurrency     AuditConcurrencyMetrics `json:"concurrency"`
 	SystemToolOK    bool                    `json:"system_tool_ok"`
 	VisionOK        bool                    `json:"vision_ok"`
+	Candy           AuditCandyResult        `json:"candy"`
 	Stream          AuditStreamMetrics      `json:"stream"`
 	PelicanSVG      string                  `json:"pelican_svg,omitempty"`
 	PelicanValid    bool                    `json:"pelican_valid"`
@@ -120,29 +133,31 @@ type auditUsage struct {
 }
 
 type auditProbeSpec struct {
-	SystemPrompt  string
-	UserPrompt    string
-	MaxOut        int
-	WithTool      bool
-	VisionPNG64   string
-	PreferStream  bool
-	Allow429Retry bool
-	IsPelican     bool
-	CaptureTrace  bool
-	Timeout       time.Duration
+	SystemPrompt   string
+	UserPrompt     string
+	MaxOut         int
+	WithTool       bool
+	VisionPNG64    string
+	PreferStream   bool
+	Allow429Retry  bool
+	IsPelican      bool
+	ApplyReasoning bool
+	CaptureTrace   bool
+	Timeout        time.Duration
 }
 
 type auditRunState struct {
-	opts           AuditRunOptions
-	client         *http.Client
-	normalizedBase string
-	endpoint       string
-	useBearerAuth  atomic.Bool
+	opts            AuditRunOptions
+	client          *http.Client
+	normalizedBase  string
+	endpoint        string
+	reasoningEffort string
+	useBearerAuth   atomic.Bool
 }
 
 type parsedModelResponse struct {
 	ReplyText, ThinkingText, EndpointUsed, SSEError, UpstreamErr                         string
-	ResponseID, TruncReason                                                              string
+	ResponseID, ReturnedModel, TruncReason, EffectiveEffort                              string
 	Matched, HasThinking, Truncated, UsedStream, AuthFailed, QuotaExhausted, RateLimited bool
 	ToolCalls                                                                            []auditToolCall
 	Usage                                                                                auditUsage
@@ -186,12 +201,18 @@ func RunModelAudit(ctx context.Context, opts AuditRunOptions) (*AuditReport, err
 		opts.Retry429BaseWait = 1200 * time.Millisecond
 	}
 
-	st := &auditRunState{opts: opts, client: client, normalizedBase: normBase, endpoint: endpoint}
+	st := &auditRunState{
+		opts:            opts,
+		client:          client,
+		normalizedBase:  normBase,
+		endpoint:        endpoint,
+		reasoningEffort: normalizeReasoningEffort(opts.ReasoningEffort),
+	}
 	st.useBearerAuth.Store(opts.Protocol == provider.ProtocolOpenAIResponses ||
 		((opts.Protocol == provider.ProtocolAnthropicMessages || opts.Protocol == provider.ProtocolGeminiGenerateContent) && opts.AuthMode == config.AuthModeBearer))
 
 	auditStart := time.Now()
-	const totalStages = 4
+	const totalStages = 5
 	var doneStages atomic.Int32
 	notify := func(stage string) {
 		if opts.OnProgress != nil {
@@ -209,13 +230,13 @@ func RunModelAudit(ctx context.Context, opts AuditRunOptions) (*AuditReport, err
 	shortCircuitReason := step1.shortCircuitReason()
 
 	var (
-		sysCode, visCode          string
-		sysResp, visResp, pelResp *parsedModelResponse
-		sysErr, visErr, pelErr    error
-		pelCurl                   string
+		sysCode, visCode                     string
+		sysResp, visResp, candyResp, pelResp *parsedModelResponse
+		sysErr, visErr, candyErr, pelErr     error
+		pelCurl                              string
 	)
 	if shortCircuitReason == "" {
-		// Step 2: 3 parallel core probes (System+Tool, Vision PNG, Streaming Animated Pelican SVG).
+		// Step 2: 4 parallel core probes (System+Tool, Vision PNG, Candy logic, Streaming Animated Pelican SVG).
 		sysCode = "AO-" + randomCode(6)
 		visCode = randomCode(4)
 		visB64, visGenErr := renderVisionCodePNG(visCode)
@@ -224,7 +245,7 @@ func RunModelAudit(ctx context.Context, opts AuditRunOptions) (*AuditReport, err
 		}
 
 		var wg sync.WaitGroup
-		wg.Add(3)
+		wg.Add(4)
 		go func() {
 			defer wg.Done()
 			sysResp, sysErr = st.callProbe(ctx, auditProbeSpec{
@@ -250,23 +271,39 @@ func RunModelAudit(ctx context.Context, opts AuditRunOptions) (*AuditReport, err
 		}()
 		go func() {
 			defer wg.Done()
+			candyResp, candyErr = st.callProbe(ctx, auditProbeSpec{
+				UserPrompt:     auditCandyPrompt(),
+				MaxOut:         16384,
+				PreferStream:   true,
+				Allow429Retry:  true,
+				ApplyReasoning: true,
+				Timeout:        180 * time.Second,
+			})
+			notify(i18n.T("糖果逻辑题防降智探针", "Candy logic reasoning probe"))
+		}()
+		go func() {
+			defer wg.Done()
 			spec := auditProbeSpec{
-				UserPrompt:    auditPelicanPrompt,
-				MaxOut:        16384,
-				PreferStream:  true,
-				Allow429Retry: true,
-				IsPelican:     true,
-				Timeout:       180 * time.Second,
+				UserPrompt:     auditPelicanPrompt,
+				MaxOut:         16384,
+				PreferStream:   true,
+				Allow429Retry:  true,
+				IsPelican:      true,
+				ApplyReasoning: true,
+				Timeout:        180 * time.Second,
 			}
 			pelResp, pelErr = st.callProbe(ctx, spec)
-			usedStream, ep := spec.PreferStream, st.endpoint
+			usedStream, ep, curlEffort := spec.PreferStream, st.endpoint, st.reasoningEffort
 			if pelResp != nil {
 				usedStream = pelResp.UsedStream
 				if pelResp.EndpointUsed != "" {
 					ep = pelResp.EndpointUsed
 				}
+				if pelErr == nil {
+					curlEffort = pelResp.EffectiveEffort
+				}
 			}
-			pelCurl = buildSanitizedCurl(st.opts.Protocol, ep, st.useBearerAuth.Load(), marshalCompactNoEscape(st.buildPayload(spec, usedStream)), usedStream, st.opts.APIKey)
+			pelCurl = buildSanitizedCurl(st.opts.Protocol, ep, st.useBearerAuth.Load(), marshalCompactNoEscape(st.buildPayload(spec, usedStream, curlEffort)), usedStream, st.opts.APIKey)
 			notify(i18n.T("动态骑行鹈鹕 SVG 流式探针", "Animated Pelican SVG stream probe"))
 		}()
 		wg.Wait()
@@ -282,17 +319,53 @@ func RunModelAudit(ctx context.Context, opts AuditRunOptions) (*AuditReport, err
 		authStr = "x-goog-api-key"
 	}
 
+	var returnedModel string
+	for _, m := range collectReturnedModels(pelResp, candyResp, sysResp, visResp, step1.returnedModel) {
+		if returnedModel == "" {
+			returnedModel = m
+		}
+		if !modelsEchoMatch(opts.Model, m) {
+			returnedModel = m
+			break
+		}
+	}
+	if returnedModel != "" {
+		returnedModel = redact.Redact(redact.StripANSI(returnedModel), redact.CollectEnvSecrets(opts.APIKey)...)
+	}
+
+	effectiveEffort := ""
+	if shortCircuitReason == "" && st.reasoningEffort != "" {
+		// Record fallback to "" only when at least one reasoning probe actually succeeded.
+		switch {
+		case pelErr == nil && pelResp != nil && candyErr == nil && candyResp != nil:
+			if pelResp.EffectiveEffort == "" || candyResp.EffectiveEffort == "" {
+				effectiveEffort = ""
+			} else {
+				effectiveEffort = pelResp.EffectiveEffort
+			}
+		case pelErr == nil && pelResp != nil:
+			effectiveEffort = pelResp.EffectiveEffort
+		case candyErr == nil && candyResp != nil:
+			effectiveEffort = candyResp.EffectiveEffort
+		default:
+			effectiveEffort = st.reasoningEffort
+		}
+	}
+
 	report := &AuditReport{
 		Protocol:        string(opts.Protocol),
 		Endpoint:        redact.ScrubLogText(endpoint, opts.APIKey),
 		AuthMode:        authStr,
 		Model:           redact.Redact(redact.StripANSI(opts.Model), redact.CollectEnvSecrets(opts.APIKey)...),
+		ReturnedModel:   returnedModel,
+		ReasoningEffort: st.reasoningEffort,
+		EffectiveEffort: effectiveEffort,
 		TotalDurationMs: time.Since(auditStart).Milliseconds(),
 		Handshake:       step1.handshake,
 		Concurrency:     step1.metrics,
 	}
 	if shortCircuitReason != "" {
-		report.SkippedProbes = []string{"system_tool", "vision", "pelican_svg"}
+		report.SkippedProbes = []string{"system_tool", "vision", "candy", "pelican_svg"}
 	}
 
 	if shortCircuitReason == "" && pelErr == nil && pelResp != nil {
@@ -336,6 +409,8 @@ func RunModelAudit(ctx context.Context, opts AuditRunOptions) (*AuditReport, err
 		visionErr:          visErr,
 		visionResp:         visResp,
 		visionCode:         visCode,
+		candyErr:           candyErr,
+		candyResp:          candyResp,
 		pelicanErr:         pelErr,
 		pelicanResp:        pelResp,
 		pelicanCurl:        pelCurl,
@@ -347,6 +422,7 @@ func RunModelAudit(ctx context.Context, opts AuditRunOptions) (*AuditReport, err
 type step1Outcome struct {
 	metrics        AuditConcurrencyMetrics
 	handshake      AuditHandshake
+	returnedModel  string
 	authFails      int
 	quotaFails     int
 	sampleAuthErr  string
@@ -425,6 +501,9 @@ func (s *auditRunState) runStep1Concurrency(ctx context.Context) step1Outcome {
 				if resp.Usage.InputTokens > out.metrics.BaseInputTokens {
 					out.metrics.BaseInputTokens = resp.Usage.InputTokens
 				}
+				if out.returnedModel == "" && strings.TrimSpace(resp.ReturnedModel) != "" {
+					out.returnedModel = strings.TrimSpace(resp.ReturnedModel)
+				}
 			} else if resp != nil && err != nil {
 				if resp.QuotaExhausted {
 					out.quotaFails++
@@ -497,13 +576,73 @@ func isDeterministicCapabilityReject(status int) bool {
 
 func computeTokensPerSec(r *parsedModelResponse) float64 {
 	outTok, genMs := r.Usage.OutputTokens, r.LatencyMs
+	if r.Usage.ReasoningTokens > 0 && r.Usage.TotalTokens >= r.Usage.InputTokens+r.Usage.OutputTokens+r.Usage.ReasoningTokens {
+		// Gemini reports candidatesTokenCount and thoughtsTokenCount separately.
+		outTok += r.Usage.ReasoningTokens
+	}
 	if genMs <= 0 || outTok <= 0 {
 		return 0
 	}
-	if r.UsedStream && r.TTFTMs > 0 && genMs > r.TTFTMs {
+	// When a reasoning model thinks silently before emitting the first visible token
+	// (including Anthropic redacted_thinking), TTFTMs covers thinking duration while outTok
+	// includes reasoning tokens; subtracting TTFTMs would artificially inflate tokens/sec.
+	silentReasoning := (r.Usage.ReasoningTokens > 0 || r.HasThinking) && strings.TrimSpace(r.ThinkingText) == ""
+	if r.UsedStream && !silentReasoning && r.TTFTMs > 0 && genMs > r.TTFTMs {
 		genMs -= r.TTFTMs
 	}
 	return math.Round((float64(outTok)/(float64(max(int64(50), genMs))/1000.0))*10) / 10
+}
+
+func normalizeReasoningEffort(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "low", "medium", "high", "xhigh":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
+func thinkingBudgetFor(effort string) int {
+	switch effort {
+	case "low":
+		return 2048
+	case "medium":
+		return 4096
+	case "high":
+		return 8192
+	case "xhigh":
+		return 12288
+	default:
+		return 0
+	}
+}
+
+func isReasoningParamReject(status int, upstreamErr string) bool {
+	if status != http.StatusBadRequest && status != http.StatusUnprocessableEntity {
+		return false
+	}
+	low := strings.ToLower(strings.TrimSpace(upstreamErr))
+	if low == "" || strings.Contains(low, "stream") {
+		return false
+	}
+	return containsAny(low,
+		"reasoning", "thinking", "effort", "budget_tokens", "thinkingbudget",
+		"thinkinglevel", "thinkingconfig", "unknown field", "unknown name",
+		"extra_forbidden", "additional properties",
+	)
+}
+
+func collectReturnedModels(pel, candy, sys, vis *parsedModelResponse, step1Model string) []string {
+	var out []string
+	for _, r := range []*parsedModelResponse{pel, candy, sys, vis} {
+		if r != nil && strings.TrimSpace(r.ReturnedModel) != "" {
+			out = append(out, strings.TrimSpace(r.ReturnedModel))
+		}
+	}
+	if strings.TrimSpace(step1Model) != "" {
+		out = append(out, strings.TrimSpace(step1Model))
+	}
+	return out
 }
 
 func (s *auditRunState) callProbe(ctx context.Context, spec auditProbeSpec) (*parsedModelResponse, error) {
@@ -515,7 +654,11 @@ func (s *auditRunState) callProbe(ctx context.Context, spec auditProbeSpec) (*pa
 	defer cancel()
 
 	useStream := spec.PreferStream
-	var retried429, retriedStream, retriedAuth bool
+	effort := ""
+	if spec.ApplyReasoning {
+		effort = s.reasoningEffort
+	}
+	var retried429, retriedStream, retriedAuth, retriedReasoning bool
 	for {
 		if callCtx.Err() != nil {
 			return nil, callCtx.Err()
@@ -524,7 +667,7 @@ func (s *auditRunState) callProbe(ctx context.Context, spec auditProbeSpec) (*pa
 		if s.opts.Protocol == provider.ProtocolGeminiGenerateContent && useStream {
 			endpoint = strings.TrimRight(s.normalizedBase, "/") + "/v1beta/models/" + url.PathEscape(s.opts.Model) + ":streamGenerateContent?alt=sse"
 		}
-		payload := s.buildPayload(spec, useStream)
+		payload := s.buildPayload(spec, useStream, effort)
 		resp, netErr := s.doSingleAuditCall(callCtx, endpoint, useBearer, payload, useStream, spec.IsPelican, spec.CaptureTrace)
 		if netErr != nil {
 			return resp, netErr
@@ -541,10 +684,10 @@ func (s *auditRunState) callProbe(ctx context.Context, spec auditProbeSpec) (*pa
 				resp = altResp
 			}
 		}
-		// Streaming fallback on deterministic stream rejection.
+		// Streaming fallback runs BEFORE reasoning fallback so stream-disabled relays do not strip reasoning.
 		if !retriedStream && useStream {
 			lowerErr := strings.ToLower(resp.UpstreamErr)
-			geminiReject := s.opts.Protocol == provider.ProtocolGeminiGenerateContent && isDeterministicCapabilityReject(resp.HTTPStatus)
+			geminiReject := s.opts.Protocol == provider.ProtocolGeminiGenerateContent && isDeterministicCapabilityReject(resp.HTTPStatus) && !isReasoningParamReject(resp.HTTPStatus, resp.UpstreamErr)
 			nonGeminiReject := s.opts.Protocol != provider.ProtocolGeminiGenerateContent &&
 				(resp.HTTPStatus == http.StatusBadRequest || resp.HTTPStatus == http.StatusUnprocessableEntity || resp.HTTPStatus == http.StatusNotFound) &&
 				strings.Contains(lowerErr, "stream") && containsAny(lowerErr, "not supported", "unsupported", "must be false")
@@ -553,6 +696,12 @@ func (s *auditRunState) callProbe(ctx context.Context, spec auditProbeSpec) (*pa
 				retriedStream = true
 				continue
 			}
+		}
+		// Single-step reasoning fallback: if upstream explicitly rejects thinking/effort params, retry once without them.
+		if !retriedReasoning && effort != "" && isReasoningParamReject(resp.HTTPStatus, resp.UpstreamErr) {
+			effort = ""
+			retriedReasoning = true
+			continue
 		}
 		if spec.Allow429Retry && resp.RateLimited && !retried429 {
 			retried429 = true
@@ -578,11 +727,12 @@ func (s *auditRunState) callProbe(ctx context.Context, spec auditProbeSpec) (*pa
 		if resp.HTTPStatus < 200 || resp.HTTPStatus >= 300 {
 			return resp, fmt.Errorf("HTTP %d", resp.HTTPStatus)
 		}
+		resp.EffectiveEffort = effort
 		return resp, nil
 	}
 }
 
-func (s *auditRunState) buildPayload(spec auditProbeSpec, useStream bool) map[string]any {
+func (s *auditRunState) buildPayload(spec auditProbeSpec, useStream bool, effort string) map[string]any {
 	maxOut := spec.MaxOut
 	if maxOut <= 0 {
 		maxOut = 1024
@@ -604,9 +754,24 @@ func (s *auditRunState) buildPayload(spec auditProbeSpec, useStream bool) map[st
 			parts = append(parts, map[string]any{"inlineData": map[string]any{"mimeType": "image/png", "data": spec.VisionPNG64}})
 		}
 		parts = append(parts, map[string]any{"text": spec.UserPrompt})
+		genCfg := map[string]any{"maxOutputTokens": maxOut}
+		if effort != "" {
+			m := strings.ToLower(strings.TrimSpace(s.opts.Model))
+			if strings.Contains(m, "gemini-2.5") || strings.Contains(m, "gemini-2.0") {
+				genCfg["thinkingConfig"] = map[string]any{
+					"thinkingBudget":  thinkingBudgetFor(effort),
+					"includeThoughts": true,
+				}
+			} else {
+				genCfg["thinkingConfig"] = map[string]any{
+					"thinkingLevel":   strings.ToUpper(effort),
+					"includeThoughts": true,
+				}
+			}
+		}
 		p := map[string]any{
 			"contents":         []map[string]any{{"role": "user", "parts": parts}},
-			"generationConfig": map[string]any{"maxOutputTokens": maxOut},
+			"generationConfig": genCfg,
 		}
 		if spec.SystemPrompt != "" {
 			p["systemInstruction"] = map[string]any{"parts": []map[string]any{{"text": spec.SystemPrompt}}}
@@ -628,6 +793,11 @@ func (s *auditRunState) buildPayload(spec auditProbeSpec, useStream bool) map[st
 			"model":      s.opts.Model,
 			"max_tokens": maxOut,
 			"messages":   []map[string]any{{"role": "user", "content": content}},
+		}
+		if effort != "" {
+			if budget := thinkingBudgetFor(effort); budget > 0 {
+				p["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
+			}
 		}
 		if spec.SystemPrompt != "" {
 			p["system"] = spec.SystemPrompt
@@ -655,6 +825,9 @@ func (s *auditRunState) buildPayload(spec auditProbeSpec, useStream bool) map[st
 			"model":             s.opts.Model,
 			"input":             input,
 			"max_output_tokens": maxOut,
+		}
+		if effort != "" {
+			p["reasoning"] = map[string]any{"effort": effort}
 		}
 		if spec.SystemPrompt != "" {
 			p["instructions"] = spec.SystemPrompt
@@ -888,6 +1061,7 @@ type anthropicWireBlock struct {
 
 func parseAuditOpenAIJSON(body []byte, out *parsedModelResponse) {
 	var parsed struct {
+		Model             string
 		Status            string
 		IncompleteDetails *struct{ Reason string } `json:"incomplete_details"`
 		OutputText        string                   `json:"output_text"`
@@ -901,6 +1075,9 @@ func parseAuditOpenAIJSON(body []byte, out *parsedModelResponse) {
 	if json.Unmarshal(body, &parsed) != nil {
 		out.UpstreamErr = i18n.T("无法解析 OpenAI Responses JSON 响应", "failed to parse OpenAI Responses JSON payload")
 		return
+	}
+	if strings.TrimSpace(parsed.Model) != "" && out.ReturnedModel == "" {
+		out.ReturnedModel = strings.TrimSpace(parsed.Model)
 	}
 	if ch := bytes.TrimSpace(parsed.Choices); len(ch) > 0 && !bytes.Equal(ch, []byte("null")) && len(parsed.Output) == 0 && strings.TrimSpace(parsed.OutputText) == "" {
 		out.UpstreamErr = i18n.T("服务商协议不兼容：/v1/responses 返回了旧版 Chat Completions 格式（含 choices 字段）", "Incompatible provider protocol: /v1/responses returned legacy Chat Completions format (choices field)")
@@ -942,6 +1119,7 @@ func parseAuditOpenAIJSON(body []byte, out *parsedModelResponse) {
 
 func parseAuditAnthropicJSON(body []byte, out *parsedModelResponse) {
 	var parsed struct {
+		Model      string
 		StopReason string `json:"stop_reason"`
 		Content    []anthropicWireBlock
 		Usage      *wireTokenUsage
@@ -949,6 +1127,9 @@ func parseAuditAnthropicJSON(body []byte, out *parsedModelResponse) {
 	if json.Unmarshal(body, &parsed) != nil {
 		out.UpstreamErr = i18n.T("无法解析 Anthropic Messages JSON 响应", "failed to parse Anthropic Messages JSON payload")
 		return
+	}
+	if strings.TrimSpace(parsed.Model) != "" && out.ReturnedModel == "" {
+		out.ReturnedModel = strings.TrimSpace(parsed.Model)
 	}
 	out.Truncated = parsed.StopReason == "max_tokens"
 	if u := parsed.Usage; u != nil {
@@ -971,8 +1152,9 @@ func parseAuditAnthropicJSON(body []byte, out *parsedModelResponse) {
 
 func parseAuditGeminiJSON(body []byte, out *parsedModelResponse) {
 	var parsed struct {
-		ResponseID string `json:"responseId"`
-		Candidates []struct {
+		ResponseID   string `json:"responseId"`
+		ModelVersion string `json:"modelVersion"`
+		Candidates   []struct {
 			FinishReason string
 			Content      struct {
 				Parts []struct {
@@ -993,6 +1175,9 @@ func parseAuditGeminiJSON(body []byte, out *parsedModelResponse) {
 	}
 	if parsed.ResponseID != "" && out.ResponseID == "" {
 		out.ResponseID = parsed.ResponseID
+	}
+	if strings.TrimSpace(parsed.ModelVersion) != "" && out.ReturnedModel == "" {
+		out.ReturnedModel = strings.TrimSpace(parsed.ModelVersion)
 	}
 	if u := parsed.UsageMetadata; u != nil {
 		out.Usage = auditUsage{InputTokens: u.PromptTokenCount, OutputTokens: u.CandidatesTokenCount, ReasoningTokens: u.ThoughtsTokenCount, TotalTokens: u.TotalTokenCount}
@@ -1115,23 +1300,30 @@ func consumeSSE(br *bufio.Reader, proto provider.Protocol, start time.Time, secr
 
 func (a *auditSSEAcc) handleOpenAI(payload []byte) {
 	var evt struct {
-		ID, Type, Text, Arguments, Name string
-		OutputIndex                     int `json:"output_index"`
-		Delta, Response                 json.RawMessage
-		Item                            *struct{ Type, Name, Arguments string }
+		ID, Model, Type, Text, Arguments, Name string
+		OutputIndex                            int `json:"output_index"`
+		Delta, Response                        json.RawMessage
+		Item                                   *struct{ Type, Name, Arguments string }
 	}
 	if json.Unmarshal(payload, &evt) != nil {
 		return
 	}
-	if a.out.ResponseID == "" {
-		if evt.ID != "" {
-			a.out.ResponseID = evt.ID
-		} else if len(evt.Response) > 0 {
-			var r struct{ ID string }
-			if json.Unmarshal(evt.Response, &r) == nil && r.ID != "" {
+	if a.out.ReturnedModel == "" && strings.TrimSpace(evt.Model) != "" {
+		a.out.ReturnedModel = strings.TrimSpace(evt.Model)
+	}
+	if len(evt.Response) > 0 && (a.out.ResponseID == "" || a.out.ReturnedModel == "") {
+		var r struct{ ID, Model string }
+		if json.Unmarshal(evt.Response, &r) == nil {
+			if a.out.ResponseID == "" && r.ID != "" {
 				a.out.ResponseID = r.ID
 			}
+			if a.out.ReturnedModel == "" && strings.TrimSpace(r.Model) != "" {
+				a.out.ReturnedModel = strings.TrimSpace(r.Model)
+			}
 		}
+	}
+	if a.out.ResponseID == "" && evt.ID != "" {
+		a.out.ResponseID = evt.ID
 	}
 	var deltaStr string
 	_ = json.Unmarshal(evt.Delta, &deltaStr)
@@ -1195,10 +1387,11 @@ func (a *auditSSEAcc) handleOpenAI(payload []byte) {
 
 func (a *auditSSEAcc) handleAnthropic(payload []byte) {
 	var evt struct {
-		ID, Type string
-		Index    int
-		Message  *struct {
+		ID, Model, Type string
+		Index           int
+		Message         *struct {
 			ID    string
+			Model string
 			Usage *wireTokenUsage
 		}
 		ContentBlock *anthropicWireBlock `json:"content_block"`
@@ -1217,6 +1410,13 @@ func (a *auditSSEAcc) handleAnthropic(payload []byte) {
 			a.out.ResponseID = evt.ID
 		} else if evt.Message != nil && evt.Message.ID != "" {
 			a.out.ResponseID = evt.Message.ID
+		}
+	}
+	if a.out.ReturnedModel == "" {
+		if strings.TrimSpace(evt.Model) != "" {
+			a.out.ReturnedModel = strings.TrimSpace(evt.Model)
+		} else if evt.Message != nil && strings.TrimSpace(evt.Message.Model) != "" {
+			a.out.ReturnedModel = strings.TrimSpace(evt.Message.Model)
 		}
 	}
 	if evt.Message != nil && evt.Message.Usage != nil {
@@ -1282,6 +1482,9 @@ func (a *auditSSEAcc) handleGemini(payload []byte) {
 	if frame.ResponseID != "" && a.out.ResponseID == "" {
 		a.out.ResponseID = frame.ResponseID
 	}
+	if frame.ReturnedModel != "" && a.out.ReturnedModel == "" {
+		a.out.ReturnedModel = frame.ReturnedModel
+	}
 	if frame.Matched {
 		a.out.Matched = true
 	}
@@ -1332,6 +1535,9 @@ func (a *auditSSEAcc) finalize(proto provider.Protocol) {
 	}
 	if len(a.out.ToolCalls) == 0 {
 		a.out.ToolCalls = a.oaCompleted.ToolCalls
+	}
+	if a.oaCompleted.ReturnedModel != "" && a.out.ReturnedModel == "" {
+		a.out.ReturnedModel = a.oaCompleted.ReturnedModel
 	}
 	if a.oaCompleted.TruncReason != "" {
 		a.out.TruncReason = a.oaCompleted.TruncReason

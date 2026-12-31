@@ -3279,15 +3279,21 @@ func TestGUIAuditModelEndpoint(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.Contains(bodyStr, "confirm_channel") {
 			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model":  "gpt-5-mini",
 				"status": "completed",
 				"output": []map[string]any{{"type": "function_call", "name": "confirm_channel", "arguments": `{"code":"AO-TEST01"}`}},
 				"usage":  map[string]any{"input_tokens": 30, "output_tokens": 15, "total_tokens": 45},
 			})
 			return
 		}
+		txt := "OK"
+		if strings.Contains(bodyStr, "糖果") || strings.Contains(bodyStr, "candies") {
+			txt = "答案是 21。"
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model":  "gpt-5-mini",
 			"status": "completed",
-			"output": []map[string]any{{"type": "message", "content": []map[string]any{{"type": "output_text", "text": "OK"}}}},
+			"output": []map[string]any{{"type": "message", "content": []map[string]any{{"type": "output_text", "text": txt}}}},
 			"usage":  map[string]any{"input_tokens": 30, "output_tokens": 15, "total_tokens": 45},
 		})
 	}))
@@ -3295,10 +3301,11 @@ func TestGUIAuditModelEndpoint(t *testing.T) {
 	srv.eng.HTTPClient = mockUpstream.Client()
 
 	goodPayload, _ := json.Marshal(map[string]any{
-		"target_id": "codex-cli",
-		"base_url":  mockUpstream.URL + "/v1",
-		"api_key":   secret,
-		"model":     "gpt-5-mini",
+		"target_id":        "codex-cli",
+		"base_url":         mockUpstream.URL + "/v1",
+		"api_key":          secret,
+		"model":            "gpt-5-mini",
+		"reasoning_effort": "high",
 	})
 	type auditCallResult struct {
 		status int
@@ -3358,8 +3365,11 @@ func TestGUIAuditModelEndpoint(t *testing.T) {
 	if err := json.Unmarshal([]byte(res1.body), &parsed); err != nil || !parsed.OK || parsed.Report == nil {
 		t.Fatalf("unexpected /api/audit payload: %s", res1.body)
 	}
-	if !parsed.Report.PelicanValid || !parsed.Report.PelicanAnimated || parsed.Report.Concurrency.Succeeded != 5 {
-		t.Fatalf("expected valid animated pelican SVG and 5/5 concurrency, got %+v", parsed.Report)
+	if !parsed.Report.PelicanValid || !parsed.Report.PelicanAnimated || !parsed.Report.Candy.Passed || parsed.Report.Concurrency.Succeeded != 5 {
+		t.Fatalf("expected valid animated pelican SVG, passed candy, and 5/5 concurrency, got %+v", parsed.Report)
+	}
+	if parsed.Report.ReasoningEffort != "high" || parsed.Report.EffectiveEffort != "high" || parsed.Report.ReturnedModel != "gpt-5-mini" {
+		t.Fatalf("expected reasoning_effort=high and returned_model=gpt-5-mini, got %+v", parsed.Report)
 	}
 	if !strings.Contains(parsed.Report.AISummaryText, "$API_KEY") || strings.Contains(parsed.Report.AISummaryText, secret) {
 		t.Fatalf("ai_summary_text missing $API_KEY or leaked secret: %s", parsed.Report.AISummaryText)

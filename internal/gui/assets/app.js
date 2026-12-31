@@ -395,7 +395,7 @@
       if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnCloseLog', 'btnOpenSettings', 'btnOpenGitHub', 'btnNetStatus', 'btnBackMain', 'btnCloseDiag', 'btnCopyRegCmd', 'btnCloseOpWarn', 'btnAuditZoom', 'btnCloseAudit', 'btnAuditCancel'].includes(b.id)) return;
       b.disabled = locked;
     });
-    ['inpBaseURL', 'inpAPIKey', 'inpModel', 'inpOpusModel', 'inpSonnetModel', 'inpHaikuModel', 'selAuthMode', 'chkDeviceAuth', 'selAuditModel', 'selCompHistoryVer'].forEach((id) => {
+    ['inpBaseURL', 'inpAPIKey', 'inpModel', 'inpOpusModel', 'inpSonnetModel', 'inpHaikuModel', 'selAuthMode', 'chkDeviceAuth', 'selAuditModel', 'selAuditEffort', 'selCompHistoryVer'].forEach((id) => {
       const el = $(id);
       if (el) el.disabled = locked;
     });
@@ -2202,11 +2202,20 @@
     { id: 'handshake', nameKey: 'audit.chkHandshakeName', descKey: 'audit.chkHandshakeDesc' },
     { id: 'concurrency', nameKey: 'audit.chkConcurrencyName', descKey: 'audit.chkConcurrencyDesc' },
     { id: 'input_bloat', nameKey: 'audit.chkInputName', descKey: 'audit.chkInputDesc' },
+    { id: 'model_echo', nameKey: 'audit.chkModelEchoName', descKey: 'audit.chkModelEchoDesc' },
     { id: 'system_tool', nameKey: 'audit.chkSysToolName', descKey: 'audit.chkSysToolDesc' },
     { id: 'vision', nameKey: 'audit.chkVisionName', descKey: 'audit.chkVisionDesc' },
     { id: 'streaming', nameKey: 'audit.chkStreamName', descKey: 'audit.chkStreamDesc' },
     { id: 'billing_speed', nameKey: 'audit.chkSpeedName', descKey: 'audit.chkSpeedDesc' },
+    { id: 'candy', nameKey: 'audit.chkCandyName', descKey: 'audit.chkCandyDesc' },
   ];
+
+  const formatEffortLabel = (raw) => {
+    const v = String(raw || '').toLowerCase();
+    if (!v) return t('audit.effortDefaultWord');
+    if (v === 'xhigh') return 'XHigh';
+    return v.charAt(0).toUpperCase() + v.slice(1);
+  };
 
   const evalAuditCheckItem = (chk, rep, byId) => {
     const skipped = Array.isArray(rep.skipped_probes) && rep.skipped_probes.length > 0;
@@ -2233,6 +2242,13 @@
         if (f) return { status: statusFromFinding(f), detail: fmtFinding(f) };
         const toks = rep.concurrency?.base_input_tokens || 0;
         return { status: 'pass', detail: toks > 0 ? t('audit.chkInputOk', { tokens: toks }) : t('audit.chkInputOkNoUsage') };
+      }
+      case 'model_echo': {
+        if (skipped) return { status: 'skip', detail: t('audit.chkSkippedDetail') };
+        const f = byId.model_echo;
+        if (f) return { status: statusFromFinding(f), detail: fmtFinding(f) };
+        if (rep.returned_model) return { status: 'pass', detail: t('audit.chkModelEchoOk', { model: rep.returned_model }) };
+        return { status: 'skip', detail: t('audit.chkModelEchoNone') };
       }
       case 'system_tool': {
         if (skipped) return { status: 'skip', detail: t('audit.chkSkippedDetail') };
@@ -2265,7 +2281,30 @@
           return { status, detail: hits.map(fmtFinding).join(' / ') };
         }
         const st = rep.stream || {};
+        if ((st.reasoning_tokens || 0) > 0) {
+          return {
+            status: 'pass',
+            detail: t('audit.chkSpeedOkThink', {
+              ttft: st.true_ttft_ms || 0,
+              tps: st.tokens_per_sec || 0,
+              cps: st.chars_per_sec || 0,
+              rtok: st.reasoning_tokens || 0,
+              otok: st.output_tokens || 0,
+            }),
+          };
+        }
         return { status: 'pass', detail: t('audit.chkSpeedOk', { ttft: st.true_ttft_ms || 0, tps: st.tokens_per_sec || 0, cps: st.chars_per_sec || 0 }) };
+      }
+      case 'candy': {
+        if (skipped) return { status: 'skip', detail: t('audit.chkSkippedDetail') };
+        const f = byId.candy;
+        if (f) return { status: statusFromFinding(f), detail: fmtFinding(f) };
+        const c = rep.candy || {};
+        const base = (c.reasoning_tokens || 0) > 0
+          ? t('audit.chkCandyOkThink', { ms: c.latency_ms || 0, rtok: c.reasoning_tokens || 0 })
+          : t('audit.chkCandyOk', { ms: c.latency_ms || 0 });
+        const excerpt = c.answer_excerpt ? t('audit.chkCandyExcerpt', { text: c.answer_excerpt }) : '';
+        return { status: 'pass', detail: base + excerpt };
       }
       default:
         return { status: 'pass', detail: '' };
@@ -2309,6 +2348,20 @@
     }
   };
 
+  const setPelicanMeta = (text = '', cls = '') => {
+    const el = $('auditPelicanMeta');
+    if (!el) return;
+    if (!text) {
+      el.hidden = true;
+      el.textContent = '';
+      el.className = 'audit-pelican-meta';
+      return;
+    }
+    el.hidden = false;
+    el.textContent = text;
+    el.className = 'audit-pelican-meta' + (cls ? ' ' + cls : '');
+  };
+
   const resetAuditView = () => {
     state.lastAuditSummary = '';
     const diag = $('auditDiagArea');
@@ -2317,6 +2370,7 @@
     $('auditDiagSub').textContent = t('audit.idleSummary');
     $('auditDiagSub').hidden = false;
     renderAuditChecks('idle');
+    setPelicanMeta();
     $('auditPelicanCanvas').replaceChildren(mkEl('span', 'muted-xs', t('audit.pelicanEmpty')));
     $('btnAuditCopyAI').hidden = true;
     $('btnAuditCancel').hidden = true;
@@ -2332,18 +2386,37 @@
       const dot = mkEl('span', 'status-dot');
       dot.setAttribute('aria-hidden', 'true');
       head.replaceChildren(dot, document.createTextNode(t('audit.allPass', { ttft: rep.stream?.true_ttft_ms || 0, tps: rep.stream?.tokens_per_sec || 0 })));
-      $('auditDiagSub').hidden = true;
     } else {
       const hasErr = (rep.findings || []).some((f) => f.severity === 'error');
       diag.className = 'audit-diag ' + (hasErr ? 'is-fail' : 'is-warn');
       const dot = mkEl('span', 'status-dot ' + (hasErr ? 'err' : 'warn'));
       dot.setAttribute('aria-hidden', 'true');
       head.replaceChildren(dot, document.createTextNode(t('audit.issuesHead', { count: (rep.findings || []).length })));
-      $('auditDiagSub').hidden = true;
+    }
+    const skipped = Array.isArray(rep.skipped_probes) && rep.skipped_probes.length > 0;
+    const sub = $('auditDiagSub');
+    if (!skipped && rep.reasoning_effort) {
+      const eff = rep.effective_effort || '';
+      sub.textContent = eff !== rep.reasoning_effort
+        ? t('audit.effortFallback', { requested: formatEffortLabel(rep.reasoning_effort), effective: formatEffortLabel(eff) })
+        : t('audit.effortApplied', { effort: formatEffortLabel(eff) });
+      sub.hidden = false;
+    } else {
+      sub.hidden = true;
     }
     renderAuditChecks('report', rep);
-    if (rep.pelican_valid) renderPelicanSandbox(rep.pelican_svg);
-    else $('auditPelicanCanvas').replaceChildren(mkEl('span', 'muted-xs', (rep.skipped_probes || []).length ? t('audit.pelicanSkipped') : t('audit.pelicanInvalid')));
+    if (rep.pelican_valid) {
+      const parts = [rep.pelican_animated ? t('audit.pelicanMetaAnim') : t('audit.pelicanMetaStatic')];
+      if ((rep.stream?.reasoning_tokens || 0) > 0) parts.push(t('audit.pelicanMetaThink', { tokens: rep.stream.reasoning_tokens }));
+      setPelicanMeta(parts.join(' · '), 'is-pass');
+      renderPelicanSandbox(rep.pelican_svg);
+    } else if (skipped) {
+      setPelicanMeta(t('audit.stSkip'));
+      $('auditPelicanCanvas').replaceChildren(mkEl('span', 'muted-xs', t('audit.pelicanSkipped')));
+    } else {
+      setPelicanMeta(t('audit.pelicanMetaInvalid'), 'is-warn');
+      $('auditPelicanCanvas').replaceChildren(mkEl('span', 'muted-xs', t('audit.pelicanInvalid')));
+    }
   };
 
   const openAuditModal = () => {
@@ -2365,6 +2438,7 @@
       sel.appendChild(opt);
     }
     sel.value = curInp || ctx.tested_model || list[0] || '';
+    if ($('selAuditEffort')) $('selAuditEffort').value = '';
     resetAuditView();
     state.auditZoomMax = false;
     auditDlg.classList.remove('is-max');
@@ -2416,6 +2490,7 @@
     const tg = currentTargetObj();
     if (!tg || state.busy) return;
     const model = $('selAuditModel').value.trim();
+    const reasoningEffort = $('selAuditEffort')?.value || '';
     const form = readConfigForm(tg);
     const payload = {
       target_id: state.auditDiagCtx?.target_id || form.target_id,
@@ -2423,6 +2498,7 @@
       api_key: form.api_key,
       model: model || state.auditDiagCtx?.tested_model || form.model,
       auth_mode: state.auditDiagCtx?.auth_mode || form.auth_mode,
+      reasoning_effort: reasoningEffort,
     };
     auditAbortCtrl = new AbortController();
     await runLocalOp(t('audit.runningTitle', { model: payload.model }), async () => {
@@ -2432,6 +2508,8 @@
       setBtnLoading($('btnRunAudit'), t('audit.runningBtn'));
       const diag = $('auditDiagArea');
       diag.className = 'audit-diag is-idle';
+      setPelicanMeta();
+      $('auditPelicanCanvas').replaceChildren(mkEl('span', 'muted-xs', t('audit.pelicanEmpty')));
       renderAuditChecks('running');
       $('auditDiagHead').textContent = '';
       const sp = document.createElement('span');
@@ -2451,10 +2529,14 @@
           $('auditDiagHead').replaceChildren(errDot, document.createTextNode(res.title || t('audit.errTitle')));
           $('auditDiagSub').textContent = res.cause || res.error || t('diag.noUpstreamErr');
           $('auditDiagSub').hidden = false;
+          setPelicanMeta();
+          $('auditPelicanCanvas').replaceChildren(mkEl('span', 'muted-xs', t('audit.pelicanEmpty')));
           renderAuditChecks('idle');
           setStatus(res.title || res.error || t('audit.errTitle'), 'err', true);
         }
       } catch (e) {
+        setPelicanMeta();
+        $('auditPelicanCanvas').replaceChildren(mkEl('span', 'muted-xs', t('audit.pelicanEmpty')));
         renderAuditChecks('idle');
         if (e && e.name === 'AbortError') {
           diag.className = 'audit-diag is-warn';

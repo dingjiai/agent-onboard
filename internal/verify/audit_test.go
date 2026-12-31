@@ -120,6 +120,7 @@ func TestRunModelAuditThreeProtocolsAllPassAndTLSHandshake(t *testing.T) {
 
 				isTool := strings.Contains(body, auditToolName)
 				isVision := strings.Contains(body, "image/png")
+				isCandy := strings.Contains(body, "糖果") || strings.Contains(body, "black bag contains candies")
 				isPelican := strings.Contains(body, "pelican riding a bicycle")
 
 				switch tc.proto {
@@ -128,7 +129,7 @@ func TestRunModelAuditThreeProtocolsAllPassAndTLSHandshake(t *testing.T) {
 						w.Header().Set("Content-Type", "text/event-stream")
 						fl, _ := w.(http.Flusher)
 						chunks := []string{sampleAnimatedPelicanSVG[:120], sampleAnimatedPelicanSVG[120:260], sampleAnimatedPelicanSVG[260:]}
-						_, _ = fmt.Fprintf(w, "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":40,\"output_tokens\":0}}}\n\n")
+						_, _ = fmt.Fprintf(w, "data: {\"type\":\"message_start\",\"message\":{\"model\":%q,\"usage\":{\"input_tokens\":40,\"output_tokens\":0}}}\n\n", tc.model)
 						_, _ = fmt.Fprintf(w, "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
 						for _, ch := range chunks {
 							b, _ := json.Marshal(ch)
@@ -144,6 +145,7 @@ func TestRunModelAuditThreeProtocolsAllPassAndTLSHandshake(t *testing.T) {
 					if isTool {
 						code := reSecretCode.FindString(body)
 						_ = json.NewEncoder(w).Encode(map[string]any{
+							"model":       tc.model,
 							"stop_reason": "tool_use",
 							"content":     []map[string]any{{"type": "tool_use", "name": auditToolName, "input": map[string]any{"code": code}}},
 							"usage":       map[string]any{"input_tokens": 35, "output_tokens": 18},
@@ -155,8 +157,11 @@ func TestRunModelAuditThreeProtocolsAllPassAndTLSHandshake(t *testing.T) {
 						if m := reBase64PNG.FindStringSubmatch(body); len(m) == 2 {
 							txt = decodeMockVisionPNG(m[1])
 						}
+					} else if isCandy {
+						txt = "最少需要取出 21 个糖果。"
 					}
 					_ = json.NewEncoder(w).Encode(map[string]any{
+						"model":       tc.model,
 						"stop_reason": "end_turn",
 						"content":     []map[string]any{{"type": "text", "text": txt}},
 						"usage":       map[string]any{"input_tokens": 18, "output_tokens": 5},
@@ -169,7 +174,8 @@ func TestRunModelAuditThreeProtocolsAllPassAndTLSHandshake(t *testing.T) {
 						chunks := []string{sampleAnimatedPelicanSVG[:120], sampleAnimatedPelicanSVG[120:260], sampleAnimatedPelicanSVG[260:]}
 						for i, ch := range chunks {
 							frame := map[string]any{
-								"candidates": []map[string]any{{"finishReason": "", "content": map[string]any{"parts": []map[string]any{{"text": ch}}}}},
+								"modelVersion": tc.model,
+								"candidates":   []map[string]any{{"finishReason": "", "content": map[string]any{"parts": []map[string]any{{"text": ch}}}}},
 							}
 							if i == len(chunks)-1 {
 								frame["candidates"] = []map[string]any{{"finishReason": "STOP", "content": map[string]any{"parts": []map[string]any{{"text": ch}}}}}
@@ -184,6 +190,7 @@ func TestRunModelAuditThreeProtocolsAllPassAndTLSHandshake(t *testing.T) {
 					if isTool {
 						code := reSecretCode.FindString(body)
 						_ = json.NewEncoder(w).Encode(map[string]any{
+							"modelVersion":  tc.model,
 							"candidates":    []map[string]any{{"finishReason": "STOP", "content": map[string]any{"parts": []map[string]any{{"functionCall": map[string]any{"name": auditToolName, "args": map[string]any{"code": code}}}}}}},
 							"usageMetadata": map[string]any{"promptTokenCount": 35, "candidatesTokenCount": 18, "totalTokenCount": 53},
 						})
@@ -194,8 +201,11 @@ func TestRunModelAuditThreeProtocolsAllPassAndTLSHandshake(t *testing.T) {
 						if m := reBase64PNG.FindStringSubmatch(body); len(m) == 2 {
 							txt = decodeMockVisionPNG(m[1])
 						}
+					} else if isCandy {
+						txt = "The minimum number of candies is 21."
 					}
 					_ = json.NewEncoder(w).Encode(map[string]any{
+						"modelVersion":  tc.model,
 						"candidates":    []map[string]any{{"finishReason": "STOP", "content": map[string]any{"parts": []map[string]any{{"text": txt}}}}},
 						"usageMetadata": map[string]any{"promptTokenCount": 18, "candidatesTokenCount": 5, "totalTokenCount": 23},
 					})
@@ -208,7 +218,7 @@ func TestRunModelAuditThreeProtocolsAllPassAndTLSHandshake(t *testing.T) {
 							b, _ := json.Marshal(ch)
 							_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":%s}\n\n", string(b))
 						}
-						_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":40,\"output_tokens\":140,\"total_tokens\":180}}}\n\n")
+						_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"model\":%q,\"status\":\"completed\",\"usage\":{\"input_tokens\":40,\"output_tokens\":140,\"total_tokens\":180}}}\n\n", tc.model)
 						return
 					}
 					w.Header().Set("Content-Type", "application/json")
@@ -216,6 +226,7 @@ func TestRunModelAuditThreeProtocolsAllPassAndTLSHandshake(t *testing.T) {
 						code := reSecretCode.FindString(body)
 						args, _ := json.Marshal(map[string]any{"code": code})
 						_ = json.NewEncoder(w).Encode(map[string]any{
+							"model":  tc.model,
 							"status": "completed",
 							"output": []map[string]any{{"type": "function_call", "name": auditToolName, "arguments": string(args)}},
 							"usage":  map[string]any{"input_tokens": 35, "output_tokens": 18, "total_tokens": 53},
@@ -227,8 +238,11 @@ func TestRunModelAuditThreeProtocolsAllPassAndTLSHandshake(t *testing.T) {
 						if m := reBase64PNG.FindStringSubmatch(body); len(m) == 2 {
 							txt = decodeMockVisionPNG(m[1])
 						}
+					} else if isCandy {
+						txt = "答案是 21。"
 					}
 					_ = json.NewEncoder(w).Encode(map[string]any{
+						"model":  tc.model,
 						"status": "completed",
 						"output": []map[string]any{{"type": "message", "content": []map[string]any{{"type": "output_text", "text": txt}}}},
 						"usage":  map[string]any{"input_tokens": 18, "output_tokens": 5, "total_tokens": 23},
@@ -262,8 +276,11 @@ func TestRunModelAuditThreeProtocolsAllPassAndTLSHandshake(t *testing.T) {
 			if !rep.AllPassed || len(rep.Findings) != 0 {
 				t.Fatalf("%s expected AllPassed=true, got findings=%+v", tc.name, rep.Findings)
 			}
-			if !rep.SystemToolOK || !rep.VisionOK || !rep.PelicanValid || !rep.PelicanAnimated {
-				t.Fatalf("%s flags mismatch: sysTool=%v vision=%v pelican=%v anim=%v", tc.name, rep.SystemToolOK, rep.VisionOK, rep.PelicanValid, rep.PelicanAnimated)
+			if !rep.SystemToolOK || !rep.VisionOK || !rep.Candy.Passed || !rep.PelicanValid || !rep.PelicanAnimated {
+				t.Fatalf("%s flags mismatch: sysTool=%v vision=%v candy=%+v pelican=%v anim=%v", tc.name, rep.SystemToolOK, rep.VisionOK, rep.Candy, rep.PelicanValid, rep.PelicanAnimated)
+			}
+			if rep.ReturnedModel != tc.model {
+				t.Fatalf("%s model echo mismatch: returned=%q want=%q", tc.name, rep.ReturnedModel, tc.model)
 			}
 			if rep.Concurrency.Succeeded != 5 || len(rep.Concurrency.LatenciesMs) != 5 {
 				t.Fatalf("%s concurrency=%+v, want 5/5 with 5 latencies", tc.name, rep.Concurrency)
@@ -377,6 +394,7 @@ func TestEvaluateAuditFindingsThresholdsAndAntiFalsePositive(t *testing.T) {
 			sysToolCode: "AO-123456",
 			visionResp:  &parsedModelResponse{ReplyText: "ABCD"},
 			visionCode:  "ABCD",
+			candyResp:   &parsedModelResponse{ReplyText: "最少需要取出 21 个糖果。"},
 			pelicanResp: &parsedModelResponse{HTTPStatus: 200},
 		})
 		ids := map[string]bool{}
@@ -407,6 +425,7 @@ func TestEvaluateAuditFindingsThresholdsAndAntiFalsePositive(t *testing.T) {
 			sysToolCode: "AO-123456",
 			visionResp:  &parsedModelResponse{ReplyText: "ABCD"},
 			visionCode:  "ABCD",
+			candyResp:   &parsedModelResponse{ReplyText: "最少需要取出 21 个糖果。"},
 			pelicanResp: &parsedModelResponse{HTTPStatus: 200},
 		})
 		if !rep.AllPassed || len(rep.Findings) != 0 {
@@ -443,7 +462,7 @@ func TestRunModelAuditShortCircuitAuthAndQuotaAndNoFalseSkip(t *testing.T) {
 		if rep.AllPassed {
 			t.Fatal("expected AllPassed=false on confirmed 401")
 		}
-		wantSkipped := []string{"system_tool", "vision", "pelican_svg"}
+		wantSkipped := []string{"system_tool", "vision", "candy", "pelican_svg"}
 		if strings.Join(rep.SkippedProbes, ",") != strings.Join(wantSkipped, ",") {
 			t.Fatalf("SkippedProbes = %v, want %v", rep.SkippedProbes, wantSkipped)
 		}
@@ -452,7 +471,7 @@ func TestRunModelAuditShortCircuitAuthAndQuotaAndNoFalseSkip(t *testing.T) {
 			if f.ID == "auth" {
 				hasAuth = true
 			}
-			if f.ID == "system_tool" || f.ID == "vision" || f.ID == "pelican_svg" || f.ID == "concurrency" {
+			if f.ID == "system_tool" || f.ID == "vision" || f.ID == "candy" || f.ID == "pelican_svg" || f.ID == "concurrency" {
 				t.Fatalf("short-circuited 401 should not emit misleading %q finding: %+v", f.ID, rep.Findings)
 			}
 		}
@@ -462,7 +481,7 @@ func TestRunModelAuditShortCircuitAuthAndQuotaAndNoFalseSkip(t *testing.T) {
 		if strings.Contains(rep.AISummaryText, secretKey) {
 			t.Fatal("AISummaryText leaked secret key")
 		}
-		if !strings.Contains(rep.AISummaryText, "system_tool, vision, pelican_svg") {
+		if !strings.Contains(rep.AISummaryText, "system_tool, vision, candy, pelican_svg") {
 			t.Fatalf("AISummaryText should list skipped probes:\n%s", rep.AISummaryText)
 		}
 	})
@@ -498,7 +517,7 @@ func TestRunModelAuditShortCircuitAuthAndQuotaAndNoFalseSkip(t *testing.T) {
 				if got := totalReqs.Load(); got != 5 {
 					t.Fatalf("total requests = %d, want 5", got)
 				}
-				if rep.AllPassed || len(rep.SkippedProbes) != 3 {
+				if rep.AllPassed || len(rep.SkippedProbes) != 4 {
 					t.Fatalf("expected short-circuit on %s, got AllPassed=%v SkippedProbes=%v", tc.name, rep.AllPassed, rep.SkippedProbes)
 				}
 				if len(rep.Findings) == 0 || rep.Findings[0].ID != "quota" {
@@ -559,8 +578,8 @@ func TestRunModelAuditShortCircuitAuthAndQuotaAndNoFalseSkip(t *testing.T) {
 		if len(rep.SkippedProbes) != 0 {
 			t.Fatalf("Anthropic header flip succeeded; must not skip Step 2, got SkippedProbes=%v", rep.SkippedProbes)
 		}
-		if step2Calls.Load() != 3 {
-			t.Fatalf("expected all 3 Step 2 probes after auth flip, got %d", step2Calls.Load())
+		if step2Calls.Load() != 4 {
+			t.Fatalf("expected all 4 Step 2 probes after auth flip, got %d", step2Calls.Load())
 		}
 		if rep.AuthMode != string(config.AuthModeBearer) || !rep.SystemToolOK || !rep.VisionOK || !rep.PelicanValid {
 			t.Fatalf("unexpected report after auth flip: auth=%s sysTool=%v vision=%v pelican=%v", rep.AuthMode, rep.SystemToolOK, rep.VisionOK, rep.PelicanValid)
@@ -605,8 +624,8 @@ func TestRunModelAuditShortCircuitAuthAndQuotaAndNoFalseSkip(t *testing.T) {
 		if len(rep.SkippedProbes) != 0 {
 			t.Fatalf("transport drop in Step 1 must not short-circuit Step 2, got SkippedProbes=%v", rep.SkippedProbes)
 		}
-		if step2Calls.Load() != 3 {
-			t.Fatalf("expected all 3 Step 2 probes after Step 1 transport drop, got %d", step2Calls.Load())
+		if step2Calls.Load() != 4 {
+			t.Fatalf("expected all 4 Step 2 probes after Step 1 transport drop, got %d", step2Calls.Load())
 		}
 	})
 
@@ -646,8 +665,8 @@ func TestRunModelAuditShortCircuitAuthAndQuotaAndNoFalseSkip(t *testing.T) {
 		if len(rep.SkippedProbes) != 0 {
 			t.Fatalf("Step 1 timeout must not short-circuit Step 2, got SkippedProbes=%v", rep.SkippedProbes)
 		}
-		if step2Calls.Load() != 3 {
-			t.Fatalf("expected all 3 Step 2 probes after Step 1 timeout, got %d", step2Calls.Load())
+		if step2Calls.Load() != 4 {
+			t.Fatalf("expected all 4 Step 2 probes after Step 1 timeout, got %d", step2Calls.Load())
 		}
 	})
 
@@ -688,8 +707,8 @@ func TestRunModelAuditShortCircuitAuthAndQuotaAndNoFalseSkip(t *testing.T) {
 		if rep.Concurrency.RateLimited != 5 {
 			t.Fatalf("Concurrency.RateLimited = %d, want 5", rep.Concurrency.RateLimited)
 		}
-		if step2Calls.Load() != 3 {
-			t.Fatalf("expected all 3 Step 2 probes to run after 429 rate limit, got %d", step2Calls.Load())
+		if step2Calls.Load() != 4 {
+			t.Fatalf("expected all 4 Step 2 probes to run after 429 rate limit, got %d", step2Calls.Load())
 		}
 	})
 
@@ -737,8 +756,8 @@ func TestRunModelAuditShortCircuitAuthAndQuotaAndNoFalseSkip(t *testing.T) {
 		if len(rep.SkippedProbes) != 0 {
 			t.Fatalf("Anthropic flipped-header transport error must not short-circuit Step 2, got SkippedProbes=%v", rep.SkippedProbes)
 		}
-		if step2Calls.Load() != 3 {
-			t.Fatalf("expected all 3 Step 2 probes to run when flipped header drops, got %d", step2Calls.Load())
+		if step2Calls.Load() != 4 {
+			t.Fatalf("expected all 4 Step 2 probes to run when flipped header drops, got %d", step2Calls.Load())
 		}
 	})
 
@@ -806,8 +825,8 @@ func TestRunModelAuditShortCircuitAuthAndQuotaAndNoFalseSkip(t *testing.T) {
 				if got := reqs.Load(); got != tc.wantReqs {
 					t.Fatalf("requests = %d, want %d", got, tc.wantReqs)
 				}
-				if len(rep.SkippedProbes) != 3 || len(rep.Findings) == 0 || rep.Findings[0].ID != tc.wantFinding {
-					t.Fatalf("expected short-circuit %q with 3 skipped probes, got skipped=%v findings=%+v", tc.wantFinding, rep.SkippedProbes, rep.Findings)
+				if len(rep.SkippedProbes) != 4 || len(rep.Findings) == 0 || rep.Findings[0].ID != tc.wantFinding {
+					t.Fatalf("expected short-circuit %q with 4 skipped probes, got skipped=%v findings=%+v", tc.wantFinding, rep.SkippedProbes, rep.Findings)
 				}
 			})
 		}
@@ -978,4 +997,334 @@ func TestExtractPelicanSVGUnicodeCaseFoldingNoPanic(t *testing.T) {
 	if svg != want {
 		t.Fatalf("extractPelicanSVG = %q, want %q", svg, want)
 	}
+}
+
+func TestCandyAnswerAndModelEchoMatcher(t *testing.T) {
+	for _, s := range []string{"21", "经过分析，9+12=21。\n21", "最少需要取出 21 个糖果。", "Answer: 21.", "结论：21个"} {
+		if !candyAnswerIs21(s) {
+			t.Errorf("candyAnswerIs21(%q) = false, want true", s)
+		}
+	}
+	for _, s := range []string{
+		"121", "210", "2021", "2 1", "19 个糖果",
+		"9 + 8 + 4 = 21，再加 1 得 22，所以答案是 22",
+		"max(21, 23) = 23\n因此最少需要取出 23 个糖果。",
+		"答案是 21.5",
+		"0.21",
+	} {
+		if candyAnswerIs21(s) {
+			t.Errorf("candyAnswerIs21(%q) = true, want false", s)
+		}
+	}
+	if got := summarizeCandyAnswer("推理过程...\n21"); got != "21" {
+		t.Errorf("summarizeCandyAnswer dropped short final line: got %q, want %q", got, "21")
+	}
+
+	matchCases := [][2]string{
+		{"gpt-5.4", "gpt-5.4"},
+		{"openai/gpt-5.4", "gpt-5.4-2026-03-01"},
+		{"claude-sonnet-4.5", "claude-sonnet-4-5-20250929"},
+		{"anthropic.claude-sonnet-4-5-20250929-v1:0", "claude-sonnet-4-5-20250929"},
+		{"gemini-2.5-pro", "models/gemini-2.5-pro-001"},
+		{"gpt-5-2025-08-07", "gpt-5"},
+	}
+	for _, tc := range matchCases {
+		if !modelsEchoMatch(tc[0], tc[1]) {
+			t.Errorf("modelsEchoMatch(%q, %q) = false, want true", tc[0], tc[1])
+		}
+	}
+
+	driftCases := [][2]string{
+		{"gpt-5.4", "gpt-5"},
+		{"gpt-4.1", "gpt-4"},
+		{"gpt-5", "gpt-5-4o"},
+		{"gpt-5", "gpt-5-mini"},
+		{"gpt-5.4", "gpt-4o-mini"},
+		{"claude-opus-4-6", "claude-opus-4"},
+		{"claude-sonnet-4-5", "claude-sonnet-4"},
+		{"claude-opus-4-6", "claude-haiku-4-5-20251001"},
+		{"gemini-2.5-pro", "gemini-2.5-flash"},
+	}
+	for _, tc := range driftCases {
+		if modelsEchoMatch(tc[0], tc[1]) {
+			t.Errorf("modelsEchoMatch(%q, %q) = true, want false (downgrade drift)", tc[0], tc[1])
+		}
+	}
+}
+
+func TestComputeTokensPerSecSilentReasoningNoInflation(t *testing.T) {
+	// Silent reasoning: 20s silent thinking + 2s visible stream = 22s total, 1800 out tokens (1500 reasoning).
+	silent := &parsedModelResponse{
+		UsedStream: true,
+		TTFTMs:     20000,
+		LatencyMs:  22000,
+		Usage:      auditUsage{InputTokens: 50, OutputTokens: 1800, ReasoningTokens: 1500, TotalTokens: 1850},
+	}
+	if got := computeTokensPerSec(silent); got < 70 || got > 95 {
+		t.Fatalf("silent reasoning TokensPerSec = %.1f, want ~81.8 (not inflated ~900)", got)
+	}
+	// Anthropic redacted_thinking: HasThinking=true, ReasoningTokens=0, ThinkingText=""
+	redacted := &parsedModelResponse{
+		UsedStream:  true,
+		HasThinking: true,
+		TTFTMs:      18000,
+		LatencyMs:   20000,
+		Usage:       auditUsage{InputTokens: 50, OutputTokens: 1000, TotalTokens: 1050},
+	}
+	if got := computeTokensPerSec(redacted); got < 45 || got > 55 {
+		t.Fatalf("redacted_thinking TokensPerSec = %.1f, want ~50.0", got)
+	}
+	// Streamed thinking deltas: TTFT is true first-token latency (500ms), total 5500ms -> 5s gen time.
+	streamed := &parsedModelResponse{
+		UsedStream:   true,
+		TTFTMs:       500,
+		LatencyMs:    5500,
+		ThinkingText: "thinking...",
+		Usage:        auditUsage{InputTokens: 50, OutputTokens: 500, ReasoningTokens: 200, TotalTokens: 550},
+	}
+	if got2 := computeTokensPerSec(streamed); got2 != 100.0 {
+		t.Fatalf("streamed thinking TokensPerSec = %.1f, want 100.0", got2)
+	}
+}
+
+func TestRunModelAuditReasoningEffortFallbackAndModelEchoDrift(t *testing.T) {
+	t.Run("openai_xhigh_falls_back_to_default_and_detects_mixed_pool_drift_and_wrong_candy", func(t *testing.T) {
+		var sawXHigh, sawOmitted, okHadReasoning atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			var req map[string]any
+			_ = json.Unmarshal(raw, &req)
+			body := string(raw)
+
+			isCandy := strings.Contains(body, "糖果") || strings.Contains(body, "black bag contains candies")
+			isPelican := strings.Contains(body, "pelican riding a bicycle")
+			if !isCandy && !isPelican {
+				if _, has := req["reasoning"]; has {
+					okHadReasoning.Store(true)
+				}
+			}
+			if rObj, ok := req["reasoning"].(map[string]any); ok {
+				if eff, _ := rObj["effort"].(string); eff == "xhigh" {
+					sawXHigh.Store(true)
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":{"message":"Unsupported value: 'xhigh' for reasoning.effort"}}`))
+					return
+				}
+			} else if isCandy || isPelican {
+				sawOmitted.Store(true)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if strings.Contains(body, auditToolName) {
+				code := reSecretCode.FindString(body)
+				args, _ := json.Marshal(map[string]any{"code": code})
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"model":  "gpt-5.4",
+					"status": "completed",
+					"output": []map[string]any{{"type": "function_call", "name": auditToolName, "arguments": string(args)}},
+				})
+				return
+			}
+			txt, echoedModel := "OK", "gpt-5.4"
+			if strings.Contains(body, "image/png") {
+				if m := reBase64PNG.FindStringSubmatch(body); len(m) == 2 {
+					txt = decodeMockVisionPNG(m[1])
+				}
+			} else if isCandy {
+				// Simulate mixed-pool routing: Pelican echoes gpt-5.4, Candy routes to gpt-4o-mini and answers wrong.
+				echoedModel = "gpt-4o-mini"
+				txt = "9 + 8 + 4 = 21，所以答案是 22。"
+			} else if isPelican {
+				txt = sampleAnimatedPelicanSVG
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model":  echoedModel,
+				"status": "completed",
+				"output": []map[string]any{{"type": "message", "content": []map[string]any{{"type": "output_text", "text": txt}}}},
+				"usage":  map[string]any{"input_tokens": 20, "output_tokens": 120, "total_tokens": 140},
+			})
+		}))
+		defer srv.Close()
+
+		rep, err := RunModelAudit(context.Background(), AuditRunOptions{
+			Protocol:        provider.ProtocolOpenAIResponses,
+			BaseURL:         srv.URL + "/v1",
+			APIKey:          "sk-effort-fallback-test-1234",
+			Model:           "gpt-5.4",
+			ReasoningEffort: "xhigh",
+			HTTPClient:      srv.Client(),
+		})
+		if err != nil {
+			t.Fatalf("RunModelAudit: %v", err)
+		}
+		if okHadReasoning.Load() {
+			t.Fatal("reasoning effort must NOT be sent to Step 1 OK / Tool / Vision probes")
+		}
+		if !sawXHigh.Load() || !sawOmitted.Load() {
+			t.Fatalf("expected single-step xhigh -> default fallback, sawXHigh=%v sawOmitted=%v", sawXHigh.Load(), sawOmitted.Load())
+		}
+		if rep.ReasoningEffort != "xhigh" || rep.EffectiveEffort != "" {
+			t.Fatalf("unexpected reasoning report fields: req=%q eff=%q", rep.ReasoningEffort, rep.EffectiveEffort)
+		}
+		if rep.ReturnedModel != "gpt-4o-mini" {
+			t.Fatalf("expected mixed-pool model drift to surface gpt-4o-mini, got %q", rep.ReturnedModel)
+		}
+		if rep.Candy.Passed {
+			t.Fatalf("expected Candy false-positive guard to reject 22, got %+v", rep.Candy)
+		}
+		ids := map[string]bool{}
+		for _, f := range rep.Findings {
+			ids[f.ID] = true
+		}
+		if !ids["model_echo"] || !ids["candy"] {
+			t.Fatalf("expected model_echo and candy findings, got %+v", rep.Findings)
+		}
+	})
+
+	t.Run("stream_rejection_does_not_strip_reasoning_effort", func(t *testing.T) {
+		var sawStreamReject, sawNonStreamWithHigh atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			var req map[string]any
+			_ = json.Unmarshal(raw, &req)
+			body := string(raw)
+			if st, _ := req["stream"].(bool); st {
+				sawStreamReject.Store(true)
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"stream is not supported on this relay"}}`))
+				return
+			}
+			if rObj, ok := req["reasoning"].(map[string]any); ok && rObj["effort"] == "high" {
+				sawNonStreamWithHigh.Store(true)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			txt := "OK"
+			if strings.Contains(body, "糖果") || strings.Contains(body, "candies") {
+				txt = "21"
+			} else if strings.Contains(body, "pelican") {
+				txt = sampleAnimatedPelicanSVG
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model":  "gpt-5.4",
+				"status": "completed",
+				"output": []map[string]any{{"type": "message", "content": []map[string]any{{"type": "output_text", "text": txt}}}},
+			})
+		}))
+		defer srv.Close()
+
+		rep, err := RunModelAudit(context.Background(), AuditRunOptions{
+			Protocol:        provider.ProtocolOpenAIResponses,
+			BaseURL:         srv.URL + "/v1",
+			APIKey:          "sk-stream-preserve-reasoning-1234",
+			Model:           "gpt-5.4",
+			ReasoningEffort: "high",
+			HTTPClient:      srv.Client(),
+		})
+		if err != nil {
+			t.Fatalf("RunModelAudit: %v", err)
+		}
+		if !sawStreamReject.Load() || !sawNonStreamWithHigh.Load() {
+			t.Fatalf("stream rejection must fall back to non-stream while preserving reasoning.effort=high")
+		}
+		if rep.EffectiveEffort != "high" {
+			t.Fatalf("EffectiveEffort = %q, want high (must not strip reasoning on stream rejection)", rep.EffectiveEffort)
+		}
+	})
+
+	t.Run("anthropic_and_gemini_thinking_mapping_and_single_fallback", func(t *testing.T) {
+		var sawAnthropicThinking, sawAnthropicNoThinking atomic.Bool
+		antSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			var req map[string]any
+			_ = json.Unmarshal(raw, &req)
+			if _, has := req["thinking"]; has {
+				sawAnthropicThinking.Store(true)
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"thinking is not supported by this model"}}`))
+				return
+			}
+			body := string(raw)
+			if strings.Contains(body, "pelican") || strings.Contains(body, "糖果") || strings.Contains(body, "candies") {
+				sawAnthropicNoThinking.Store(true)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			txt := "OK"
+			if strings.Contains(body, "糖果") || strings.Contains(body, "candies") {
+				txt = "21"
+			} else if strings.Contains(body, "pelican") {
+				txt = sampleAnimatedPelicanSVG
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model":       "claude-haiku-4-5",
+				"stop_reason": "end_turn",
+				"content":     []map[string]any{{"type": "text", "text": txt}},
+			})
+		}))
+		defer antSrv.Close()
+
+		antRep, err := RunModelAudit(context.Background(), AuditRunOptions{
+			Protocol:        provider.ProtocolAnthropicMessages,
+			BaseURL:         antSrv.URL,
+			APIKey:          "sk-ant-fallback-test-1234",
+			Model:           "claude-haiku-4-5",
+			ReasoningEffort: "high",
+			HTTPClient:      antSrv.Client(),
+		})
+		if err != nil {
+			t.Fatalf("RunModelAudit(anthropic fallback): %v", err)
+		}
+		if !sawAnthropicThinking.Load() || !sawAnthropicNoThinking.Load() {
+			t.Fatalf("expected Anthropic thinking -> default fallback")
+		}
+		if antRep.EffectiveEffort != "" || !antRep.Candy.Passed {
+			t.Fatalf("unexpected Anthropic fallback report: eff=%q candy=%+v", antRep.EffectiveEffort, antRep.Candy)
+		}
+
+		// Gemini 2.5 uses thinkingBudget with headroom < maxOutputTokens (12288 < 16384 for xhigh).
+		var sawBudgetWithHeadroom atomic.Bool
+		gemSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			var req map[string]any
+			_ = json.Unmarshal(raw, &req)
+			if gc, ok := req["generationConfig"].(map[string]any); ok {
+				if tc, ok := gc["thinkingConfig"].(map[string]any); ok {
+					budget, _ := tc["thinkingBudget"].(float64)
+					maxOut, _ := gc["maxOutputTokens"].(float64)
+					if budget == 12288 && maxOut > budget {
+						sawBudgetWithHeadroom.Store(true)
+					}
+				}
+			}
+			body := string(raw)
+			w.Header().Set("Content-Type", "application/json")
+			txt := "OK"
+			if strings.Contains(body, "糖果") || strings.Contains(body, "candies") {
+				txt = "Answer: 21"
+			} else if strings.Contains(body, "pelican") {
+				txt = sampleAnimatedPelicanSVG
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"modelVersion": "gemini-2.5-pro",
+				"candidates":   []map[string]any{{"finishReason": "STOP", "content": map[string]any{"parts": []map[string]any{{"text": txt}}}}},
+			})
+		}))
+		defer gemSrv.Close()
+
+		gemRep, err := RunModelAudit(context.Background(), AuditRunOptions{
+			Protocol:        provider.ProtocolGeminiGenerateContent,
+			BaseURL:         gemSrv.URL,
+			APIKey:          "AIzaSyGeminiBudget1234",
+			Model:           "gemini-2.5-pro",
+			ReasoningEffort: "xhigh",
+			HTTPClient:      gemSrv.Client(),
+		})
+		if err != nil {
+			t.Fatalf("RunModelAudit(gemini budget): %v", err)
+		}
+		if !sawBudgetWithHeadroom.Load() {
+			t.Fatalf("expected Gemini 2.5 xhigh thinkingBudget=12288 with maxOutputTokens headroom")
+		}
+		if gemRep.EffectiveEffort != "xhigh" || !gemRep.Candy.Passed {
+			t.Fatalf("unexpected Gemini report: eff=%q candy=%+v", gemRep.EffectiveEffort, gemRep.Candy)
+		}
+	})
 }

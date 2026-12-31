@@ -22,8 +22,147 @@ const (
 	auditToolDesc      = "Submit the verification code found in the system instructions."
 	auditVisionChars   = "234679ACDEFGHJKLMNPQRTUVWXYZ"
 	auditOKPrompt      = "Reply with only the single word OK."
+	auditCandyExpected = "21"
 	auditPelicanPrompt = "Draw an animated SVG of a pelican riding a bicycle. Requirements: output ONLY a single self-contained <svg>...</svg> with explicit viewBox=\"0 0 420 260\"; include smooth declarative animation (<animateTransform> or inline <style> @keyframes) showing both bicycle wheels rotating around their exact hub centers and synchronized pedaling/leg motion; do NOT use <script>, <foreignObject>, event handlers, or external URLs."
 )
+
+func auditCandyPrompt() string {
+	return i18n.T(
+		`不使用任何外部工具回答以下问题：
+
+在一个黑色的袋子里放有三种口味的糖果，每种糖果有两种不同的形状（圆形和五角星形，不同的形状靠手感可以分辨）。现已知不同口味的糖和不同形状的数量统计如下表。参赛者需要在活动前决定摸出的糖果数目，那么，最少取出多少个糖果才能保证手中同时拥有不同形状的苹果味和桃子味的糖？（同时手中有圆形苹果味匹配五角星桃子味糖果，或者有圆形桃子味匹配五角星苹果味糖果都满足要求）
+
+        苹果味  桃子味  西瓜味
+圆形       7      9      8
+五角星形   7      6      4
+
+请简要说明推理过程，并在最后一行只输出最终数字（例如：21）。
+`,
+		`Answer the following question without using any external tools:
+
+A black bag contains candies in three flavors and two shapes (round and star-shaped; the two shapes can be distinguished by touch). The counts of each flavor and shape are shown below. A contestant must decide the total number of candies to draw before starting. What is the minimum number of candies to draw to guarantee holding both apple-flavored and peach-flavored candies of different shapes (either a round apple + a star peach, or a round peach + a star apple)?
+
+             Apple  Peach  Watermelon
+Round          7      9        8
+Star-shaped    7      6        4
+
+Show brief reasoning, and output ONLY the final integer on the last line (for example: 21).
+`,
+	)
+}
+
+func lastStandaloneInt(text string) string {
+	isDigit := func(i int) bool { return i >= 0 && i < len(text) && text[i] >= '0' && text[i] <= '9' }
+	last := ""
+	for i := 0; i < len(text); {
+		if !isDigit(i) {
+			i++
+			continue
+		}
+		start := i
+		for i < len(text) && isDigit(i) {
+			i++
+		}
+		// Skip decimals such as 21.5 or 0.21, while allowing sentence-ending periods like "21.".
+		if (start > 0 && text[start-1] == '.') || (i+1 < len(text) && text[i] == '.' && isDigit(i+1)) {
+			continue
+		}
+		last = text[start:i]
+	}
+	return last
+}
+
+// candyAnswerIs21 checks the final conclusion integer (preferring the last non-empty line)
+// so intermediate sums like "9+8+4=21 -> 22" or "max(21,23)=23" do not false-pass.
+func candyAnswerIs21(text string) bool {
+	if lastLine := summarizeCandyAnswer(text); lastLine != "" {
+		if n := lastStandaloneInt(lastLine); n != "" {
+			return n == auditCandyExpected
+		}
+	}
+	return lastStandaloneInt(text) == auditCandyExpected
+}
+
+func normalizeEchoModelID(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if idx := strings.LastIndex(s, "/"); idx >= 0 {
+		s = s[idx+1:]
+	}
+	s = strings.TrimPrefix(s, "anthropic.")
+	// Normalize dot-vs-hyphen Claude minor versions (e.g. claude-sonnet-4.5 <-> claude-sonnet-4-5).
+	if strings.HasPrefix(s, "claude-") {
+		b := []byte(s)
+		for i := 1; i+1 < len(b); i++ {
+			if b[i] == '.' && b[i-1] >= '0' && b[i-1] <= '9' && b[i+1] >= '0' && b[i+1] <= '9' {
+				b[i] = '-'
+			}
+		}
+		s = string(b)
+	}
+	return strings.TrimSpace(s)
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// isSnapshotSuffix accepts only explicit date/revision/release tags (e.g. 20250929, 2025-08-07,
+// 001, v1:0, latest, preview), rejecting minor version numbers (.4, -5, -6) and model-tier swaps.
+func isSnapshotSuffix(rest string) bool {
+	if rest == "" || (rest[0] != '-' && rest[0] != '@' && rest[0] != ':') {
+		return false
+	}
+	s := rest[1:]
+	if len(s) == 8 && isAllDigits(s) { // YYYYMMDD
+		return true
+	}
+	if len(s) == 10 && s[4] == '-' && s[7] == '-' && isAllDigits(s[:4]) && isAllDigits(s[5:7]) && isAllDigits(s[8:10]) { // YYYY-MM-DD
+		return true
+	}
+	if len(s) >= 3 && len(s) <= 4 && isAllDigits(s) { // 001, 0125
+		return true
+	}
+	if len(s) >= 2 && s[0] == 'v' && s[1] >= '0' && s[1] <= '9' { // v1, v1:0
+		return true
+	}
+	for _, tag := range []string{"latest", "preview", "exp", "beta"} {
+		if s == tag || (strings.HasPrefix(s, tag+"-") && isSnapshotSuffix(s[len(tag):])) {
+			return true
+		}
+	}
+	return false
+}
+
+// modelsEchoMatch reports whether an upstream echoed model name matches the requested model.
+func modelsEchoMatch(requested, returned string) bool {
+	req := normalizeEchoModelID(requested)
+	ret := normalizeEchoModelID(returned)
+	if req == "" || ret == "" || req == ret {
+		return true
+	}
+	if strings.HasPrefix(ret, req) && isSnapshotSuffix(ret[len(req):]) {
+		return true
+	}
+	return strings.HasPrefix(req, ret) && isSnapshotSuffix(req[len(ret):])
+}
+
+func summarizeCandyAnswer(raw string) string {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r", ""), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if t := strings.TrimSpace(lines[i]); t != "" {
+			return truncateRunes(t, 140)
+		}
+	}
+	return ""
+}
 
 // 5x7 crisp bitmap glyphs for unambiguous vision probe characters.
 var bitmap5x7 = map[byte][7]uint8{
@@ -214,6 +353,8 @@ type probeEvalInput struct {
 	visionErr          error
 	visionResp         *parsedModelResponse
 	visionCode         string
+	candyErr           error
+	candyResp          *parsedModelResponse
 	pelicanErr         error
 	pelicanResp        *parsedModelResponse
 	pelicanCurl        string
@@ -221,7 +362,7 @@ type probeEvalInput struct {
 }
 
 func evaluateAuditFindings(rep *AuditReport, in probeEvalInput) {
-	findings := make([]AuditFinding, 0, 8)
+	findings := make([]AuditFinding, 0, 10)
 
 	// 1. Network handshake anomaly (non-reused cold connection)
 	hsTotal := rep.Handshake.DNSMs + rep.Handshake.TCPMs + rep.Handshake.TLSMs
@@ -242,10 +383,11 @@ func evaluateAuditFindings(rep *AuditReport, in probeEvalInput) {
 	if in.shortCircuitReason != "" {
 		rep.SystemToolOK = false
 		rep.VisionOK = false
+		rep.Candy = AuditCandyResult{}
 		detailErr := strings.TrimSpace(redact.ScrubLogText(redact.StripANSI(in.shortCircuitDetail), in.apiKey))
 		skippedNames := i18n.T(
-			"System+Tool 协议、原生 Vision (PNG)、动态鹈鹕 SVG / 流式",
-			"System+Tool protocol, Native Vision (PNG), Animated Pelican SVG / Streaming",
+			"System+Tool 协议、原生 Vision (PNG)、糖果逻辑题、动态鹈鹕 SVG / 流式",
+			"System+Tool protocol, Native Vision (PNG), Candy logic puzzle, Animated Pelican SVG / Streaming",
 		)
 		switch in.shortCircuitReason {
 		case "quota":
@@ -321,6 +463,20 @@ func evaluateAuditFindings(rep *AuditReport, in probeEvalInput) {
 				"极短无系统词请求（\"OK\"）账单输入高达 %d tokens，疑似中转站静默注入前缀或虚报输入计费。",
 				"Minimal prompt without system message billed %d input tokens, suggesting hidden prefix injection or input billing inflation.",
 				c.BaseInputTokens,
+			),
+		})
+	}
+
+	// 3b. Returned model echo drift check (zero extra request cost)
+	if strings.TrimSpace(rep.ReturnedModel) != "" && !modelsEchoMatch(rep.Model, rep.ReturnedModel) {
+		findings = append(findings, AuditFinding{
+			ID:       "model_echo",
+			Severity: "warn",
+			Title:    i18n.T("响应回显模型与请求模型不一致", "Echoed response model differs from requested model"),
+			Detail: i18n.Tf(
+				"请求模型为 %s，但上游实际回显模型为 %s，疑似中转站重定向或替换为其他模型。",
+				"Requested %s, but upstream echoed %s; possible relay rerouting or model substitution.",
+				rep.Model, rep.ReturnedModel,
 			),
 		})
 	}
@@ -512,6 +668,56 @@ func evaluateAuditFindings(rep *AuditReport, in probeEvalInput) {
 		}
 	}
 
+	// 8. Candy logic puzzle (classic answer: 21) anti-downgrade reasoning probe
+	rep.Candy = AuditCandyResult{}
+	if in.candyResp != nil {
+		rep.Candy.LatencyMs = in.candyResp.LatencyMs
+		rep.Candy.OutputTokens = in.candyResp.Usage.OutputTokens
+		rep.Candy.ReasoningTokens = in.candyResp.Usage.ReasoningTokens
+	}
+	if in.candyErr != nil || in.candyResp == nil {
+		msg := ""
+		if in.candyErr != nil {
+			msg = redact.ScrubLogText(redact.StripANSI(in.candyErr.Error()), in.apiKey)
+		}
+		findings = append(findings, AuditFinding{
+			ID:       "candy",
+			Severity: "warn",
+			Title:    i18n.T("糖果逻辑题请求失败", "Candy logic probe failed"),
+			Detail: i18n.Tf(
+				"逻辑推理探针未能完成：%s",
+				"Logic reasoning probe did not complete: %s",
+				msg,
+			),
+		})
+	} else {
+		cleanCandy := redact.ScrubLogText(redact.StripANSI(in.candyResp.ReplyText), in.apiKey)
+		rep.Candy.AnswerExcerpt = summarizeCandyAnswer(cleanCandy)
+		if candyAnswerIs21(cleanCandy) {
+			rep.Candy.Passed = true
+		} else {
+			detail := i18n.Tf(
+				"最终结论不是正确答案 %s，可能存在模型推理能力不足或被路由至降智模型。",
+				"Final answer did not match expected %s; model reasoning may be weak or routed to a downgraded model.",
+				auditCandyExpected,
+			)
+			if in.candyResp.Truncated {
+				detail = i18n.T(
+					"推理输出在给出最终答案前被 Token 上限截断。",
+					"Reasoning output was truncated at the token limit before producing a final answer.",
+				)
+			} else if rep.Candy.AnswerExcerpt != "" {
+				detail += " " + i18n.Tf("模型摘录：%s", "Excerpt: %s", rep.Candy.AnswerExcerpt)
+			}
+			findings = append(findings, AuditFinding{
+				ID:       "candy",
+				Severity: "warn",
+				Title:    i18n.T("糖果逻辑题未答对（正确答案 21）", "Candy logic puzzle incorrect (expected 21)"),
+				Detail:   detail,
+			})
+		}
+	}
+
 	rep.Findings = findings
 	rep.AllPassed = len(findings) == 0
 	rep.AISummaryText = buildAISummaryText(rep, in.pelicanCurl, in.apiKey)
@@ -547,10 +753,25 @@ func buildAISummaryText(rep *AuditReport, pelicanCurl, apiKey string) string {
 	}
 
 	fmt.Fprintf(&b, "%s\n", i18n.T("[agent-onboard 模型链路与协议体检报告]", "[agent-onboard Model Link & Protocol Audit Report]"))
+	modelLine := redact.Redact(redact.StripANSI(rep.Model), redact.CollectEnvSecrets(apiKey)...)
+	if rep.ReturnedModel != "" {
+		modelLine += fmt.Sprintf(" (echo=%s)", rep.ReturnedModel)
+	}
+	effortNote := i18n.T("默认", "default")
+	if rep.ReasoningEffort != "" {
+		effortNote = rep.ReasoningEffort
+		if !skipped && rep.EffectiveEffort != rep.ReasoningEffort {
+			eff := rep.EffectiveEffort
+			if eff == "" {
+				eff = i18n.T("默认", "default")
+			}
+			effortNote = i18n.Tf("%s→已回退为 %s", "%s->fallback %s", rep.ReasoningEffort, eff)
+		}
+	}
 	fmt.Fprintf(&b, "%s\n", i18n.Tf(
-		"模型：%s | 协议：%s | 鉴权：%s | 端点：%s",
-		"Model: %s | Protocol: %s | Auth: %s | Endpoint: %s",
-		redact.Redact(redact.StripANSI(rep.Model), redact.CollectEnvSecrets(apiKey)...), rep.Protocol, rep.AuthMode, rep.Endpoint,
+		"模型：%s | 思考深度：%s | 协议：%s | 鉴权：%s | 端点：%s",
+		"Model: %s | Reasoning: %s | Protocol: %s | Auth: %s | Endpoint: %s",
+		modelLine, effortNote, rep.Protocol, rep.AuthMode, rep.Endpoint,
 	))
 	fmt.Fprintf(&b, "%s\n", i18n.Tf(
 		"网络握手：DNS %d ms / TCP %d ms / TLS %d ms（复用=%t）",
@@ -570,11 +791,25 @@ func buildAISummaryText(rep *AuditReport, pelicanCurl, apiKey string) string {
 	))
 	if skipped {
 		fmt.Fprintf(&b, "%s\n", i18n.Tf(
+			"糖果逻辑题（答案 21）：%s",
+			"Candy Logic Puzzle (expected 21): %s",
+			skipTag,
+		))
+		fmt.Fprintf(&b, "%s\n", i18n.Tf(
 			"流式与速度（动态鹈鹕 SVG）：%s（已跳过：%s）",
 			"Streaming (Animated Pelican SVG): %s (skipped: %s)",
 			skipTag, strings.Join(rep.SkippedProbes, ", "),
 		))
 	} else {
+		candyTag := failTag
+		if rep.Candy.Passed {
+			candyTag = passTag
+		}
+		fmt.Fprintf(&b, "%s\n", i18n.Tf(
+			"糖果逻辑题（答案 21）：%s，耗时=%d ms，输出=%d tok，思考=%d tok",
+			"Candy Logic Puzzle (expected 21): %s, latency=%d ms, out=%d tok, reasoning=%d tok",
+			candyTag, rep.Candy.LatencyMs, rep.Candy.OutputTokens, rep.Candy.ReasoningTokens,
+		))
 		fmt.Fprintf(&b, "%s\n", i18n.Tf(
 			"流式与速度（动态鹈鹕 SVG）：stream=%t，TTFT=%d ms，分块=%d，最大停顿=%d ms，实测=%.1f 字符/s，账单=%.1f t/s（out=%d，reasoning=%d，thinking=%t）",
 			"Streaming (Animated Pelican SVG): stream=%t, TTFT=%d ms, chunks=%d, max_stall=%d ms, local=%.1f chars/s, billed=%.1f tok/s (out=%d, reasoning=%d, thinking=%t)",
@@ -588,7 +823,7 @@ func buildAISummaryText(rep *AuditReport, pelicanCurl, apiKey string) string {
 		))
 	}
 	if len(rep.Findings) == 0 {
-		fmt.Fprintf(&b, "%s\n", i18n.T("异常项（0）：无，全部 7 项体检均通过。", "Anomalies (0): None — all 7 checks passed."))
+		fmt.Fprintf(&b, "%s\n", i18n.T("异常项（0）：无，全部 9 项体检均通过。", "Anomalies (0): None — all 9 checks passed."))
 	} else {
 		fmt.Fprintf(&b, "%s\n", i18n.Tf("异常项（%d）：", "Anomalies (%d):", len(rep.Findings)))
 		for _, f := range rep.Findings {
