@@ -3862,13 +3862,13 @@ func TestGUIPolishAssetContracts(t *testing.T) {
 		t.Fatalf("app.css missing global prefers-reduced-motion rule")
 	}
 
-	// 3. Elevated white pill segmented controls, unified cool-neutral & semantic tokens, tabular-nums, min-height auth pane.
+	// 3. Material Design 3 surface & semantic tokens, elevated pill controls, tabular-nums, min-height auth pane.
 	for _, wantBase := range []string{
-		"--canvas: #f5f6f8;",
-		"--ok: #047857;",
-		"--warn: #b45309;",
-		"--info: #1d4ed8;",
-		"--err: #b91c1c;",
+		"--canvas: #f5f8fc;",
+		"--ok: #146c2e;",
+		"--warn: #b06000;",
+		"--info: #0b57d0;",
+		"--err: #b3261e;",
 		"--font-sans:",
 		"--font-mono:",
 		`.input[type="button"],`,
@@ -3888,9 +3888,9 @@ func TestGUIPolishAssetContracts(t *testing.T) {
 		".target-mode-bar {",
 		".target-mode-btn.is-active {",
 		".target-kind-tag {",
-		".auth-pane { min-height: 106px;",
+		".auth-pane { min-height: 146px;",
 		".dialog[open] > * { animation: aoDialogIn",
-		".dialog > .dialog-std { width: min(420px, 90vw); height: min(430px, calc(100vh - 2rem)); overflow: hidden; }",
+		".dialog > .dialog-std { width: min(460px, 90vw); height: min(470px, calc(100vh - 2rem)); overflow: hidden; }",
 		".btn.is-saved",
 		"backdrop-filter:",
 		".log-drawer > .log-box { background: transparent; }",

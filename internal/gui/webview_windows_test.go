@@ -159,8 +159,8 @@ func TestWin32WindowStateAllowClose(t *testing.T) {
 }
 
 func TestCompactWindowDimensions(t *testing.T) {
-	if nativeLogicalWidth != 490 || nativeLogicalHeight != 588 {
-		t.Fatalf("compact logical window size = %dx%d, want 490x588", nativeLogicalWidth, nativeLogicalHeight)
+	if nativeLogicalWidth != 1020 || nativeLogicalHeight != 710 {
+		t.Fatalf("compact logical window size = %dx%d, want 1020x710", nativeLogicalWidth, nativeLogicalHeight)
 	}
 }
 

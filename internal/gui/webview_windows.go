@@ -27,8 +27,8 @@ import (
 )
 
 const (
-	nativeLogicalWidth  = 490
-	nativeLogicalHeight = 588
+	nativeLogicalWidth  = 1020
+	nativeLogicalHeight = 710
 	auditLogicalWidth   = 1020
 	auditLogicalHeight  = 720
 	nativeWindowClass   = "AgentOnboardWebView2Window"
@@ -761,7 +761,7 @@ func runNativeWebView(opts nativeWindowOpts) error {
 			_ = settings.PutAreDevToolsEnabled(false)
 		}
 	}
-	chromium.SetBackgroundColour(255, 255, 255, 255)
+	chromium.SetBackgroundColour(245, 248, 252, 255)
 
 	_, _, _ = procShowWindow.Call(hwnd, swShow)
 	_, _, _ = procUpdateWindow.Call(hwnd)
