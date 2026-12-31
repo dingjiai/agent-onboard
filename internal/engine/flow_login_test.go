@@ -467,8 +467,8 @@ func TestActivateOfficialAndSavedAPIKeySymmetricSwitchWithEmptyModelAndHTTP(t *t
 		t.Fatalf("unexpected ActivateOfficialAuth result: %+v", swOff)
 	}
 	prof, err := profile.Load(eng.AppHome, "codex")
-	if err != nil || prof == nil || prof.APIKey != "custom-lan-token-12345" || prof.Model != "" || prof.AllowInsecureHTTP {
-		t.Fatalf("expected vault snapshot with empty model & AllowInsecureHTTP=false, got prof=%+v err=%v", prof, err)
+	if err != nil || prof == nil || prof.APIKey != "custom-lan-token-12345" || prof.Model != "" {
+		t.Fatalf("expected vault snapshot with empty model, got prof=%+v err=%v", prof, err)
 	}
 	// auth.json must be byte-for-byte untouched.
 	gotAuth, _ := os.ReadFile(filepath.Join(codexHome, "auth.json"))

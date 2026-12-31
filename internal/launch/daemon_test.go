@@ -352,17 +352,7 @@ func TestDesktopAppDetailedLaunchAndRunningHooks(t *testing.T) {
 		}
 	}
 
-	// 1. Instance-level IsAppRunningFn takes precedence.
-	rInst := newRunner()
-	rInst.IsAppRunningFn = func(loc string) bool { return loc == storeLoc }
-	if !rInst.IsDesktopAppRunning(context.Background(), catalog.ComponentCodexApp) {
-		t.Fatalf("expected IsDesktopAppRunning=true via IsAppRunningFn")
-	}
-	if rInst.IsDesktopAppRunning(context.Background(), catalog.ComponentCodexCLI) {
-		t.Fatalf("expected IsDesktopAppRunning=false for CLI target")
-	}
-
-	// 2. Package-level SetDesktopAppHooksForTest drives both IsDesktopAppRunning and LaunchClientDetailed.
+	// 1. Package-level SetDesktopAppHooksForTest drives both IsDesktopAppRunning and LaunchClientDetailed.
 	restore := SetDesktopAppHooksForTest(
 		func(loc string) bool { return loc == storeLoc },
 		func(_ context.Context, loc string, _ []string) (bool, error) {
@@ -380,6 +370,9 @@ func TestDesktopAppDetailedLaunchAndRunningHooks(t *testing.T) {
 	rHook := newRunner()
 	if !rHook.IsDesktopAppRunning(context.Background(), catalog.ComponentCodexApp) {
 		t.Fatalf("expected IsDesktopAppRunning=true via test hook")
+	}
+	if rHook.IsDesktopAppRunning(context.Background(), catalog.ComponentCodexCLI) {
+		t.Fatalf("expected IsDesktopAppRunning=false for CLI target")
 	}
 	res, err := rHook.LaunchClientDetailed(context.Background(), catalog.ComponentCodexApp, catalog.ComponentCodexApp, false)
 	if err != nil || res.Target != storeLoc || !res.FocusedExisting {

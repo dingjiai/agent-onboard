@@ -142,9 +142,9 @@ func resolveEffectiveAuthMode(meta agent.Meta, explicit, baseURL string, saved *
 	return defaultAnthropicAuthMode(baseURL)
 }
 
-func (r *Runner) loadReusableProfile(adapter agent.Adapter, w config.Writer) (*config.CurrentConfig, bool) {
+func (r *Runner) loadReusableProfile(adapter agent.Adapter, w config.Writer) *config.CurrentConfig {
 	if live := config.ReadLiveProfile(w); live != nil {
-		return live, false
+		return live
 	}
 	if adapter != nil {
 		if prof, err := profile.Load(r.AppHome, agent.AuthScope(adapter)); err == nil && prof != nil {
@@ -156,10 +156,10 @@ func (r *Runner) loadReusableProfile(adapter agent.Adapter, w config.Writer) (*c
 				SonnetModel: prof.SonnetModel,
 				HaikuModel:  prof.HaikuModel,
 				AuthMode:    prof.AuthMode,
-			}, prof.AllowInsecureHTTP
+			}
 		}
 	}
-	return nil, false
+	return nil
 }
 
 // ReadSavedAPIKey reads the saved API key for adapter from live config or the 0600 local vault.
@@ -169,7 +169,7 @@ func (r *Runner) ReadSavedAPIKey(adapter agent.Adapter) (string, bool) {
 		return "", false
 	}
 	w, _ := adapter.Config(r.offlineDeps(adapter))
-	saved, _ := r.loadReusableProfile(adapter, w)
+	saved := r.loadReusableProfile(adapter, w)
 	if saved == nil {
 		return "", false
 	}
@@ -195,7 +195,7 @@ func (r *Runner) ConfigureDirect(_ context.Context, adapter agent.Adapter, req D
 			return err
 		}
 
-		savedCfg, _ := r.loadReusableProfile(adapter, writer)
+		savedCfg := r.loadReusableProfile(adapter, writer)
 		baseURL := strings.TrimSpace(req.BaseURL)
 		apiKey := strings.TrimSpace(req.APIKey)
 		model := strings.TrimSpace(req.Model)
@@ -252,7 +252,7 @@ func (r *Runner) RunConfigure(_ context.Context, adapter agent.Adapter, opts Con
 
 		r.UI.Info(i18n.Tf("说明：API Key 只会离线原样写入你本机的 %s 配置目录，不发起任何网络请求，绝不上传。", "Note: Your API Key is saved offline verbatim to your local %s config directory with zero network requests.", meta.DisplayName))
 
-		savedCfg, _ := r.loadReusableProfile(adapter, writer)
+		savedCfg := r.loadReusableProfile(adapter, writer)
 
 		baseURL := strings.TrimSpace(opts.BaseURL)
 		if baseURL == "" {

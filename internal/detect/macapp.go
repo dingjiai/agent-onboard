@@ -126,12 +126,6 @@ func ProbeMacAppInDirs(dirs []string, opts MacAppMatchOptions) (MacAppBundleInfo
 	return MacAppBundleInfo{}, false
 }
 
-// HasMacAppFast performs a fast read-only check for an installed macOS .app bundle matching opts.
-func HasMacAppFast(userHome string, opts MacAppMatchOptions) bool {
-	_, ok := ProbeMacApp(userHome, opts)
-	return ok
-}
-
 // ReadMacAppBundle inspects a single .app bundle on disk without following top-level symlinks.
 func ReadMacAppBundle(appPath string) (MacAppBundleInfo, bool) {
 	clean := filepath.Clean(strings.TrimSpace(appPath))

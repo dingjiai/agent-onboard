@@ -121,12 +121,6 @@ func PromoteUserPathEntries(store PathStore, entries []string) ([]string, error)
 	return added, nil
 }
 
-// AddUserPathEntries idempotently prepends (and hoists to front) entries in user PATH
-// and current process PATH. Returns the list of entries newly added to the persistent store.
-func AddUserPathEntries(store PathStore, entries []string) ([]string, error) {
-	return PromoteUserPathEntries(store, entries)
-}
-
 // RemoveUserPathEntries removes only the specified entries from user PATH.
 func RemoveUserPathEntries(store PathStore, entries []string) error {
 	if store == nil || len(entries) == 0 {

@@ -173,7 +173,6 @@ type ComponentSpec struct {
 
 	// portable-zip / portable-git driver fields
 	PinnedVersion    string
-	PinnedTag        string
 	Mirrors          []string
 	PinnedSHA256     map[string]string
 	StripTopDir      bool
@@ -184,15 +183,9 @@ type ComponentSpec struct {
 	StoreProductID      string
 	AppxPackageName     string
 	MainPackageKeywords []string
-	DirectFallbackBase  string
 
 	// macos-app driver metadata (nil for components without a macOS .app bundle)
 	MacApp *MacAppSpec
-}
-
-// SupportsPlatform reports whether this component is applicable on goos (empty means all).
-func (c ComponentSpec) SupportsPlatform(goos string) bool {
-	return supportsPlatformArch(c.Platforms, goos, "")
 }
 
 // SupportsTarget reports whether this component is applicable on the given OS/architecture pair.
@@ -256,11 +249,6 @@ type TargetRecipe struct {
 // ShortDesc returns the localized short description of the target.
 func (t TargetRecipe) ShortDesc() string {
 	return i18n.T(t.ShortDescZH, t.ShortDescEN)
-}
-
-// SupportsPlatform reports whether this target is applicable on goos (empty means all).
-func (t TargetRecipe) SupportsPlatform(goos string) bool {
-	return supportsPlatformArch(t.Platforms, goos, "")
 }
 
 // SupportsTarget reports whether this target is applicable on the given OS/architecture pair.
@@ -419,7 +407,6 @@ var (
 			StoreProductID:      StoreProductIDCodexApp,
 			AppxPackageName:     AppxNameCodexApp,
 			MainPackageKeywords: []string{"openai", "codex", "chatgpt"},
-			DirectFallbackBase:  "https://persistent.oaistatic.com/codex-app-prod",
 			MacApp: &MacAppSpec{
 				AppNames:       []string{MacAppNameCodexApp, MacAppCompatNameChatGPT},
 				BundleID:       MacBundleIDCodexApp,
@@ -451,7 +438,6 @@ var (
 			BinaryName:    "git",
 			ManagedSubdir: "runtimes/git",
 			PathSubdir:    "cmd",
-			PinnedTag:     PinnedGitTag,
 			PinnedVersion: PinnedGitVersion,
 			Mirrors:       slices.Clone(DefaultGitMirrors),
 			PinnedSHA256: map[string]string{
@@ -467,7 +453,6 @@ var (
 			Platforms:     []string{"windows"},
 			BinaryName:    "pwsh",
 			ManagedSubdir: "runtimes/pwsh",
-			PinnedTag:     PinnedPwshTag,
 			PinnedVersion: PinnedPwshVersion,
 			Mirrors:       slices.Clone(DefaultPwshMirrors),
 			PinnedSHA256: map[string]string{

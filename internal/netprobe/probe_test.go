@@ -782,13 +782,12 @@ func TestSavedPublicHTTPProfileDoesNotBypassInsecureHTTPBlock(t *testing.T) {
 		t.Fatalf("live public http:// profile must fail with insecure_http_required, got %v", err)
 	}
 
-	// 2. Vault-only profile with explicit "allow_insecure_http": false must also fail with insecure_http_required.
+	// 2. Vault-only profile on public http:// must also fail with insecure_http_required.
 	appHomeVault := t.TempDir()
 	if err := profile.Save(appHomeVault, profile.SavedProfile{
-		AgentID:           "codex",
-		BaseURL:           "http://public-relay.example.com/v1",
-		APIKey:            "sk-public-vault",
-		AllowInsecureHTTP: false,
+		AgentID: "codex",
+		BaseURL: "http://public-relay.example.com/v1",
+		APIKey:  "sk-public-vault",
 	}); err != nil {
 		t.Fatal(err)
 	}

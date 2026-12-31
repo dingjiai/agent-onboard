@@ -48,7 +48,6 @@ const (
 	ChannelMicrosoftCDN Channel = "microsoft-cdn"
 	ChannelWinget       Channel = "winget"
 	ChannelOpenAICDN    Channel = "openai-cdn"
-	ChannelDirectBundle Channel = "direct-bundle"
 )
 
 type InstallResult struct {
@@ -77,33 +76,28 @@ type RemoteVersionInfo struct {
 // StoreAppInstaller is the generic 4-tier per-user (zero-UAC) Microsoft Store / MSIX
 // installer and version resolver supporting Codex App, Windows Terminal, and future apps.
 type StoreAppInstaller struct {
-	AppID                   string
-	DisplayName             string
-	AppHome                 string
-	ProductID               string
-	MainPackageKeywords     []string
-	ExcludePackageKeywords  []string
-	TargetOS                string
-	TargetArch              string
-	InstalledVersion        string
-	CustomMSIXURL           string
-	DisplayCatalogBase      string
-	FE3Endpoint             string
-	OpenAICDNBase           string
-	DirectFallbackURL       string
-	AllowBareBundleFallback bool
-	HTTPClient              *http.Client
-	Runner                  install.CommandRunner
-	IsElevatedFn            func() bool
-	ElevatedRunner          func(ctx context.Context, exePath string, args []string) (uint32, error)
-	LookPath                func(string) (string, error)
-	Progress                func(done, total int64)
-	LogInfo                 func(msg string)
-	LogWarn                 func(msg string)
+	AppID                  string
+	DisplayName            string
+	AppHome                string
+	ProductID              string
+	MainPackageKeywords    []string
+	ExcludePackageKeywords []string
+	TargetOS               string
+	TargetArch             string
+	InstalledVersion       string
+	CustomMSIXURL          string
+	DisplayCatalogBase     string
+	FE3Endpoint            string
+	OpenAICDNBase          string
+	HTTPClient             *http.Client
+	Runner                 install.CommandRunner
+	IsElevatedFn           func() bool
+	ElevatedRunner         func(ctx context.Context, exePath string, args []string) (uint32, error)
+	LookPath               func(string) (string, error)
+	Progress               func(done, total int64)
+	LogInfo                func(msg string)
+	LogWarn                func(msg string)
 }
-
-// CodexAppInstaller is a zero-cost alias preserving compatibility with existing Batch 0/1 callers.
-type CodexAppInstaller = StoreAppInstaller
 
 // NewCodexAppInstaller returns a StoreAppInstaller pre-configured for OpenAI Codex App.
 func NewCodexAppInstaller(base StoreAppInstaller) *StoreAppInstaller {
@@ -653,21 +647,7 @@ func (c *StoreAppInstaller) Install(ctx context.Context) (*InstallResult, error)
 		} else {
 			hadFailure = true
 			res.Attempts = append(res.Attempts, i18n.T("winget：", "winget: ")+err.Error())
-			c.warn(i18n.T("winget 通道未成功，正在自动切换下一级官方通道：", "winget channel failed; falling back to next official channel: ") + err.Error())
-		}
-
-		if directURL, directCh, ok := c.resolveDirectFallback(); ok {
-			c.info(i18n.Tf("第 3 级通道：正在尝试 %s 官方直链安装包...", "Tier 3 channel: trying %s official direct MSIX URL...", label))
-			if err := c.downloadAndInstallMSIX(ctx, resolvedPackage{URL: directURL}, nil, cacheDir, ""); err == nil {
-				res.Channel, res.Detail = directCh, i18n.Tf("已通过官方 MSIX 直链完成 %s 安装（免管理员）", "Installed %s via official MSIX direct URL (no admin required)", label)
-				return res, nil
-			} else {
-				if isShortCircuitDeployError(err) {
-					return res, err
-				}
-				hadFailure = true
-				res.Attempts = append(res.Attempts, i18n.T("官方直链：", "Official direct URL: ")+err.Error())
-			}
+			c.warn(i18n.T("winget 通道未成功：", "winget channel failed: ") + err.Error())
 		}
 	}
 
@@ -721,13 +701,6 @@ func (c *StoreAppInstaller) tryOpenAICDN(ctx context.Context, res *InstallResult
 		c.warn(i18n.T("OpenAI 官方直链未成功，将自动回退微软官方 CDN 通道：", "OpenAI official CDN failed; falling back to Microsoft CDN channel: ") + instErr.Error())
 		return false, false, "", true, nil
 	}
-}
-
-func (c *StoreAppInstaller) resolveDirectFallback() (string, Channel, bool) {
-	if direct := strings.TrimSpace(c.DirectFallbackURL); direct != "" && c.AllowBareBundleFallback {
-		return direct, ChannelDirectBundle, true
-	}
-	return "", "", false
 }
 
 func (c *StoreAppInstaller) openAIMSIXFileName() string {

@@ -114,7 +114,6 @@ type Runner struct {
 	UserHomeDirFn     func() (string, error)
 	LaunchWorkspaceFn func(req WorkspaceLaunchRequest) error
 	LaunchAppFn       func(ctx context.Context, location string) error
-	IsAppRunningFn    func(location string) bool
 	LoginExecFn       func(ctx context.Context, bin string, args []string, env []string) error
 	DaemonStopFn      func(ctx context.Context, bin string, args []string, env []string) error
 	ProbeComponentFn  func(ctx context.Context, componentID string) TargetProbe
@@ -550,9 +549,6 @@ func (r *Runner) IsDesktopAppRunning(ctx context.Context, targetID string) bool 
 	loc, ok := r.resolveInstalledDesktopAppLocation(ctx, adapter, nil)
 	if !ok {
 		return false
-	}
-	if r.IsAppRunningFn != nil {
-		return r.IsAppRunningFn(loc)
 	}
 	if hookRun, _ := currentDesktopAppHooks(); hookRun != nil {
 		return hookRun(loc)

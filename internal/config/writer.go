@@ -150,7 +150,6 @@ func OfficialLoginSnapshotPaths(w Writer) []string {
 
 // Writer is the unified configuration contract implemented per AI coding client.
 type Writer interface {
-	ClientID() string
 	TargetPaths() []string
 	PreviewDefaults(targetOS string) ([]DefaultPreview, error)
 	Write(opts WriteOptions) (*WriteResult, error)

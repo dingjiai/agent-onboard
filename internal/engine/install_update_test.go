@@ -11,6 +11,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/install"
@@ -1006,7 +1007,7 @@ func TestCompareSemverAndRunUpdatePreventsStaleMirrorDowngrade(t *testing.T) {
 		{"0.1.2-", "0.1.2", 0, false},
 	}
 	for _, tc := range cases {
-		got, err := selfupdate.CompareSemVer(tc.a, tc.b)
+		got, err := catalog.CompareSemVer(tc.a, tc.b)
 		ok := err == nil
 		if ok != tc.wantOK || got != tc.want {
 			t.Fatalf("CompareSemVer(%q, %q) = (%d, %v), want (%d, %v)", tc.a, tc.b, got, ok, tc.want, tc.wantOK)

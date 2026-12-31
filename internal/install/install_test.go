@@ -47,7 +47,7 @@ func TestUserPathAddAndRemoveIdempotent(t *testing.T) {
 	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
 
 	store := &memPathStore{val: existing}
-	added, err := AddUserPathEntries(store, []string{nodeDir, npmDir})
+	added, err := PromoteUserPathEntries(store, []string{nodeDir, npmDir})
 	if err != nil {
 		t.Fatalf("AddUserPathEntries: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestUserPathAddAndRemoveIdempotent(t *testing.T) {
 	}
 
 	// Second add should be idempotent.
-	added2, err := AddUserPathEntries(store, []string{nodeDir})
+	added2, err := PromoteUserPathEntries(store, []string{nodeDir})
 	if err != nil {
 		t.Fatalf("second AddUserPathEntries: %v", err)
 	}
@@ -1167,7 +1167,7 @@ func TestNpmPackageInstallerAndIndependentUninstalls(t *testing.T) {
 	st.AddRuntimePathEntry("node", nodeDir)
 	st.SelfBinDir = binDir
 	st.AddSelfPathEntry(binDir)
-	_, _ = AddUserPathEntries(pathStore, []string{nodeDir, binDir})
+	_, _ = PromoteUserPathEntries(pathStore, []string{nodeDir, binDir})
 
 	npmShim := func(pkgJS string) string {
 		return strings.Join([]string{
@@ -2081,7 +2081,7 @@ func TestAddUserPathEntriesPreservesPrependOrder(t *testing.T) {
 	store := &memPathStore{val: dirC}
 	t.Setenv("PATH", dirC)
 
-	added, err := AddUserPathEntries(store, []string{dirA, dirA, dirB})
+	added, err := PromoteUserPathEntries(store, []string{dirA, dirA, dirB})
 	if err != nil {
 		t.Fatalf("AddUserPathEntries: %v", err)
 	}
@@ -2109,7 +2109,7 @@ func TestContainsPathStripsQuotesAndExpandsEnvVars(t *testing.T) {
 	// Quoted entry matches unquoted target on all platforms.
 	quotedEntry := `"` + nodeDir + `"`
 	store := &memPathStore{val: quotedEntry + sep + otherDir}
-	added, err := AddUserPathEntries(store, []string{nodeDir})
+	added, err := PromoteUserPathEntries(store, []string{nodeDir})
 	if err != nil {
 		t.Fatalf("AddUserPathEntries quoted: %v", err)
 	}
@@ -2128,7 +2128,7 @@ func TestContainsPathStripsQuotesAndExpandsEnvVars(t *testing.T) {
 		t.Setenv("AO_TEST_LOCALAPP", base)
 		envQuoted := `"%AO_TEST_LOCALAPP%\ao\node"`
 		storeWin := &memPathStore{val: envQuoted + sep + otherDir}
-		addedWin, err := AddUserPathEntries(storeWin, []string{nodeDir})
+		addedWin, err := PromoteUserPathEntries(storeWin, []string{nodeDir})
 		if err != nil {
 			t.Fatalf("AddUserPathEntries env-quoted: %v", err)
 		}

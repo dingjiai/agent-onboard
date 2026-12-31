@@ -84,8 +84,6 @@ func (w *CodexWriter) homeDir() (string, error) {
 	return filepath.Clean(strings.TrimSpace(w.Home)), nil
 }
 
-func (w *CodexWriter) ClientID() string { return AgentID }
-
 func (w *CodexWriter) TargetPaths() []string {
 	home, err := w.homeDir()
 	if err != nil {

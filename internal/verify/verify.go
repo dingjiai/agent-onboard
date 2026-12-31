@@ -139,11 +139,6 @@ func ProbeAnthropicMessagesWithAuth(
 	return runDualAuthVerifyProbe(ctx, httpClient, spec, endpoint, authMode, makeHeaders, payload, apiKey, model, proxy, parseAnthropicReply)
 }
 
-// ProbeGeminiGenerateContent sends a minimal live request to POST <base>/v1beta/models/<model>:generateContent.
-func ProbeGeminiGenerateContent(ctx context.Context, httpClient *http.Client, baseURL, apiKey, model string, proxy ...netutil.ProxyConfig) (*ProbeResult, error) {
-	return ProbeGeminiGenerateContentWithAuth(ctx, httpClient, baseURL, apiKey, model, config.AuthModeXAPIKey, proxy...)
-}
-
 // ProbeGeminiGenerateContentWithAuth sends a minimal live Gemini generateContent request
 // honoring either x-goog-api-key (official/native default) or Authorization: Bearer (third-party relays),
 // retrying once with the alternate header on 401/403 and recording the winning AuthMode.

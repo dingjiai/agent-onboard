@@ -252,7 +252,6 @@ func DefaultRules() []config.DefaultRule {
 	}
 }
 
-func (w *AntigravityWriter) ClientID() string { return TargetID }
 func (w *AntigravityWriter) gatewayConfigPath() string {
 	if p := strings.TrimSpace(w.GatewayConfigPath); p != "" {
 		return filepath.Clean(p)

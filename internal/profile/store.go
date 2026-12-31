@@ -25,30 +25,28 @@ const (
 // SavedProfile stores a user's third-party API key profile privately under
 // <AppHome>/profiles/<canonical_agent_id>.json (0700 dir / 0600 file).
 type SavedProfile struct {
-	AgentID           string          `json:"agent_id"`
-	BaseURL           string          `json:"base_url"`
-	APIKey            string          `json:"api_key"`
-	Model             string          `json:"model,omitempty"`
-	OpusModel         string          `json:"opus_model,omitempty"`
-	SonnetModel       string          `json:"sonnet_model,omitempty"`
-	HaikuModel        string          `json:"haiku_model,omitempty"`
-	AuthMode          config.AuthMode `json:"auth_mode,omitempty"`
-	AllowInsecureHTTP bool            `json:"allow_insecure_http,omitempty"`
-	UpdatedAt         time.Time       `json:"updated_at"`
+	AgentID     string          `json:"agent_id"`
+	BaseURL     string          `json:"base_url"`
+	APIKey      string          `json:"api_key"`
+	Model       string          `json:"model,omitempty"`
+	OpusModel   string          `json:"opus_model,omitempty"`
+	SonnetModel string          `json:"sonnet_model,omitempty"`
+	HaikuModel  string          `json:"haiku_model,omitempty"`
+	AuthMode    config.AuthMode `json:"auth_mode,omitempty"`
+	UpdatedAt   time.Time       `json:"updated_at"`
 }
 
 // Summary is a strictly secret-free projection of SavedProfile safe for /api/inspect.
 // It NEVER contains plaintext or masked API keys.
 type Summary struct {
-	HasKey            bool            `json:"has_key"`
-	BaseURL           string          `json:"base_url,omitempty"`
-	Model             string          `json:"model,omitempty"`
-	OpusModel         string          `json:"opus_model,omitempty"`
-	SonnetModel       string          `json:"sonnet_model,omitempty"`
-	HaikuModel        string          `json:"haiku_model,omitempty"`
-	AuthMode          config.AuthMode `json:"auth_mode,omitempty"`
-	AllowInsecureHTTP bool            `json:"allow_insecure_http,omitempty"`
-	UpdatedAt         string          `json:"updated_at,omitempty"`
+	HasKey      bool            `json:"has_key"`
+	BaseURL     string          `json:"base_url,omitempty"`
+	Model       string          `json:"model,omitempty"`
+	OpusModel   string          `json:"opus_model,omitempty"`
+	SonnetModel string          `json:"sonnet_model,omitempty"`
+	HaikuModel  string          `json:"haiku_model,omitempty"`
+	AuthMode    config.AuthMode `json:"auth_mode,omitempty"`
+	UpdatedAt   string          `json:"updated_at,omitempty"`
 }
 
 // AuthScopeForTarget normalizes any target ID, alias, or auth scope into the canonical
@@ -253,14 +251,13 @@ func LoadSummary(appHome, agentID string) (*Summary, error) {
 		return nil, err
 	}
 	sum := &Summary{
-		HasKey:            p.APIKey != "",
-		BaseURL:           p.BaseURL,
-		Model:             p.Model,
-		OpusModel:         p.OpusModel,
-		SonnetModel:       p.SonnetModel,
-		HaikuModel:        p.HaikuModel,
-		AuthMode:          p.AuthMode,
-		AllowInsecureHTTP: p.AllowInsecureHTTP,
+		HasKey:      p.APIKey != "",
+		BaseURL:     p.BaseURL,
+		Model:       p.Model,
+		OpusModel:   p.OpusModel,
+		SonnetModel: p.SonnetModel,
+		HaikuModel:  p.HaikuModel,
+		AuthMode:    p.AuthMode,
 	}
 	if !p.UpdatedAt.IsZero() {
 		sum.UpdatedAt = p.UpdatedAt.UTC().Format(time.RFC3339)

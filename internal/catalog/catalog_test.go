@@ -16,8 +16,8 @@ func TestGlobalCatalogAndRecipesIntegrity(t *testing.T) {
 	if !ok {
 		t.Fatal("missing pwsh component")
 	}
-	if pwsh.PinnedTag != "v7.7.1" || pwsh.PinnedVersion != "7.7.1" || pwsh.StripTopDir {
-		t.Fatalf("unexpected pwsh spec: tag=%q ver=%q stripTopDir=%v", pwsh.PinnedTag, pwsh.PinnedVersion, pwsh.StripTopDir)
+	if pwsh.PinnedVersion != "7.7.1" || pwsh.StripTopDir {
+		t.Fatalf("unexpected pwsh spec: ver=%q stripTopDir=%v", pwsh.PinnedVersion, pwsh.StripTopDir)
 	}
 	if pwsh.PinnedSHA256["amd64"] != PinnedPwshSHA256AMD64 || pwsh.PinnedSHA256["arm64"] != PinnedPwshSHA256ARM64 {
 		t.Fatalf("unexpected pwsh sha256 map: %+v", pwsh.PinnedSHA256)

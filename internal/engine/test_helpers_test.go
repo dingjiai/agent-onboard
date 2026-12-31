@@ -63,8 +63,6 @@ type stubWarningWriter struct {
 	warnings  []string
 }
 
-func (s *stubWarningWriter) ClientID() string { return "codex" }
-
 func (s *stubWarningWriter) TargetPaths() []string {
 	return []string{filepath.Join(s.codexHome, "config.toml"), filepath.Join(s.codexHome, "auth.json")}
 }

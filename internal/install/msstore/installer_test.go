@@ -61,7 +61,7 @@ func TestCodexAppInstallerTier1MicrosoftCDNWithDependency(t *testing.T) {
 
 	var ranCmd string
 	var ranArgs []string
-	inst := &CodexAppInstaller{
+	inst := &StoreAppInstaller{
 		AppHome:            t.TempDir(),
 		TargetOS:           "windows",
 		TargetArch:         "amd64",
@@ -103,7 +103,7 @@ func TestCodexAppInstallerCascadeTiers234(t *testing.T) {
 	defer failSrv.Close()
 
 	t.Run("Pre-tier custom mirror URL succeeds immediately", func(t *testing.T) {
-		inst := &CodexAppInstaller{
+		inst := &StoreAppInstaller{
 			AppHome:            t.TempDir(),
 			TargetOS:           "windows",
 			TargetArch:         "amd64",
@@ -144,7 +144,7 @@ func TestCodexAppInstallerCascadeTiers234(t *testing.T) {
 	})
 
 	t.Run("Codex fresh install succeeds via Tier 1 OpenAI CDN without winget", func(t *testing.T) {
-		inst := &CodexAppInstaller{
+		inst := &StoreAppInstaller{
 			AppHome:            t.TempDir(),
 			TargetOS:           "windows",
 			TargetArch:         "amd64",
@@ -163,7 +163,7 @@ func TestCodexAppInstallerCascadeTiers234(t *testing.T) {
 
 	t.Run("Codex all CDN channels failing returns error without winget or Store popup", func(t *testing.T) {
 		var wingetCalled bool
-		inst := &CodexAppInstaller{
+		inst := &StoreAppInstaller{
 			AppHome:            t.TempDir(),
 			TargetOS:           "windows",
 			TargetArch:         "amd64",
@@ -232,7 +232,7 @@ func TestCodexAppInstallerFE3PerRevisionAndARM64(t *testing.T) {
 	defer srv.Close()
 
 	var psCmd string
-	inst := &CodexAppInstaller{
+	inst := &StoreAppInstaller{
 		AppHome:            t.TempDir(),
 		TargetOS:           "windows",
 		TargetArch:         "arm64",
@@ -354,33 +354,6 @@ func TestWindowsTerminalInstallerFE3AndVersionAntiLoop(t *testing.T) {
 	res, err := inst.Install(context.Background())
 	if err != nil || res.Channel != ChannelMicrosoftCDN {
 		t.Fatalf("WT Install got res=%+v err=%v, want microsoft-cdn", res, err)
-	}
-}
-
-func TestWindowsTerminalSkipsBareBundleWhenNotAllowed(t *testing.T) {
-	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/wt.msixbundle" {
-			t.Errorf("bare bundle fallback must not be fetched when AllowBareBundleFallback is false")
-		}
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	defer failSrv.Close()
-
-	inst := NewWindowsTerminalInstaller(StoreAppInstaller{
-		AppHome:                 t.TempDir(),
-		TargetOS:                "windows",
-		TargetArch:              "amd64",
-		DisplayCatalogBase:      failSrv.URL,
-		FE3Endpoint:             failSrv.URL + "/fe3",
-		DirectFallbackURL:       failSrv.URL + "/wt.msixbundle",
-		AllowBareBundleFallback: false,
-		HTTPClient:              failSrv.Client(),
-		LookPath:                func(string) (string, error) { return "", errors.New("no winget") },
-	})
-
-	res, err := inst.Install(context.Background())
-	if err == nil {
-		t.Fatalf("expected error when all WT channels fail without bare bundle fallback, got res=%+v", res)
 	}
 }
 

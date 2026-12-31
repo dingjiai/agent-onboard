@@ -233,7 +233,7 @@ func TestChooseWindowsPathRegTypeLiteralPercentAndExpandRegistryPathList(t *test
 		expandVars: false,
 		hasMode:    true,
 	}
-	added, err := AddUserPathEntries(regSZStore, []string{`C:\ExpandedDir\bin`, literalDir})
+	added, err := PromoteUserPathEntries(regSZStore, []string{`C:\ExpandedDir\bin`, literalDir})
 	if err != nil {
 		t.Fatalf("AddUserPathEntries on REG_SZ typedPathStore: %v", err)
 	}

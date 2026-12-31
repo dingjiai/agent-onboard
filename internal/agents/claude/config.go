@@ -105,8 +105,6 @@ func (w *ClaudeWriter) homeDir() (string, error) {
 	return filepath.Clean(strings.TrimSpace(w.Home)), nil
 }
 
-func (w *ClaudeWriter) ClientID() string { return AgentID }
-
 func (w *ClaudeWriter) stateFilePath() string {
 	if p := strings.TrimSpace(w.StatePath); p != "" {
 		return filepath.Clean(p)

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -56,7 +57,7 @@ func TestParseSemVerStrictMatrixAndPrecedence(t *testing.T) {
 		{"v0.1.5-rc.1+build.007", "0.1.5-rc.1+build.007", "rc.1", "build.007"},
 	}
 	for _, tc := range validCases {
-		got, err := ParseSemVer(tc.raw)
+		got, err := catalog.ParseSemVer(tc.raw)
 		if err != nil {
 			t.Fatalf("ParseSemVer(%q) unexpected error: %v", tc.raw, err)
 		}
@@ -71,7 +72,7 @@ func TestParseSemVerStrictMatrixAndPrecedence(t *testing.T) {
 		" 0.1.4", "0.1.2-", "0.1.2+", "0.1.2-rc..1", "0.1.2-01", "0.1.2+a+b",
 	}
 	for _, raw := range invalidCases {
-		if got, err := ParseSemVer(raw); err == nil {
+		if got, err := catalog.ParseSemVer(raw); err == nil {
 			t.Fatalf("ParseSemVer(%q) succeeded as %+v, expected rejection", raw, got)
 		}
 	}
@@ -82,7 +83,7 @@ func TestParseSemVerStrictMatrixAndPrecedence(t *testing.T) {
 	}
 	for i := 0; i < len(ordered); i++ {
 		for j := 0; j < len(ordered); j++ {
-			got, err := CompareSemVer(ordered[i], ordered[j])
+			got, err := catalog.CompareSemVer(ordered[i], ordered[j])
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -406,7 +407,7 @@ func TestExtractSemVer(t *testing.T) {
 		{"no version here", "", false},
 	}
 	for _, tc := range cases {
-		got, ok := ExtractSemVer(tc.in)
+		got, ok := catalog.ExtractSemVer(tc.in)
 		if ok != tc.ok || got != tc.want {
 			t.Fatalf("ExtractSemVer(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.ok)
 		}

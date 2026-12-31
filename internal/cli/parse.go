@@ -352,21 +352,6 @@ func bindConfigureFlags(fs *flag.FlagSet, inv *Invocation) {
 	fs.BoolVar(&inv.Configure.Yes, "yes", false, "")
 }
 
-// ExtractLeadingAgentFlag extracts a leading `--agent <id>` or `--target <id>` placed before any subcommand.
-func ExtractLeadingAgentFlag(args []string) (agentID string, rest []string, err error) {
-	leadingAgent, leadingTarget, rest, err := extractLeadingFlags(args)
-	if err != nil {
-		return "", nil, err
-	}
-	if leadingAgent != "" && leadingTarget != "" && leadingAgent != leadingTarget {
-		return "", nil, errors.New(i18n.T("重复指定了不同的 --agent 参数", "conflicting --agent options specified"))
-	}
-	if leadingTarget != "" {
-		return leadingTarget, rest, nil
-	}
-	return leadingAgent, rest, nil
-}
-
 func extractLeadingFlags(args []string) (leadingAgent, leadingTarget string, rest []string, err error) {
 	var agentVal, targetVal agentFlagValue
 	for i := 0; i < len(args); {

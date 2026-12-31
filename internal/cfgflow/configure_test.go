@@ -53,8 +53,8 @@ func TestConfigureDirectOfflineVerbatimAndProfileVault(t *testing.T) {
 		t.Fatalf("expected 0600 profile vault written: %v", err)
 	}
 	prof, err := profile.Load(appHome, "codex")
-	if err != nil || prof == nil || prof.AllowInsecureHTTP {
-		t.Fatalf("offline save of http:// must not force AllowInsecureHTTP=true, got prof=%+v err=%v", prof, err)
+	if err != nil || prof == nil {
+		t.Fatalf("expected profile vault readable after offline save, got prof=%+v err=%v", prof, err)
 	}
 }
 

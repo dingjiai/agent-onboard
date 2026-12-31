@@ -8,24 +8,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
 
-// SemVer is an alias for catalog.SemVer.
-type SemVer = catalog.SemVer
-
-// ExtractSemVer delegates to catalog.ExtractSemVer.
-func ExtractSemVer(raw string) (string, bool) {
-	return catalog.ExtractSemVer(raw)
-}
-
-// ParseSemVer delegates to catalog.ParseSemVer.
-func ParseSemVer(raw string) (SemVer, error) {
-	return catalog.ParseSemVer(raw)
-}
-
-// CompareSemVer delegates to catalog.CompareSemVer.
-func CompareSemVer(a, b string) (int, error) {
-	return catalog.CompareSemVer(a, b)
-}
-
 func IsDevVersion(ver string) bool {
 	if ver == "dev" {
 		return true
@@ -43,7 +25,7 @@ func IsDevVersion(ver string) bool {
 }
 
 func EvaluateUpdate(currentVer, remoteVer string, allowPrerelease bool) (bool, error) {
-	rem, err := ParseSemVer(remoteVer)
+	rem, err := catalog.ParseSemVer(remoteVer)
 	if err != nil {
 		return false, fmt.Errorf(i18n.T("远端更新清单版本号无效：%w", "invalid remote update manifest version: %w"), err)
 	}
@@ -52,13 +34,13 @@ func EvaluateUpdate(currentVer, remoteVer string, allowPrerelease bool) (bool, e
 			return false, nil
 		}
 		if IsDevVersion(remoteVer) {
-			if cur, curErr := ParseSemVer(currentVer); curErr == nil {
+			if cur, curErr := catalog.ParseSemVer(currentVer); curErr == nil {
 				return rem.Compare(cur) > 0, nil
 			}
 		}
 		return true, nil
 	}
-	cur, err := ParseSemVer(currentVer)
+	cur, err := catalog.ParseSemVer(currentVer)
 	if err != nil {
 		return false, fmt.Errorf(i18n.T("当前程序版本号无效：%w", "invalid current program version: %w"), err)
 	}

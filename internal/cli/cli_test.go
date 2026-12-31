@@ -654,19 +654,19 @@ func TestExtractLeadingAgentFlagAndValidation(t *testing.T) {
 			{nil, "", nil},
 		}
 		for _, tc := range cases {
-			gotAgent, gotRest, err := ExtractLeadingAgentFlag(tc.in)
+			gotAgent, gotTarget, gotRest, err := extractLeadingFlags(tc.in)
 			if err != nil {
-				t.Fatalf("ExtractLeadingAgentFlag(%v) unexpected err: %v", tc.in, err)
+				t.Fatalf("extractLeadingFlags(%v) unexpected err: %v", tc.in, err)
 			}
-			if gotAgent != tc.wantAgent {
-				t.Fatalf("ExtractLeadingAgentFlag(%v) agent = %q, want %q", tc.in, gotAgent, tc.wantAgent)
+			if gotTarget != "" || gotAgent != tc.wantAgent {
+				t.Fatalf("extractLeadingFlags(%v) = (%q, %q), want (%q, \"\")", tc.in, gotAgent, gotTarget, tc.wantAgent)
 			}
 			if len(gotRest) != len(tc.wantRest) {
-				t.Fatalf("ExtractLeadingAgentFlag(%v) rest = %v, want %v", tc.in, gotRest, tc.wantRest)
+				t.Fatalf("extractLeadingFlags(%v) rest = %v, want %v", tc.in, gotRest, tc.wantRest)
 			}
 			for i := range tc.wantRest {
 				if gotRest[i] != tc.wantRest[i] {
-					t.Fatalf("ExtractLeadingAgentFlag(%v) rest[%d] = %q, want %q", tc.in, i, gotRest[i], tc.wantRest[i])
+					t.Fatalf("extractLeadingFlags(%v) rest[%d] = %q, want %q", tc.in, i, gotRest[i], tc.wantRest[i])
 				}
 			}
 		}

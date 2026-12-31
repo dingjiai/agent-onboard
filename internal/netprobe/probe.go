@@ -101,9 +101,9 @@ func (r *Runner) probeDeps(a agent.Adapter, httpClient *http.Client, proxyCfg *n
 	return deps
 }
 
-func (r *Runner) loadReusableProfile(adapter agent.Adapter, w config.Writer) (*config.CurrentConfig, bool) {
+func (r *Runner) loadReusableProfile(adapter agent.Adapter, w config.Writer) *config.CurrentConfig {
 	if live := config.ReadLiveProfile(w); live != nil {
-		return live, false
+		return live
 	}
 	if adapter != nil {
 		if prof, err := profile.Load(r.AppHome, agent.AuthScope(adapter)); err == nil && prof != nil {
@@ -112,10 +112,10 @@ func (r *Runner) loadReusableProfile(adapter agent.Adapter, w config.Writer) (*c
 				APIKey:   prof.APIKey,
 				Model:    prof.Model,
 				AuthMode: prof.AuthMode,
-			}, prof.AllowInsecureHTTP
+			}
 		}
 	}
-	return nil, false
+	return nil
 }
 
 func normalizeBaseURLForProtocol(protocol provider.Protocol, raw string) (string, error) {
@@ -147,7 +147,7 @@ func (r *Runner) resolveDirectCreds(ctx context.Context, adapter agent.Adapter, 
 				return nil, wErr
 			}
 		} else if w != nil {
-			cur, savedAllowInsecure := r.loadReusableProfile(adapter, w)
+			cur := r.loadReusableProfile(adapter, w)
 			if cur == nil {
 				if rawBase == "" {
 					if _, rErr := w.ReadCurrent(); rErr != nil {
@@ -178,9 +178,6 @@ func (r *Runner) resolveDirectCreds(ctx context.Context, adapter agent.Adapter, 
 				}
 				if authHint == "" && cur.AuthMode != "" {
 					authHint = string(cur.AuthMode)
-				}
-				if savedAllowInsecure {
-					allowInsecure = true
 				}
 			}
 		}

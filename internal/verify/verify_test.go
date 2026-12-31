@@ -229,11 +229,11 @@ func TestProbeGeminiGenerateContentAndQuotaExhausted(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	res, err := ProbeGeminiGenerateContent(context.Background(), srv.Client(), srv.URL+"/v1beta", key, "gemini-2.5-pro")
+	res, err := ProbeGeminiGenerateContentWithAuth(context.Background(), srv.Client(), srv.URL+"/v1beta", key, "gemini-2.5-pro", config.AuthModeXAPIKey)
 	if err != nil || res == nil || res.ReplyText != "OK" {
-		t.Fatalf("ProbeGeminiGenerateContent ok = (%+v, %v), want OK", res, err)
+		t.Fatalf("ProbeGeminiGenerateContentWithAuth ok = (%+v, %v), want OK", res, err)
 	}
-	_, errQuota := ProbeGeminiGenerateContent(context.Background(), srv.Client(), srv.URL, key, "gemini-2.5-flash")
+	_, errQuota := ProbeGeminiGenerateContentWithAuth(context.Background(), srv.Client(), srv.URL, key, "gemini-2.5-flash", config.AuthModeXAPIKey)
 	var apiErr *provider.APIError
 	if !errors.As(errQuota, &apiErr) || apiErr.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 APIError, got %v", errQuota)
@@ -279,7 +279,7 @@ func TestProbeReasoningBudgetsThoughtFilterAndTruncatedEmptyRejection(t *testing
 	if res, err := ProbeAnthropicMessagesWithAuth(context.Background(), srv.Client(), srv.URL+"/ok", secret, "claude-opus-4-6", config.AuthModeXAPIKey); err != nil || res.ReplyText != "你好" {
 		t.Fatalf("ProbeAnthropic ok failed: res=%+v err=%v", res, err)
 	}
-	if res, err := ProbeGeminiGenerateContent(context.Background(), srv.Client(), srv.URL+"/ok", secret, "gemini-2.5-pro"); err != nil || res.ReplyText != "OK" {
+	if res, err := ProbeGeminiGenerateContentWithAuth(context.Background(), srv.Client(), srv.URL+"/ok", secret, "gemini-2.5-pro", config.AuthModeXAPIKey); err != nil || res.ReplyText != "OK" {
 		t.Fatalf("ProbeGemini ok (thought filtered) failed: res=%+v err=%v", res, err)
 	}
 	if gotOpenAIBudget != 256 || gotAnthropicBudget != 256 || gotGeminiBudget != 256 {
@@ -299,7 +299,7 @@ func TestProbeReasoningBudgetsThoughtFilterAndTruncatedEmptyRejection(t *testing
 			return ProbeAnthropicMessagesWithAuth(context.Background(), srv.Client(), srv.URL+"/trunc", secret, "claude-opus-4-6", config.AuthModeXAPIKey)
 		}, "max_tokens"},
 		{"gemini_finish_reason_max_tokens_thought_only", func() (*ProbeResult, error) {
-			return ProbeGeminiGenerateContent(context.Background(), srv.Client(), srv.URL+"/trunc", secret, "gemini-2.5-pro")
+			return ProbeGeminiGenerateContentWithAuth(context.Background(), srv.Client(), srv.URL+"/trunc", secret, "gemini-2.5-pro", config.AuthModeXAPIKey)
 		}, "MAX_TOKENS"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
