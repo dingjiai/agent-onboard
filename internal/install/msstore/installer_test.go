@@ -13,10 +13,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/install"
 )
 
@@ -1754,5 +1756,43 @@ func TestDownloadAndInstallMSIXRemovesPartOnUnverifiedFailure(t *testing.T) {
 		if strings.HasSuffix(e.Name(), ".part") {
 			t.Fatalf("unverified MSIX failure must not leave stale .part file behind: %s", e.Name())
 		}
+	}
+}
+
+func TestNewStoreAppInstallerFromSpecAndDefaultFallbacks(t *testing.T) {
+	wtSpec, ok := catalog.GetComponent(catalog.ComponentWT)
+	if !ok {
+		t.Fatal("missing ComponentWT in catalog")
+	}
+	instWT := NewStoreAppInstallerFromSpec(wtSpec, StoreAppInstaller{})
+	if instWT.appID() != catalog.ComponentWT || instWT.productID() != WTProductID ||
+		!slices.Equal(instWT.mainPackageKeywords(), wtSpec.MainPackageKeywords) ||
+		!slices.Equal(instWT.excludePackageKeywords(), wtSpec.ExcludePackageKeywords) {
+		t.Fatalf("unexpected WT installer defaults: id=%q prod=%q main=%v excl=%v", instWT.appID(), instWT.productID(), instWT.mainPackageKeywords(), instWT.excludePackageKeywords())
+	}
+	// Mutating installer keywords must not mutate catalog.
+	instWT.ExcludePackageKeywords[0] = "mutated"
+	if fresh, _ := catalog.GetComponent(catalog.ComponentWT); fresh.ExcludePackageKeywords[0] == "mutated" {
+		t.Fatal("catalog ExcludePackageKeywords was mutated via installer slice")
+	}
+
+	// Zero-value installer defaults to Codex App; ProductID=WTProductID or AppID=wt resolves WT.
+	zero := &StoreAppInstaller{}
+	if zero.appID() != catalog.ComponentCodexApp || zero.productID() != CodexProductID || zero.displayName() != "Codex App" {
+		t.Fatalf("zero installer = (id=%q prod=%q name=%q)", zero.appID(), zero.productID(), zero.displayName())
+	}
+	byProd := &StoreAppInstaller{ProductID: WTProductID}
+	if byProd.appID() != catalog.ComponentWT || byProd.displayName() != "Windows Terminal" {
+		t.Fatalf("WT by ProductID = (id=%q name=%q)", byProd.appID(), byProd.displayName())
+	}
+	byID := &StoreAppInstaller{AppID: "wt"}
+	if byID.productID() != WTProductID || !slices.Contains(byID.excludePackageKeywords(), "preview") {
+		t.Fatalf("WT by AppID = (prod=%q excl=%v)", byID.productID(), byID.excludePackageKeywords())
+	}
+
+	// Custom unknown AppID keeps non-empty displayName fallback and default "runtime" exclusion.
+	custom := &StoreAppInstaller{AppID: "custom-app", ProductID: "9CUSTOM123", MainPackageKeywords: []string{"acme.app"}}
+	if custom.displayName() != "custom-app" || !slices.Equal(custom.excludePackageKeywords(), []string{"runtime"}) {
+		t.Fatalf("custom installer fallback = (name=%q excl=%v)", custom.displayName(), custom.excludePackageKeywords())
 	}
 }

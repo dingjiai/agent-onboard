@@ -431,7 +431,8 @@ func (r *Runner) installedAgentsForWorkspace(ctx context.Context) ([]agent.Adapt
 	return installed, dets
 }
 
-func resolveExplicitAgent(flagVal string) string {
+// ResolveExplicitAgent resolves an explicit agent/target ID from flagVal or AGENT_ONBOARD_AGENT.
+func ResolveExplicitAgent(flagVal string) string {
 	if v := strings.TrimSpace(flagVal); v != "" {
 		return catalog.ResolveAlias(v)
 	}
@@ -444,43 +445,11 @@ func resolveExplicitAgent(flagVal string) string {
 // LaunchWorkspace creates Desktop/AI-Workspace and spawns a fresh terminal running the target CLI
 // (or launches the desktop app when the resolved target is a TargetKindApp).
 func (r *Runner) LaunchWorkspace(ctx context.Context, agentID string) (string, error) {
-	adapter, det, err := r.resolveWorkspaceTarget(ctx, agentID)
-	if err != nil {
-		return "", err
-	}
-	if adapter.Meta().Kind == catalog.TargetKindApp {
-		return r.launchDesktopApp(ctx, adapter, det, false)
-	}
-	if err := r.checkRequiredDeps(ctx, adapter.Meta().ID); err != nil {
-		return "", err
-	}
-	return r.launchWorkspaceWithAdapter(ctx, adapter, det)
+	res, err := r.launchTargetDetailed(ctx, agentID, false)
+	return res.Target, err
 }
 
-func (r *Runner) resolveWorkspaceTarget(ctx context.Context, agentID string) (agent.Adapter, *agent.DetectResult, error) {
-	if explicit := resolveExplicitAgent(agentID); explicit != "" {
-		a, err := r.lookupAgent(explicit)
-		if err != nil {
-			return nil, nil, err
-		}
-		det := r.DetectAgentForWorkspace(ctx, a)
-		if det == nil || !det.Installed {
-			meta := a.Meta()
-			if meta.Kind == catalog.TargetKindApp {
-				return nil, nil, &ui.UserError{
-					Title: i18n.Tf("尚未安装 %s", "%s is not installed", meta.DisplayName),
-					Cause: i18n.Tf("未在本机检测到已安装的 %s 桌面应用。", "%s desktop app was not found on this machine.", meta.DisplayName),
-					Fix:   []string{i18n.Tf("请先安装 %s 后再打开。", "Install %s first before opening.", meta.DisplayName)},
-				}
-			}
-			return nil, nil, &ui.UserError{
-				Title: i18n.Tf("尚未安装 %s", "%s is not installed", meta.DisplayName),
-				Cause: i18n.Tf("未在本机检测到可用的 %s 命令，暂时无法直接打开工作区终端。", "Could not find the `%s` command on this machine.", meta.BinaryName),
-				Fix:   []string{i18n.Tf("请先安装 %s（命令行可运行：agent-onboard install --agent %s）。", "Install %s first (or run `agent-onboard install --agent %s`).", meta.DisplayName, meta.ID)},
-			}
-		}
-		return a, det, nil
-	}
+func (r *Runner) resolveAutoWorkspaceTarget(ctx context.Context) (agent.Adapter, *agent.DetectResult, error) {
 	installed, dets := r.installedAgentsForWorkspace(ctx)
 	switch len(installed) {
 	case 0:
@@ -598,9 +567,43 @@ func (r *Runner) launchDesktopAppDetailed(ctx context.Context, adapter agent.Ada
 	return LaunchResult{Target: loc, FocusedExisting: focusedExisting}, nil
 }
 
-func (r *Runner) launchDesktopApp(ctx context.Context, adapter agent.Adapter, det *agent.DetectResult, stripConflicts bool) (string, error) {
-	res, err := r.launchDesktopAppDetailed(ctx, adapter, det, stripConflicts)
-	return res.Target, err
+func (r *Runner) launchTargetDetailed(ctx context.Context, targetRaw string, stripConflicts bool) (LaunchResult, error) {
+	var (
+		adapter agent.Adapter
+		det     *agent.DetectResult
+		err     error
+	)
+	if explicit := ResolveExplicitAgent(targetRaw); explicit != "" {
+		adapter, err = r.lookupAgent(explicit)
+		if err != nil {
+			return LaunchResult{}, err
+		}
+		if adapter.Meta().Kind == catalog.TargetKindApp {
+			return r.launchDesktopAppDetailed(ctx, adapter, nil, stripConflicts)
+		}
+		det = r.DetectAgentForWorkspace(ctx, adapter)
+		if det == nil || !det.Installed {
+			meta := adapter.Meta()
+			return LaunchResult{}, &ui.UserError{
+				Title: i18n.Tf("尚未安装 %s", "%s is not installed", meta.DisplayName),
+				Cause: i18n.Tf("未在本机检测到可用的 %s 命令，暂时无法直接打开工作区终端。", "Could not find the `%s` command on this machine.", meta.BinaryName),
+				Fix:   []string{i18n.Tf("请先安装 %s（命令行可运行：agent-onboard install --agent %s）。", "Install %s first (or run `agent-onboard install --agent %s`).", meta.DisplayName, meta.ID)},
+			}
+		}
+	} else {
+		adapter, det, err = r.resolveAutoWorkspaceTarget(ctx)
+		if err != nil {
+			return LaunchResult{}, err
+		}
+		if adapter.Meta().Kind == catalog.TargetKindApp {
+			return r.launchDesktopAppDetailed(ctx, adapter, det, stripConflicts)
+		}
+	}
+	if err := r.checkRequiredDeps(ctx, adapter.Meta().ID); err != nil {
+		return LaunchResult{}, err
+	}
+	target, err := r.launchWorkspaceWithAdapter(ctx, adapter, det)
+	return LaunchResult{Target: target}, err
 }
 
 // LaunchClientDetailed launches either a CLI workspace terminal or a desktop application target
@@ -610,31 +613,7 @@ func (r *Runner) LaunchClientDetailed(ctx context.Context, agentID, clientID str
 	if targetRaw == "" {
 		targetRaw = strings.TrimSpace(agentID)
 	}
-	if targetRaw == "" {
-		adapter, det, err := r.resolveWorkspaceTarget(ctx, "")
-		if err != nil {
-			return LaunchResult{}, err
-		}
-		if adapter.Meta().Kind == catalog.TargetKindApp {
-			return r.launchDesktopAppDetailed(ctx, adapter, det, stripConflicts)
-		}
-		if err := r.checkRequiredDeps(ctx, adapter.Meta().ID); err != nil {
-			return LaunchResult{}, err
-		}
-		target, err := r.launchWorkspaceWithAdapter(ctx, adapter, det)
-		return LaunchResult{Target: target}, err
-	}
-
-	resolved := catalog.ResolveAlias(targetRaw)
-	adapter, err := r.lookupAgent(resolved)
-	if err != nil {
-		return LaunchResult{}, err
-	}
-	if adapter.Meta().Kind == catalog.TargetKindApp {
-		return r.launchDesktopAppDetailed(ctx, adapter, nil, stripConflicts)
-	}
-	target, err := r.LaunchWorkspace(ctx, adapter.Meta().ID)
-	return LaunchResult{Target: target}, err
+	return r.launchTargetDetailed(ctx, targetRaw, stripConflicts)
 }
 
 // LaunchClient launches either a CLI workspace terminal or a desktop application target.

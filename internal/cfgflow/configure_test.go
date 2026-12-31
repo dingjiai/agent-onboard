@@ -919,3 +919,69 @@ func TestCfgflowLookupEnvSeparatesCredentialConflictsFromProcessControlEnv(t *te
 		t.Fatal("expected RunConfigure to reject missing process AGENT_ONBOARD_API_KEY rather than reading LookupEnvFn")
 	}
 }
+
+func TestRunConfigureTTYAndNonTTYAPIKeyDecisionMatrix(t *testing.T) {
+	t.Setenv("AGENT_ONBOARD_BASE_URL", "")
+	t.Setenv("AGENT_ONBOARD_API_KEY", "")
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("CODEX_API_KEY", "")
+
+	newRunner := func(appHome, codexHome, input string, isTTY bool) (*Runner, *strings.Builder) {
+		var out strings.Builder
+		p := ui.NewPrinter(strings.NewReader(input), &out, &out)
+		p.IsTTYFunc = func() bool { return isTTY }
+		return &Runner{
+			Version:    "0.2.0-test",
+			UI:         p,
+			Registry:   agent.NewRegistry(codex.NewCLI()),
+			AppHome:    appHome,
+			AgentHomes: map[string]string{"codex-cli": codexHome},
+			TargetOS:   "windows",
+		}, &out
+	}
+
+	// 1. TTY + Yes + no saved profile -> still prompts for API Key instead of failing non-interactive.
+	app1, home1 := t.TempDir(), filepath.Join(t.TempDir(), "codex")
+	r1, _ := newRunner(app1, home1, "sk-tty-yes-fresh-123456\n", true)
+	if err := r1.RunConfigure(context.Background(), codex.NewCLI(), ConfigureOptions{
+		Agent:   "codex-cli",
+		BaseURL: "https://relay-a.example.com/v1",
+		Model:   "gpt-5.4",
+		Yes:     true,
+	}); err != nil {
+		t.Fatalf("TTY+Yes without saved key failed: %v", err)
+	}
+	if got, ok := r1.ReadSavedAPIKey(codex.NewCLI()); !ok || got != "sk-tty-yes-fresh-123456" {
+		t.Fatalf("saved key = (%q, %v), want sk-tty-yes-fresh-123456", got, ok)
+	}
+
+	// 2. TTY + sameBase + pressing Enter reuses saved key (Enter key, Enter model, y confirm).
+	r2, _ := newRunner(app1, home1, "\n\ny\n", true)
+	if err := r2.RunConfigure(context.Background(), codex.NewCLI(), ConfigureOptions{
+		Agent:   "codex-cli",
+		BaseURL: "https://relay-a.example.com/v1",
+	}); err != nil {
+		t.Fatalf("TTY sameBase Enter reuse failed: %v", err)
+	}
+
+	// 3. TTY + changed BaseURL + pressing Enter rejects with interactive prompt fix.
+	r3, _ := newRunner(app1, home1, "\n", true)
+	err := r3.RunConfigure(context.Background(), codex.NewCLI(), ConfigureOptions{
+		Agent:   "codex-cli",
+		BaseURL: "https://relay-b.example.com/v1",
+	})
+	var ue *ui.UserError
+	if !errors.As(err, &ue) || len(ue.Fix) == 0 || (!strings.Contains(ue.Fix[0], "请输入新接口地址") && !strings.Contains(ue.Fix[0], "Enter the API Key")) {
+		t.Fatalf("expected interactive changedBaseURLErr, got %v", err)
+	}
+
+	// 4. Non-TTY + no saved profile -> rejects with non-interactive missing key error.
+	r4, _ := newRunner(t.TempDir(), filepath.Join(t.TempDir(), "codex"), "", false)
+	err = r4.RunConfigure(context.Background(), codex.NewCLI(), ConfigureOptions{
+		Agent:   "codex-cli",
+		BaseURL: "https://relay-c.example.com/v1",
+	})
+	if !errors.As(err, &ue) || (!strings.Contains(ue.Title, "非交互") && !strings.Contains(ue.Title, "non-interactive")) {
+		t.Fatalf("expected non-interactive missing key error, got %v", err)
+	}
+}

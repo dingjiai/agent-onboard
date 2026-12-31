@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,8 +34,8 @@ import (
 )
 
 const (
-	CodexProductID            = "9PLM9XGG6VKS"
-	WTProductID               = "9N0DX20HK701"
+	CodexProductID            = catalog.StoreProductIDCodexApp
+	WTProductID               = catalog.StoreProductIDWT
 	DefaultDisplayCatalogBase = "https://displaycatalog.mp.microsoft.com"
 	DefaultFE3Endpoint        = "https://fe3.delivery.mp.microsoft.com/ClientWebService/client.asmx"
 	DefaultOpenAICDNBase      = "https://persistent.oaistatic.com/codex-app-prod"
@@ -99,46 +100,37 @@ type StoreAppInstaller struct {
 	LogWarn                func(msg string)
 }
 
-// NewCodexAppInstaller returns a StoreAppInstaller pre-configured for OpenAI Codex App.
-func NewCodexAppInstaller(base StoreAppInstaller) *StoreAppInstaller {
+// NewStoreAppInstallerFromSpec returns a StoreAppInstaller pre-configured from catalog metadata.
+func NewStoreAppInstallerFromSpec(spec catalog.ComponentSpec, base StoreAppInstaller) *StoreAppInstaller {
 	inst := base
 	if strings.TrimSpace(inst.AppID) == "" {
-		inst.AppID = "codex-app"
+		inst.AppID = spec.ID
 	}
 	if strings.TrimSpace(inst.DisplayName) == "" {
-		inst.DisplayName = "Codex App"
+		inst.DisplayName = spec.DisplayName
 	}
 	if strings.TrimSpace(inst.ProductID) == "" {
-		inst.ProductID = CodexProductID
+		inst.ProductID = spec.StoreProductID
 	}
 	if len(inst.MainPackageKeywords) == 0 {
-		inst.MainPackageKeywords = []string{"openai", "codex", "chatgpt"}
+		inst.MainPackageKeywords = slices.Clone(spec.MainPackageKeywords)
 	}
 	if len(inst.ExcludePackageKeywords) == 0 {
-		inst.ExcludePackageKeywords = []string{"runtime"}
+		inst.ExcludePackageKeywords = slices.Clone(spec.ExcludePackageKeywords)
 	}
 	return &inst
 }
 
+// NewCodexAppInstaller returns a StoreAppInstaller pre-configured for OpenAI Codex App.
+func NewCodexAppInstaller(base StoreAppInstaller) *StoreAppInstaller {
+	spec, _ := catalog.GetComponent(catalog.ComponentCodexApp)
+	return NewStoreAppInstallerFromSpec(spec, base)
+}
+
 // NewWindowsTerminalInstaller returns a StoreAppInstaller pre-configured for Windows Terminal.
 func NewWindowsTerminalInstaller(base StoreAppInstaller) *StoreAppInstaller {
-	inst := base
-	if strings.TrimSpace(inst.AppID) == "" {
-		inst.AppID = "wt"
-	}
-	if strings.TrimSpace(inst.DisplayName) == "" {
-		inst.DisplayName = "Windows Terminal"
-	}
-	if strings.TrimSpace(inst.ProductID) == "" {
-		inst.ProductID = WTProductID
-	}
-	if len(inst.MainPackageKeywords) == 0 {
-		inst.MainPackageKeywords = []string{"microsoft.windowsterminal"}
-	}
-	if len(inst.ExcludePackageKeywords) == 0 {
-		inst.ExcludePackageKeywords = []string{"preview", "runtime"}
-	}
-	return &inst
+	spec, _ := catalog.GetComponent(catalog.ComponentWT)
+	return NewStoreAppInstallerFromSpec(spec, base)
 }
 
 func (c *StoreAppInstaller) info(msg string) {
@@ -153,46 +145,53 @@ func (c *StoreAppInstaller) warn(msg string) {
 	}
 }
 
+func (c *StoreAppInstaller) defaultSpec() catalog.ComponentSpec {
+	id := strings.ToLower(strings.TrimSpace(c.AppID))
+	if id == "" {
+		if strings.EqualFold(strings.TrimSpace(c.ProductID), WTProductID) {
+			id = catalog.ComponentWT
+		} else {
+			id = catalog.ComponentCodexApp
+		}
+	}
+	spec, _ := catalog.GetComponent(id)
+	return spec
+}
+
 func (c *StoreAppInstaller) appID() string {
 	if s := strings.ToLower(strings.TrimSpace(c.AppID)); s != "" {
 		return s
 	}
-	if strings.EqualFold(c.productID(), WTProductID) {
-		return "wt"
-	}
-	return "codex-app"
+	return c.defaultSpec().ID
 }
 
 func (c *StoreAppInstaller) displayName() string {
 	if s := strings.TrimSpace(c.DisplayName); s != "" {
 		return s
 	}
-	if c.appID() == "wt" {
-		return "Windows Terminal"
+	if s := strings.TrimSpace(c.defaultSpec().DisplayName); s != "" {
+		return s
 	}
-	return "Codex App"
+	return c.appID()
 }
 
 func (c *StoreAppInstaller) isCodexPreset() bool {
-	return c.appID() == "codex-app" && strings.EqualFold(c.productID(), CodexProductID)
+	return c.appID() == catalog.ComponentCodexApp && strings.EqualFold(c.productID(), CodexProductID)
 }
 
 func (c *StoreAppInstaller) mainPackageKeywords() []string {
 	if len(c.MainPackageKeywords) > 0 {
 		return c.MainPackageKeywords
 	}
-	if c.appID() == "wt" {
-		return []string{"microsoft.windowsterminal"}
-	}
-	return []string{"openai", "codex", "chatgpt"}
+	return c.defaultSpec().MainPackageKeywords
 }
 
 func (c *StoreAppInstaller) excludePackageKeywords() []string {
 	if len(c.ExcludePackageKeywords) > 0 {
 		return c.ExcludePackageKeywords
 	}
-	if c.appID() == "wt" {
-		return []string{"preview", "runtime"}
+	if kws := c.defaultSpec().ExcludePackageKeywords; len(kws) > 0 {
+		return kws
 	}
 	return []string{"runtime"}
 }
@@ -215,7 +214,7 @@ func (c *StoreAppInstaller) productID() string {
 	if s := strings.TrimSpace(c.ProductID); s != "" {
 		return s
 	}
-	return CodexProductID
+	return c.defaultSpec().StoreProductID
 }
 
 func (c *StoreAppInstaller) withHTTPClient(ctx context.Context) (*StoreAppInstaller, func()) {

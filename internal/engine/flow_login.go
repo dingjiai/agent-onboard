@@ -13,6 +13,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/inspect"
+	"github.com/dingjiai/agent-onboard/internal/launch"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -72,7 +73,7 @@ func (e *Engine) promptLoginChoice(prompt string, maxChoice int) (int, bool) {
 }
 
 func (e *Engine) resolveCLIAgentOrPrompt(flagVal string, silentJSON bool) (string, bool, error) {
-	if explicit := resolveExplicitAgent(flagVal); explicit != "" {
+	if explicit := launch.ResolveExplicitAgent(flagVal); explicit != "" {
 		a, err := e.lookupAgent(explicit)
 		if err != nil {
 			return "", false, err

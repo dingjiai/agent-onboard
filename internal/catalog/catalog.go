@@ -180,9 +180,10 @@ type ComponentSpec struct {
 	DynamicRemoteVer bool
 
 	// msstore driver fields
-	StoreProductID      string
-	AppxPackageName     string
-	MainPackageKeywords []string
+	StoreProductID         string
+	AppxPackageName        string
+	MainPackageKeywords    []string
+	ExcludePackageKeywords []string
 
 	// macos-app driver metadata (nil for components without a macOS .app bundle)
 	MacApp *MacAppSpec
@@ -399,14 +400,15 @@ var (
 			DynamicRemoteVer: true,
 		},
 		ComponentCodexApp: {
-			ID:                  ComponentCodexApp,
-			DisplayName:         "Codex App",
-			Role:                RoleApp,
-			Driver:              DriverMSStore,
-			Platforms:           []string{"windows", "darwin/arm64"},
-			StoreProductID:      StoreProductIDCodexApp,
-			AppxPackageName:     AppxNameCodexApp,
-			MainPackageKeywords: []string{"openai", "codex", "chatgpt"},
+			ID:                     ComponentCodexApp,
+			DisplayName:            "Codex App",
+			Role:                   RoleApp,
+			Driver:                 DriverMSStore,
+			Platforms:              []string{"windows", "darwin/arm64"},
+			StoreProductID:         StoreProductIDCodexApp,
+			AppxPackageName:        AppxNameCodexApp,
+			MainPackageKeywords:    []string{"openai", "codex", "chatgpt"},
+			ExcludePackageKeywords: []string{"runtime"},
 			MacApp: &MacAppSpec{
 				AppNames:       []string{MacAppNameCodexApp, MacAppCompatNameChatGPT},
 				BundleID:       MacBundleIDCodexApp,
@@ -462,16 +464,17 @@ var (
 			StripTopDir: false,
 		},
 		ComponentWT: {
-			ID:                  ComponentWT,
-			DisplayName:         "Windows Terminal",
-			Role:                RoleRuntime,
-			Driver:              DriverMSStore,
-			Platforms:           []string{"windows"},
-			BinaryName:          "wt",
-			StoreProductID:      StoreProductIDWT,
-			AppxPackageName:     AppxNameWT,
-			MainPackageKeywords: []string{"microsoft.windowsterminal"},
-			DynamicRemoteVer:    true,
+			ID:                     ComponentWT,
+			DisplayName:            "Windows Terminal",
+			Role:                   RoleRuntime,
+			Driver:                 DriverMSStore,
+			Platforms:              []string{"windows"},
+			BinaryName:             "wt",
+			StoreProductID:         StoreProductIDWT,
+			AppxPackageName:        AppxNameWT,
+			MainPackageKeywords:    []string{"microsoft.windowsterminal"},
+			ExcludePackageKeywords: []string{"preview", "runtime"},
+			DynamicRemoteVer:       true,
 		},
 	}
 
@@ -659,6 +662,7 @@ func cloneComponent(c ComponentSpec) ComponentSpec {
 	c.Platforms = slices.Clone(c.Platforms)
 	c.Mirrors = slices.Clone(c.Mirrors)
 	c.MainPackageKeywords = slices.Clone(c.MainPackageKeywords)
+	c.ExcludePackageKeywords = slices.Clone(c.ExcludePackageKeywords)
 	if c.MacApp != nil {
 		cp := *c.MacApp
 		cp.AppNames = slices.Clone(c.MacApp.AppNames)

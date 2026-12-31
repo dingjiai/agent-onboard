@@ -268,26 +268,12 @@ func (r *Runner) RunConfigure(_ context.Context, adapter agent.Adapter, opts Con
 		}
 
 		apiKey := strings.TrimSpace(os.Getenv("AGENT_ONBOARD_API_KEY"))
-		if apiKey != "" {
-			r.UI.RegisterSecret(apiKey)
-		}
 		canReuseSaved := savedCfg != nil && strings.TrimSpace(savedCfg.APIKey) != ""
 		sameBase := canReuseSaved && config.SameOrigin(savedCfg.BaseURL, baseURL)
 
 		if apiKey == "" {
-			if sameBase && (opts.Yes || !r.UI.IsTTY()) {
-				apiKey = strings.TrimSpace(savedCfg.APIKey)
-				r.UI.RegisterSecret(apiKey)
-				r.UI.Info(i18n.T("未提供新 API Key，已沿用本机已保存的密钥（接口地址未变化）。", "No new API Key provided; reusing saved key for unchanged Base URL."))
-			} else if canReuseSaved && !sameBase && (opts.Yes || !r.UI.IsTTY()) {
-				return changedBaseURLErr(i18n.T("请通过环境变量 AGENT_ONBOARD_API_KEY 传入新接口地址对应的 API Key 后重试。", "Provide the API Key for the new Base URL via AGENT_ONBOARD_API_KEY and retry."))
-			} else if !r.UI.IsTTY() {
-				return &ui.UserError{
-					Title: i18n.T("非交互模式下缺少 API Key", "Missing API Key in non-interactive mode"),
-					Cause: i18n.T("当前终端不可交互，且未检测到环境变量 AGENT_ONBOARD_API_KEY。", "Terminal is non-interactive and AGENT_ONBOARD_API_KEY is not set."),
-					Fix:   []string{i18n.T("请设置环境变量 AGENT_ONBOARD_API_KEY 后重试，或在交互终端中运行。", "Set AGENT_ONBOARD_API_KEY and retry, or run in an interactive terminal.")},
-				}
-			} else {
+			prompted := false
+			if r.UI.IsTTY() && (!opts.Yes || !canReuseSaved) {
 				keyPrompt := i18n.T("请粘贴你的 API Key（输入时已关闭回显，回车确认）：", "Paste your API Key (input hidden, press Enter): ")
 				if sameBase {
 					keyPrompt = i18n.T("请粘贴你的 API Key（直接回车沿用本机已保存的密钥）：", "Paste your API Key (press Enter to keep saved key): ")
@@ -297,16 +283,30 @@ func (r *Runner) RunConfigure(_ context.Context, adapter agent.Adapter, opts Con
 					return pErr
 				}
 				apiKey = strings.TrimSpace(rawKey)
-				if apiKey == "" && sameBase {
+				prompted = true
+			}
+			if apiKey == "" {
+				switch {
+				case sameBase:
 					apiKey = strings.TrimSpace(savedCfg.APIKey)
-					r.UI.Info(i18n.T("未输入新 API Key，已沿用本机已保存的密钥（接口地址未变化）。", "No new API Key entered; reusing saved key for unchanged Base URL."))
-				} else if apiKey == "" && canReuseSaved && !sameBase {
-					return changedBaseURLErr(i18n.T("请输入新接口地址对应的 API Key 后重试。", "Enter the API Key for the new Base URL and retry."))
-				}
-				if apiKey != "" {
-					r.UI.RegisterSecret(apiKey)
+					r.UI.Info(i18n.T("未提供新 API Key，已沿用本机已保存的密钥（接口地址未变化）。", "No new API Key provided; reusing saved key for unchanged Base URL."))
+				case canReuseSaved:
+					fix := i18n.T("请通过环境变量 AGENT_ONBOARD_API_KEY 传入新接口地址对应的 API Key 后重试。", "Provide the API Key for the new Base URL via AGENT_ONBOARD_API_KEY and retry.")
+					if prompted {
+						fix = i18n.T("请输入新接口地址对应的 API Key 后重试。", "Enter the API Key for the new Base URL and retry.")
+					}
+					return changedBaseURLErr(fix)
+				case !r.UI.IsTTY():
+					return &ui.UserError{
+						Title: i18n.T("非交互模式下缺少 API Key", "Missing API Key in non-interactive mode"),
+						Cause: i18n.T("当前终端不可交互，且未检测到环境变量 AGENT_ONBOARD_API_KEY。", "Terminal is non-interactive and AGENT_ONBOARD_API_KEY is not set."),
+						Fix:   []string{i18n.T("请设置环境变量 AGENT_ONBOARD_API_KEY 后重试，或在交互终端中运行。", "Set AGENT_ONBOARD_API_KEY and retry, or run in an interactive terminal.")},
+					}
 				}
 			}
+		}
+		if apiKey != "" {
+			r.UI.RegisterSecret(apiKey)
 		}
 
 		model := strings.TrimSpace(opts.Model)

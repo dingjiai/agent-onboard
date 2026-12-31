@@ -57,30 +57,29 @@ func (r *Runner) resolvePrimaryDoctorTargetHome(targetAdapter agent.Adapter) str
 	return ""
 }
 
-// CollectInstallPreflight runs scoped, read-only host + single-target preflight for installation.
-func (r *Runner) CollectInstallPreflight(ctx context.Context, agentID string) (*detect.Report, map[string]*agent.DetectResult, error) {
+func (r *Runner) installPreflight(ctx context.Context, agentID string, enforce bool) (*detect.Report, map[string]*agent.DetectResult, error) {
 	trimmed := strings.TrimSpace(agentID)
 	if trimmed == "" {
 		return nil, nil, &ui.UserError{
 			Title: i18n.T("缺少安装预检目标", "Missing install preflight target"),
 			Cause: i18n.T("安装预检必须指定明确的目标程序。", "Install preflight requires an explicit target component."),
 		}
+	}
+	if enforce {
+		return r.runDoctorInternal(ctx, DoctorOptions{Agent: trimmed}, true)
 	}
 	rep, dets, _, _, err := r.collectDoctor(ctx, DoctorOptions{Agent: trimmed}, true)
 	return rep, dets, err
 }
 
+// CollectInstallPreflight runs scoped, read-only host + single-target preflight for installation.
+func (r *Runner) CollectInstallPreflight(ctx context.Context, agentID string) (*detect.Report, map[string]*agent.DetectResult, error) {
+	return r.installPreflight(ctx, agentID, false)
+}
+
 // RunInstallPreflight executes scoped install preflight, renders human-readable items, and enforces blocking checks.
 func (r *Runner) RunInstallPreflight(ctx context.Context, agentID string) (*detect.Report, map[string]*agent.DetectResult, error) {
-	trimmed := strings.TrimSpace(agentID)
-	if trimmed == "" {
-		return nil, nil, &ui.UserError{
-			Title: i18n.T("缺少安装预检目标", "Missing install preflight target"),
-			Cause: i18n.T("安装预检必须指定明确的目标程序。", "Install preflight requires an explicit target component."),
-		}
-	}
-	rep, dets, err := r.runDoctorInternal(ctx, DoctorOptions{Agent: trimmed}, true)
-	return rep, dets, err
+	return r.installPreflight(ctx, agentID, true)
 }
 
 // CollectDoctorWithProbes performs a single-pass read-only host, component, and adapter detection.

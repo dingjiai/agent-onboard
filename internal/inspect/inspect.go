@@ -774,12 +774,7 @@ func (r *Runner) fetchStoreComponentUpdate(
 		TargetArch: r.resolvedTargetArch(),
 		HTTPClient: client,
 	}
-	var inst *msstore.StoreAppInstaller
-	if spec.ID == catalog.ComponentWT {
-		inst = msstore.NewWindowsTerminalInstaller(base)
-	} else {
-		inst = msstore.NewCodexAppInstaller(base)
-	}
+	inst := msstore.NewStoreAppInstallerFromSpec(spec, base)
 	info, err := inst.ResolveLatestVersion(ctx)
 	if err != nil {
 		return "", false

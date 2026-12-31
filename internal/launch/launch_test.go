@@ -326,3 +326,42 @@ func TestBuildWorkspaceEnvStripsInternalGUIWorkerVars(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveExplicitAgentAndUnifiedAppLaunchDispatch(t *testing.T) {
+	t.Setenv("AGENT_ONBOARD_AGENT", "claude")
+	if got := ResolveExplicitAgent("codex"); got != catalog.ComponentCodexCLI {
+		t.Fatalf("ResolveExplicitAgent(flag) = %q, want %q", got, catalog.ComponentCodexCLI)
+	}
+	if got := ResolveExplicitAgent(""); got != catalog.ComponentClaudeCLI {
+		t.Fatalf("ResolveExplicitAgent(env) = %q, want %q", got, catalog.ComponentClaudeCLI)
+	}
+
+	// Both explicit arg and AGENT_ONBOARD_AGENT for codex-app use ProbeComponentFn first.
+	const storeLoc = "Microsoft Store (OpenAI.Codex_1.0.0.0_x64__abc)"
+	var launched []string
+	r := &Runner{
+		AppHome:  t.TempDir(),
+		TargetOS: "windows",
+		Registry: agent.NewRegistry(codex.NewApp()),
+		ProbeComponentFn: func(_ context.Context, id string) TargetProbe {
+			if id == catalog.ComponentCodexApp {
+				return TargetProbe{Installed: true, Location: storeLoc}
+			}
+			return TargetProbe{}
+		},
+		LaunchAppFn: func(_ context.Context, loc string) error {
+			launched = append(launched, loc)
+			return nil
+		},
+	}
+	if target, err := r.LaunchWorkspace(context.Background(), catalog.ComponentCodexApp); err != nil || target != storeLoc {
+		t.Fatalf("LaunchWorkspace(codex-app) = (%q, %v), want (%q, nil)", target, err, storeLoc)
+	}
+	t.Setenv("AGENT_ONBOARD_AGENT", catalog.ComponentCodexApp)
+	if target, err := r.LaunchWorkspace(context.Background(), ""); err != nil || target != storeLoc {
+		t.Fatalf("LaunchWorkspace(env=codex-app) = (%q, %v), want (%q, nil)", target, err, storeLoc)
+	}
+	if len(launched) != 2 {
+		t.Fatalf("expected 2 app launches, got %d", len(launched))
+	}
+}

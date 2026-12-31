@@ -77,19 +77,16 @@ func (r *Runner) installStoreAppComponent(ctx context.Context, componentID strin
 		LogInfo:  func(msg string) { r.UI.Info(msg) }, LogWarn: func(msg string) { r.UI.Warn(msg) },
 	}
 
-	var inst *msstore.StoreAppInstaller
 	var manualGuide []string
-	switch componentID {
-	case catalog.ComponentWT:
-		inst = msstore.NewWindowsTerminalInstaller(base)
+	if componentID == catalog.ComponentWT {
 		manualGuide = []string{
 			i18n.T("请打开 Microsoft Store 搜索 Windows Terminal（9N0DX20HK701）安装。", "Open Microsoft Store and install Windows Terminal (9N0DX20HK701)."),
 		}
-	default:
+	} else {
 		base.CustomMSIXURL = strings.TrimSpace(os.Getenv("AGENT_ONBOARD_CODEX_APP_URL"))
-		inst = msstore.NewCodexAppInstaller(base)
 		manualGuide = codex.CodexAppManualGuide()
 	}
+	inst := msstore.NewStoreAppInstallerFromSpec(spec, base)
 
 	if beforePr.Installed && strings.TrimSpace(base.CustomMSIXURL) == "" {
 		if info, lErr := inst.ResolveLatestVersion(ctx); lErr == nil {

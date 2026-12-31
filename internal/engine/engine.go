@@ -307,16 +307,6 @@ func (e *Engine) cleanupStaleOldBinariesBestEffort() {
 	}
 }
 
-func resolveExplicitAgent(flagVal string) string {
-	if v := strings.TrimSpace(flagVal); v != "" {
-		return catalog.ResolveAlias(v)
-	}
-	if v := strings.TrimSpace(os.Getenv("AGENT_ONBOARD_AGENT")); v != "" {
-		return catalog.ResolveAlias(v)
-	}
-	return ""
-}
-
 func authScopeForAdapter(a agent.Adapter) string { return agent.AuthScope(a) }
 
 func (e *Engine) lookupAgent(id string) (agent.Adapter, error) {
@@ -324,7 +314,7 @@ func (e *Engine) lookupAgent(id string) (agent.Adapter, error) {
 }
 
 func (e *Engine) resolveTargetAgent(flagVal string, warnFallback bool) (agent.Adapter, error) {
-	if explicit := resolveExplicitAgent(flagVal); explicit != "" {
+	if explicit := launch.ResolveExplicitAgent(flagVal); explicit != "" {
 		return e.lookupAgent(explicit)
 	}
 	reg := e.registry()
@@ -791,7 +781,7 @@ func (e *Engine) CheckOfficialNetwork(ctx context.Context) OfficialNetworkStatus
 func (e *Engine) RunVerifyWithOptions(ctx context.Context, opts VerifyOptions) error {
 	return e.withDefaults(func() error {
 		var adapter agent.Adapter
-		if resolveExplicitAgent(opts.Agent) == "" && strings.TrimSpace(opts.BaseURL) == "" {
+		if launch.ResolveExplicitAgent(opts.Agent) == "" && strings.TrimSpace(opts.BaseURL) == "" {
 			if configured := e.configuredAgents(); len(configured) == 1 {
 				adapter = configured[0]
 			}
