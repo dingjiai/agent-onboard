@@ -38,7 +38,7 @@ jobs:
             exit 1
           }
 
-      - name: Check JS, Worker CSP & POSIX/Bash shell syntax
+      - name: Check JS, Worker CSP, shell syntax & mirror sync tests
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -59,6 +59,7 @@ jobs:
           '
           sh -n scripts/install.sh
           bash -n scripts/check-sources.sh scripts/bench/run-bench-macos.sh scripts/bench/scripts/w1-wsl-linux.sh
+          python3 -B scripts/test-sync-antigravity-mirror.py
 
       - name: Run 6-platform go vet & static cross-build (CGO_ENABLED=0)
         if: runner.os == 'Linux'
@@ -80,6 +81,8 @@ jobs:
             $env:GOOS = $t.GOOS
             $env:GOARCH = $t.GOARCH
             & go vet ./...
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & go -C scripts/bench/helper vet ./...
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $outBin = Join-Path ([System.IO.Path]::GetTempPath()) "agent-onboard-ci-$($t.GOOS)-$($t.GOARCH)$($t.Ext)"
             try {

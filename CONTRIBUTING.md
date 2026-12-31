@@ -43,7 +43,7 @@ internal/
   setup/                   Runtime & target install/update/uninstall, state.json, managed PATH (zero user config writes)
   cfgflow/                 100% offline verbatim config save, out-of-box presets, local profile vault, Official OAuth/API-Key switching
   netprobe/                Pure in-memory active probing & 7-check model protocol audit (zero disk writes)
-  launch/                  Binary/dep checks, workspaces, modern terminal/app launch, child-process env injection
+  launch/                  Binary/dep checks, GUI workspace/app launch (no CLI launch/workspace cmd), official-login exec, daemon stop, child-process env injection
   agent/                   Adapter contract, declarative Meta, and Registry
   agents/{codex,claude,antigravity}/ First-class target adapters (codex-cli / codex-app / claude-cli / antigravity-cli)
   selfupdate/              Strict SemVer 2.0.0, per-hop HTTPS redirect policy, atomic self-update
