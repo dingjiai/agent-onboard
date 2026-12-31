@@ -1560,13 +1560,11 @@ func (e mockExitCodeErr) Error() string { return "exit status" }
 func (e mockExitCodeErr) ExitCode() int { return e.code }
 
 func TestCodexAppElevatedHResultAndMissingDepFallbackToFE3(t *testing.T) {
-	// 1. wrapAppxScript preserves full 32-bit HRESULT, uses scoped XPath EventLog query,
-	//    protects OutputEncoding, and contains zero double quotes.
+	// 1. wrapAppxScript preserves full 32-bit HRESULT, protects OutputEncoding,
+	//    and contains zero double quotes or slow EventLog/Get-AppxLog queries.
 	script := wrapAppxScript("Add-AppxPackage -Path 'a.msix'")
 	for _, want := range []string{
 		`0x[89a-fA-F][0-9a-fA-F]{7}`,
-		`ToInt32($picked, 16)`,
-		`Microsoft-Windows-AppXDeploymentServer/Operational`,
 		`InnerException`,
 		`try { [Console]::OutputEncoding`,
 		`exit $hr`,
@@ -1578,8 +1576,8 @@ func TestCodexAppElevatedHResultAndMissingDepFallbackToFE3(t *testing.T) {
 	if strings.Contains(script, `"`) {
 		t.Fatalf("wrapAppxScript must not contain double quotes: %s", script)
 	}
-	if strings.Contains(script, "Get-AppxLog") {
-		t.Fatalf("wrapAppxScript must not call un-scoped slow Get-AppxLog: %s", script)
+	if strings.Contains(script, "Get-AppxLog") || strings.Contains(script, "Get-WinEvent") {
+		t.Fatalf("wrapAppxScript must not call slow Get-AppxLog/Get-WinEvent: %s", script)
 	}
 
 	// 2. wrapAppxErr formats high-bit uint32 exit codes and signed ExitCode() errors as hex HRESULT,

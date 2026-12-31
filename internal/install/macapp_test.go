@@ -231,13 +231,13 @@ func TestMacAppRedirectGuardBlocksCrossBoundaryRedirects(t *testing.T) {
 	}))
 	defer srvLoopToPublic.Close()
 
-	client, _ := wrapMacAppHTTPClient(srvLoopToPublic.Client(), srvLoopToPublic.URL+"/pkg.zip", "oaistatic.com", true, MaxMacAppArchiveBytes)
+	client := wrapMacAppHTTPClient(srvLoopToPublic.Client(), srvLoopToPublic.URL+"/pkg.zip", "oaistatic.com", true)
 	if _, err := client.Get(srvLoopToPublic.URL + "/pkg.zip"); err == nil {
 		t.Fatal("expected loopback -> public redirect to be rejected")
 	}
 
 	// 2. Public -> loopback redirects (including 127.0.0.2, IPv4-mapped IPv6, localhost.) must be rejected.
-	client2, _ := wrapMacAppHTTPClient(http.DefaultClient, "https://persistent.oaistatic.com/appcast.xml", "oaistatic.com", true, MaxMacAppArchiveBytes)
+	client2 := wrapMacAppHTTPClient(http.DefaultClient, "https://persistent.oaistatic.com/appcast.xml", "oaistatic.com", true)
 	reqPublic, _ := http.NewRequest(http.MethodGet, "https://persistent.oaistatic.com/appcast.xml", nil)
 	for _, loopTarget := range []string{
 		"http://127.0.0.1:18080/secret",

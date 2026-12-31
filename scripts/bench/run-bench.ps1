@@ -75,18 +75,22 @@ function Build-BenchBinaries {
 
 function Read-SharedLines {
     param([Parameter(Mandatory = $true)][string]$Path)
+    $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
     try {
-        $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
         $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)
         try {
-            $out = @()
+            $out = New-Object System.Collections.Generic.List[string]
             while (-not $sr.EndOfStream) {
                 $ln = $sr.ReadLine()
-                if ($ln) { $out += $ln }
+                if ($ln) { $out.Add($ln) }
             }
-            return $out
+            return $out.ToArray()
         } finally { $sr.Dispose() }
-    } catch { return @() }
+    } catch {
+        Write-Warning ("Read-SharedLines failed for {0}: {1}" -f $Path, $_.Exception.Message)
+        return @()
+    }
 }
 
 function Sync-BenchScripts {
@@ -195,19 +199,22 @@ function Invoke-SandboxFurnace {
     $deadline = (Get-Date).AddMinutes($FurnaceTimeoutMinutes)
     $lastLines = 0
     $resultsFile = Join-Path $runDir ("results-$Furnace.jsonl")
+    $drainResults = {
+        if (-not (Test-Path -LiteralPath $resultsFile)) { return }
+        $allLines = @(Read-SharedLines -Path $resultsFile)
+        while ($lastLines -lt $allLines.Count) {
+            try {
+                $o = $allLines[$lastLines] | ConvertFrom-Json
+                Write-Host ("  [{0}] {1} ({2}ms) {3}" -f $o.status, $o.case_id, $o.duration_ms, $o.summary)
+                $lastLines++
+            } catch { break }
+        }
+    }
 
     while ((Get-Date) -lt $deadline) {
-        if (Test-Path -LiteralPath $resultsFile) {
-            $allLines = @(Read-SharedLines -Path $resultsFile)
-            while ($lastLines -lt $allLines.Count) {
-                try {
-                    $o = $allLines[$lastLines] | ConvertFrom-Json
-                    Write-Host ("  [{0}] {1} ({2}ms) {3}" -f $o.status, $o.case_id, $o.duration_ms, $o.summary)
-                    $lastLines++
-                } catch { break }
-            }
-        }
+        . $drainResults
         if (Test-Path -LiteralPath $doneFlag) {
+            . $drainResults
             $sw.Stop()
             $info = Get-Content -LiteralPath $doneFlag -Raw | ConvertFrom-Json
             Write-Host ("Furnace {0} finished in {1:N1}m: status={2} pass={3} fail={4} warn={5} skip={6}" -f $Furnace, $sw.Elapsed.TotalMinutes, $info.status, $info.pass, $info.fail, $info.warn, $info.skip)

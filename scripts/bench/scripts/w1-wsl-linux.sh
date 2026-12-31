@@ -113,7 +113,7 @@ reset_app_state() {
 
 app_disk_kb() {
   local total=0 kb=""
-  for d in "$HOME/.config/agent-onboard" "$HOME/.local/share/agent-onboard"; do
+  for d in "$HOME/.config/agent-onboard" "$HOME/.local/share/agent-onboard" "$HOME/.cache/agent-onboard"; do
     if [ -d "$d" ]; then
       kb="$(du -sk "$d" 2>/dev/null | awk '{print $1}' || true)"
       if [ -n "$kb" ]; then total=$((total + kb)); fi

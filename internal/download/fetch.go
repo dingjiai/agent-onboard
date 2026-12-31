@@ -726,6 +726,10 @@ func probeParallelRangeSupport(ctx context.Context, client *http.Client, targetU
 	req.Header.Set("User-Agent", DefaultUserAgent)
 	resp, err := client.Do(req)
 	if err != nil {
+		var rpe *netutil.RedirectPolicyError
+		if errors.As(err, &rpe) {
+			return 0, false, err
+		}
 		return 0, false, nil
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
@@ -857,7 +861,8 @@ func tryDownloadParallelRanges(ctx context.Context, client *http.Client, opts Op
 	if firstErr != nil {
 		_ = f.Close()
 		_ = fsutil.RemoveAllWithRetry(parallelPath)
-		if errors.Is(firstErr, errParallelUnsupported) {
+		var resetErr *partResetError
+		if errors.Is(firstErr, errParallelUnsupported) || errors.As(firstErr, &resetErr) {
 			return false, nil
 		}
 		return true, firstErr
@@ -949,7 +954,7 @@ func downloadChunkOnce(ctx context.Context, client *http.Client, targetURL strin
 	}
 
 	switch resp.StatusCode {
-	case http.StatusOK, http.StatusBadRequest, http.StatusForbidden, http.StatusRequestedRangeNotSatisfiable, http.StatusNotImplemented:
+	case http.StatusOK, http.StatusRequestedRangeNotSatisfiable, http.StatusNotImplemented:
 		return errParallelUnsupported
 	}
 	if resp.StatusCode != http.StatusPartialContent {

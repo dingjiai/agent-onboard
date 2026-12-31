@@ -774,10 +774,6 @@ func cleanupStaleVersionedCache(cacheDir, appID, keepFile string) {
 			continue
 		}
 		name := e.Name()
-		if strings.HasPrefix(name, "dep-") && strings.HasSuffix(name, ".part.parallel") {
-			_ = os.Remove(filepath.Join(cacheDir, name))
-			continue
-		}
 		if !strings.HasPrefix(name, prefix) || name == keepFile || name == keepPart {
 			continue
 		}
@@ -1062,17 +1058,18 @@ func wrapAppxErr(err error, code uint32, detail string) error {
 			}
 		}
 	}
+	showCode := code >= 0x80000000 && (detail == "" || !strings.Contains(strings.ToLower(detail), fmt.Sprintf("0x%08x", code)))
 	if err != nil {
-		if detail != "" {
-			if code >= 0x80000000 && !strings.Contains(strings.ToLower(detail), fmt.Sprintf("0x%08x", code)) {
-				return &localDeployError{err: fmt.Errorf(i18n.T("Add-AppxPackage 失败（%s）：%w (%s)", "Add-AppxPackage failed (%s): %w (%s)"), formatAppxExitCode(code), err, detail)}
-			}
+		switch {
+		case showCode && detail != "":
+			return &localDeployError{err: fmt.Errorf(i18n.T("Add-AppxPackage 失败（%s）：%w (%s)", "Add-AppxPackage failed (%s): %w (%s)"), formatAppxExitCode(code), err, detail)}
+		case detail != "":
 			return &localDeployError{err: fmt.Errorf(i18n.T("Add-AppxPackage 失败：%w (%s)", "Add-AppxPackage failed: %w (%s)"), err, detail)}
-		}
-		if code >= 0x80000000 {
+		case showCode:
 			return &localDeployError{err: fmt.Errorf(i18n.T("Add-AppxPackage 失败（%s）：%w", "Add-AppxPackage failed (%s): %w"), formatAppxExitCode(code), err)}
+		default:
+			return &localDeployError{err: fmt.Errorf(i18n.T("Add-AppxPackage 失败：%w", "Add-AppxPackage failed: %w"), err)}
 		}
-		return &localDeployError{err: fmt.Errorf(i18n.T("Add-AppxPackage 失败：%w", "Add-AppxPackage failed: %w"), err)}
 	}
 	if detail != "" {
 		return &localDeployError{err: fmt.Errorf(i18n.T("Add-AppxPackage 失败（%s）：%s", "Add-AppxPackage failed (%s): %s"), formatAppxExitCode(code), detail)}
@@ -1085,18 +1082,10 @@ func wrapAppxScript(innerCmd string) string {
 		"try { [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false) } catch {}; $ProgressPreference='SilentlyContinue'; " +
 		"try { " + innerCmd + " } catch { " +
 		"$msg = ($_ | Out-String).Trim(); " +
-		"if (-not $msg -and $_.Exception) { $msg = $_.Exception.ToString().Trim() }; " +
-		"$log = ''; " +
-		"if ($msg -match '(?i)ActivityId\\]?\\s*[:=]?\\s*([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})') { " +
-		"try { $xp = '*[System[Correlation[@ActivityID=' + [char]39 + '{' + $Matches[1] + '}' + [char]39 + ']]]'; " +
-		"$log = ((Get-WinEvent -LogName 'Microsoft-Windows-AppXDeploymentServer/Operational' -FilterXPath $xp -MaxEvents 20 -ErrorAction SilentlyContinue | ForEach-Object { $_.Message }) -join [Environment]::NewLine).Trim() } catch {} }; " +
-		"if ($log) { if ($log.Length -gt 1500) { $log = $log.Substring($log.Length - 1500) }; $msg = if ($msg) { $msg + [Environment]::NewLine + $log } else { $log } }; " +
 		"[Console]::Error.WriteLine($msg); [Console]::Error.Flush(); " +
 		"$hr = 0; $ex = $_.Exception; " +
-		"while ($ex) { if ($ex.HResult -ne 0 -and ($hr -eq 0 -or $hr -eq -2146233088 -or $hr -eq -2146233087)) { $hr = $ex.HResult }; $ex = $ex.InnerException }; " +
-		"$all = [regex]::Matches($msg, '\\b0x[89a-fA-F][0-9a-fA-F]{7}\\b'); " +
-		"$picked = $null; foreach ($m in $all) { if ($m.Value -ine '0x80131500' -and $m.Value -ine '0x80131501') { $picked = $m.Value; break } }; " +
-		"if ($picked) { $hr = [Convert]::ToInt32($picked, 16) } elseif ($hr -eq 0 -and $all.Count -gt 0) { $hr = [Convert]::ToInt32($all[0].Value, 16) }; " +
+		"while ($ex) { if ($ex.HResult -ne 0 -and ($hr -eq 0 -or $hr -eq -2146233088)) { $hr = $ex.HResult }; $ex = $ex.InnerException }; " +
+		"if (($hr -eq 0 -or $hr -eq -2146233088) -and $msg -match '\\b(0x[89a-fA-F][0-9a-fA-F]{7})\\b') { $hr = [Convert]::ToInt32($Matches[1], 16) }; " +
 		"if ($hr -eq 0) { $hr = 1 }; exit $hr }"
 }
 

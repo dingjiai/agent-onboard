@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/catalog"
@@ -238,85 +237,13 @@ func ValidateMacAppURL(raw, allowedHostSuffix string, allowCustomHost bool) erro
 	return nil
 }
 
-type maxBytesBody struct {
-	rc        io.ReadCloser
-	remaining int64
-	limit     int64
-}
-
-func (m *maxBytesBody) Read(p []byte) (int, error) {
-	if m.remaining <= 0 {
-		var probe [1]byte
-		n, err := m.rc.Read(probe[:])
-		if n > 0 {
-			return 0, fmt.Errorf(i18n.T("下载流体积超出安全上限（%d 字节）", "download stream exceeds safety limit (%d bytes)"), m.limit)
-		}
-		if err != nil {
-			return 0, err
-		}
-		return 0, io.EOF
-	}
-	if int64(len(p)) > m.remaining {
-		p = p[:m.remaining]
-	}
-	n, err := m.rc.Read(p)
-	m.remaining -= int64(n)
-	return n, err
-}
-
-func (m *maxBytesBody) Close() error { return m.rc.Close() }
-
-type macAppGuardedTransport struct {
-	base     http.RoundTripper
-	maxBytes int64
-	mu       sync.Mutex
-	finalURL string
-}
-
-func (t *macAppGuardedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	rt := t.base
-	if rt == nil {
-		if def := download.DefaultHTTPClient(); def != nil && def.Transport != nil {
-			rt = def.Transport
-		} else {
-			rt = http.DefaultTransport
-		}
-	}
-	resp, err := rt.RoundTrip(req)
-	if err != nil {
-		return nil, err
-	}
-	t.mu.Lock()
-	if req.URL != nil {
-		t.finalURL = req.URL.String()
-	}
-	t.mu.Unlock()
-	if t.maxBytes > 0 {
-		if resp.ContentLength > t.maxBytes {
-			_ = resp.Body.Close()
-			return nil, fmt.Errorf(i18n.T("远端文件体积超出安全上限（%d 字节）", "remote archive exceeds safety limit (%d bytes)"), resp.ContentLength)
-		}
-		resp.Body = &maxBytesBody{rc: resp.Body, remaining: t.maxBytes, limit: t.maxBytes}
-	}
-	return resp, nil
-}
-
-func (t *macAppGuardedTransport) lastURL() string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.finalURL
-}
-
-// wrapMacAppHTTPClient enforces URL policy on every hop, blocks cross-boundary redirects
-// (public -> loopback SSRF AND loopback -> public codesign bypass), tracks the final URL,
-// and caps streamed response bytes when maxBytes > 0.
-func wrapMacAppHTTPClient(base *http.Client, initialURL, allowedHostSuffix string, allowCustomHost bool, maxBytes int64) (*http.Client, *macAppGuardedTransport) {
-	guarded := netutil.WrapRedirectGuard(base, initialURL, func(req *http.Request) error {
+// wrapMacAppHTTPClient enforces URL policy on every hop and blocks cross-boundary redirects
+// (public -> loopback SSRF AND loopback -> public codesign bypass) while preserving *http.Transport
+// so parallel Range downloads work without wrapping RoundTripper.
+func wrapMacAppHTTPClient(base *http.Client, initialURL, allowedHostSuffix string, allowCustomHost bool) *http.Client {
+	return netutil.WrapRedirectGuard(base, initialURL, func(req *http.Request) error {
 		return ValidateMacAppURL(req.URL.String(), allowedHostSuffix, allowCustomHost)
 	})
-	tr := &macAppGuardedTransport{base: guarded.Transport, maxBytes: maxBytes, finalURL: initialURL}
-	guarded.Transport = tr
-	return guarded, tr
 }
 
 func resolveMacAppcastOverride(spec catalog.ComponentSpec, explicit string) string {
@@ -346,7 +273,7 @@ func FetchLatestMacApp(ctx context.Context, client *http.Client, spec catalog.Co
 	if err := ValidateMacAppURL(appcastURL, allowedSuffix, custom); err != nil {
 		return MacAppRelease{}, err
 	}
-	guarded, _ := wrapMacAppHTTPClient(client, appcastURL, allowedSuffix, custom, maxMacAppcastBytes)
+	guarded := wrapMacAppHTTPClient(client, appcastURL, allowedSuffix, custom)
 	body, err := download.FetchBytesFromMirrors(ctx, []string{appcastURL}, download.FetchBytesOptions{
 		Client:   guarded,
 		MaxBytes: maxMacAppcastBytes,
@@ -801,17 +728,7 @@ func InstallMacApp(ctx context.Context, opts MacAppInstallOptions) (MacAppInstal
 		baseClient = download.NewHTTPClient(netutil.ResolveProxy(ctx))
 		defer baseClient.CloseIdleConnections()
 	}
-	var finalMu sync.Mutex
-	finalURL := rel.DownloadURL
-	dlClient := netutil.WrapRedirectGuard(baseClient, rel.DownloadURL, func(req *http.Request) error {
-		if err := ValidateMacAppURL(req.URL.String(), allowedSuffix, custom); err != nil {
-			return err
-		}
-		finalMu.Lock()
-		finalURL = req.URL.String()
-		finalMu.Unlock()
-		return nil
-	})
+	dlClient := wrapMacAppHTTPClient(baseClient, rel.DownloadURL, allowedSuffix, custom)
 	if err := download.FetchFile(ctx, download.Options{
 		URL:         rel.DownloadURL,
 		DestPath:    zipPath,
@@ -867,13 +784,11 @@ func InstallMacApp(ctx context.Context, opts MacAppInstallOptions) (MacAppInstal
 		return MacAppInstallResult{}, fmt.Errorf(i18n.T("拒绝安装身份标识不匹配的应用包（期望 %s，实际 %q）", "refusing bundle with unexpected CFBundleIdentifier (want %s, got %q)"), matchOpts.BundleID, bundleInfo.BundleID)
 	}
 
-	// Gate codesign verification on the FINAL resolved download URL after redirects.
+	// WrapRedirectGuard forbids public <-> loopback transitions, so gating codesign
+	// on the verified initial DownloadURL is fail-closed against redirect poisoning.
 	// Test-only loopback overrides (AGENT_ONBOARD_CODEX_APP_URL=http://127.0.0.1:...)
 	// serve unsigned mock zips; official feeds and non-loopback URLs always verify codesign.
-	finalMu.Lock()
-	resolvedFinalURL := finalURL
-	finalMu.Unlock()
-	if !custom || !IsLoopbackMacAppURL(resolvedFinalURL) {
+	if !custom || !IsLoopbackMacAppURL(rel.DownloadURL) {
 		if err := verifyMacAppCodeSignature(ctx, stagedApp, matchOpts.BundleID, spec.MacApp.TeamID); err != nil {
 			return MacAppInstallResult{}, err
 		}
@@ -895,7 +810,7 @@ func InstallMacApp(ctx context.Context, opts MacAppInstallOptions) (MacAppInstal
 		buildVer = rel.BuildVersion
 	}
 	channel := "sparkle"
-	if IsLoopbackMacAppURL(finalURL) {
+	if custom && IsLoopbackMacAppURL(rel.DownloadURL) {
 		channel = "loopback-sparkle"
 	}
 	return MacAppInstallResult{

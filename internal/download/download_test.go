@@ -712,4 +712,36 @@ func TestFetchFileParallelRanges(t *testing.T) {
 			t.Fatalf("payload mismatch: err=%v len=%d", err, len(got))
 		}
 	})
+
+	t.Run("redirect_policy_error_fails_fast_on_head", func(t *testing.T) {
+		var getCount atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodHead {
+				http.Redirect(w, r, "https://evil.example.com/pkg.bin", http.StatusFound)
+				return
+			}
+			getCount.Add(1)
+			http.ServeContent(w, r, "payload.bin", time.Unix(0, 0), bytes.NewReader(payload))
+		}))
+		defer srv.Close()
+
+		guarded := netutil.WrapRedirectGuard(srv.Client(), srv.URL+"/payload.bin", nil)
+		dest := filepath.Join(t.TempDir(), "redir.bin")
+		err := FetchFile(context.Background(), Options{
+			URL:              srv.URL + "/payload.bin",
+			DestPath:         dest,
+			SkipSHA256:       true,
+			HTTPClient:       guarded,
+			Concurrency:      4,
+			ChunkBytes:       8 * 1024,
+			MinParallelBytes: 16 * 1024,
+		})
+		var rpe *netutil.RedirectPolicyError
+		if !errors.As(err, &rpe) {
+			t.Fatalf("expected RedirectPolicyError from HEAD probe, got %v", err)
+		}
+		if getCount.Load() != 0 {
+			t.Fatalf("expected 0 GET requests after HEAD RedirectPolicyError, got %d", getCount.Load())
+		}
+	})
 }
