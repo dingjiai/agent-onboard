@@ -8,8 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 )
 
 type memTestPathStore struct{ val string }
@@ -435,5 +439,195 @@ func TestValidateNpmVersionAndFetchNpmVersions(t *testing.T) {
 	}
 	if len(versions) != 2 || versions[0].Version != "0.180.0" || !versions[0].IsLatest || versions[1].Version != "0.172.0" {
 		t.Fatalf("unexpected versions=%+v", versions)
+	}
+}
+
+func TestFormatTransferRate(t *testing.T) {
+	cases := []struct {
+		bps  float64
+		want string
+	}{
+		{0, ""},
+		{1023, ""},
+		{1024, " (1 KB/s)"},
+		{512 * 1024, " (512 KB/s)"},
+		{1024 * 1024, " (1.0 MB/s)"},
+		{4.8 * 1024 * 1024, " (4.8 MB/s)"},
+	}
+	for _, tc := range cases {
+		if got := formatTransferRate(tc.bps); got != tc.want {
+			t.Errorf("formatTransferRate(%v) = %q, want %q", tc.bps, got, tc.want)
+		}
+	}
+}
+
+func TestNpmInstallReportsDownloadSpeedAndExtractProgress(t *testing.T) {
+	origPoll, origIdle, origStall := npmProgressPollInterval, npmIdleLogInterval, npmStallTimeout
+	npmProgressPollInterval = 15 * time.Millisecond
+	npmIdleLogInterval = 50 * time.Millisecond
+	npmStallTimeout = 5 * time.Second
+	t.Cleanup(func() {
+		npmProgressPollInterval = origPoll
+		npmIdleLogInterval = origIdle
+		npmStallTimeout = origStall
+	})
+
+	appHome := t.TempDir()
+	nodeDir := RuntimeDir(appHome, "node")
+	if err := os.MkdirAll(filepath.Join(nodeDir, "node_modules", "npm", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{
+		filepath.Join(nodeDir, "node.exe"),
+		filepath.Join(nodeDir, "node"),
+		filepath.Join(nodeDir, "node_modules", "npm", "bin", "npm-cli.js"),
+	} {
+		if err := os.WriteFile(p, []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	installDir := ManagedInstallDir(appHome, "agents/codex-cli/npm")
+	stageDir := installDir + ".staging"
+	cacheDir := filepath.Join(appHome, "cache", "npm-cache")
+
+	var mu sync.Mutex
+	var logs []string
+	var phase atomic.Int32
+	downloadDone := make(chan struct{})
+	bothDone := make(chan struct{})
+	extractDone := make(chan struct{})
+	idleDone := make(chan struct{})
+	var dlOnce, bothOnce, exOnce, idleOnce sync.Once
+
+	setFileSize := func(path string, size int64) error {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				return err
+			}
+		}
+		return os.Truncate(path, size)
+	}
+
+	inst := &NpmPackageInstaller{
+		AppHome:        appHome,
+		InstallDir:     installDir,
+		PackageName:    "@openai/codex",
+		BinaryName:     "codex",
+		DisplayNameStr: "Codex CLI",
+		AgentID:        "codex-cli",
+		NpmRegistries:  []string{"https://r1.example"},
+		ProxyConfig:    &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect},
+		PathStore:      &memTestPathStore{},
+		LogInfo: func(msg string) {
+			mu.Lock()
+			logs = append(logs, msg)
+			mu.Unlock()
+			hasRate := strings.Contains(msg, "MB/s") || strings.Contains(msg, "KB/s")
+			hasUnpacked := strings.Contains(msg, "已解压") || strings.Contains(msg, "unpacked")
+			switch phase.Load() {
+			case 1:
+				if hasRate && !hasUnpacked {
+					dlOnce.Do(func() { close(downloadDone) })
+				}
+			case 2:
+				if hasRate && hasUnpacked {
+					bothOnce.Do(func() { close(bothDone) })
+				}
+			case 3:
+				if !hasRate && hasUnpacked {
+					exOnce.Do(func() { close(extractDone) })
+				}
+			case 4:
+				if (strings.Contains(msg, "正在安装") || strings.Contains(msg, "Installing")) &&
+					(strings.Contains(msg, "已下载") || strings.Contains(msg, "downloaded")) {
+					idleOnce.Do(func() { close(idleDone) })
+				}
+			}
+		},
+		Runner: func(ctx context.Context, _ string, args []string, _ []string) (string, error) {
+			if strings.Contains(strings.Join(args, " "), "install -g") {
+				tmpDir := filepath.Join(cacheDir, "_cacache", "tmp")
+				unpackDir := filepath.Join(stageDir, "node_modules", "@openai", "codex")
+				if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+					return "", err
+				}
+				if err := os.MkdirAll(unpackDir, 0o755); err != nil {
+					return "", err
+				}
+				// 1. Download-only growth
+				phase.Store(1)
+				if err := setFileSize(filepath.Join(tmpDir, "pkg1.tgz"), 256*1024); err != nil {
+					return "", err
+				}
+				select {
+				case <-downloadDone:
+				case <-time.After(2 * time.Second):
+					return "", errors.New("timed out waiting for download speed log")
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+
+				// 2. Concurrent download + extract growth (resize via Truncate to avoid large disk writes)
+				phase.Store(2)
+				stepTick := time.NewTicker(5 * time.Millisecond)
+				defer stepTick.Stop()
+				for n := int64(1); ; n++ {
+					if err := setFileSize(filepath.Join(tmpDir, "pkg2.tgz"), n*256*1024); err != nil {
+						return "", err
+					}
+					if err := setFileSize(filepath.Join(unpackDir, "part1.bin"), n*256*1024); err != nil {
+						return "", err
+					}
+					select {
+					case <-bothDone:
+						goto afterBoth
+					case <-stepTick.C:
+						if n > 200 {
+							return "", errors.New("timed out waiting for concurrent download+extract log")
+						}
+					case <-ctx.Done():
+						return "", ctx.Err()
+					}
+				}
+			afterBoth:
+				// 3. Extract-only growth (grow stage file until a poll tick observes zero cache growth)
+				phase.Store(3)
+				for n := int64(1); ; n++ {
+					if err := setFileSize(filepath.Join(unpackDir, "part2.bin"), n*256*1024); err != nil {
+						return "", err
+					}
+					select {
+					case <-extractDone:
+						goto afterExtract
+					case <-stepTick.C:
+						if n > 200 {
+							return "", errors.New("timed out waiting for extract-only progress log")
+						}
+					case <-ctx.Done():
+						return "", ctx.Err()
+					}
+				}
+			afterExtract:
+				// 4. Idle heartbeat after bytes stop changing
+				phase.Store(4)
+				select {
+				case <-idleDone:
+				case <-time.After(2 * time.Second):
+					return "", errors.New("timed out waiting for idle heartbeat log")
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+				return "added 1 package", nil
+			}
+			return "codex-cli 0.180.0", nil
+		},
+	}
+
+	if err := inst.InstallVersion(context.Background(), "0.180.0"); err != nil {
+		mu.Lock()
+		joined := strings.Join(logs, "\n")
+		mu.Unlock()
+		t.Fatalf("InstallVersion failed: %v\nlogs:\n%s", err, joined)
 	}
 }

@@ -816,3 +816,55 @@ func TestRunInstallComponentVersionDowngradeAndTakeover(t *testing.T) {
 		t.Fatalf("expected external takeover version install to succeed, got res=%+v err=%v", res, err)
 	}
 }
+
+func TestUpdateManagedNpmCLIForwardsInstallerLogsToUI(t *testing.T) {
+	appHome := t.TempDir()
+	nodeDir := install.RuntimeDir(appHome, catalog.ComponentNode)
+	if err := os.MkdirAll(nodeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "npm"), []byte("stub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/@openai/codex/latest" {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"version":"0.180.0"}`)),
+				Request:    req,
+			}, nil
+		}
+		return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+	})}
+
+	r := &Runner{
+		AppHome:       appHome,
+		TargetOS:      "windows",
+		TargetArch:    "amd64",
+		UI:            ui.NewPrinter(strings.NewReader(""), &out, &out),
+		PathStore:     &memSetupPathStore{},
+		NpmRegistry:   "https://npm.test",
+		ProxyOverride: &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect},
+		ProbeComponentFn: func(context.Context, string) ComponentProbe {
+			return ComponentProbe{Installed: true, Managed: true, Version: "0.177.1"}
+		},
+		CmdRunner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+			if len(args) > 0 && args[0] == "--version" {
+				return "codex-cli 0.180.0", nil
+			}
+			return "added 1 package", nil
+		},
+	}
+
+	st := state.New("0.2.40")
+	res := r.updateManagedNpmCLI(context.Background(), codex.NewCLI(), client, netutil.ProxyConfig{Mode: netutil.ProxyModeDirect}, st, nil, false)
+	if res.Error != nil || !res.Updated {
+		t.Fatalf("updateManagedNpmCLI = %+v, want Updated=true without error", res)
+	}
+	if !strings.Contains(out.String(), "https://npm.test") {
+		t.Fatalf("expected npm installer registry/progress log forwarded to UI, got:\n%s", out.String())
+	}
+}

@@ -197,6 +197,9 @@ func (r *Runner) updateManagedNpmCLI(
 		State: st, NpmRegistry: r.NpmRegistry, HTTPClient: client, ProxyConfig: &proxyCfg,
 		PathStore: r.PathStore, Runner: r.CmdRunner,
 	}
+	if r.UI != nil {
+		installer.LogInfo = r.UI.Info
+	}
 	if err := installer.InstallVersion(ctx, remoteVer); err != nil {
 		res.Error = err
 		r.UI.Warn(i18n.Tf("%s 增量更新失败：%v", "Failed to update %s: %v", meta.DisplayName, err))

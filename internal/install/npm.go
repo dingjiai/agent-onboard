@@ -386,7 +386,8 @@ func ensureEmptyFile(path string) error {
 }
 
 var (
-	npmProgressPollInterval = 15 * time.Second
+	npmProgressPollInterval = 3 * time.Second
+	npmIdleLogInterval      = 15 * time.Second
 	npmStallTimeout         = 90 * time.Second
 )
 
@@ -520,11 +521,16 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 		var stalled atomic.Bool
 		var hbWG sync.WaitGroup
 		pollInterval := npmProgressPollInterval
+		idleLogInterval := npmIdleLogInterval
 		stallTimeout := npmStallTimeout
 		if pollInterval > 0 && (n.LogInfo != nil || stallTimeout > 0) {
 			started := time.Now()
-			lastProgressBytes := dirSizeBytes(npmCacheDir) + dirSizeBytes(stageDir)
+			prevCacheBytes := dirSizeBytes(npmCacheDir)
+			prevStageBytes := dirSizeBytes(stageDir)
+			lastProgressBytes := prevCacheBytes + prevStageBytes
 			lastProgressAt := started
+			lastLogAt := started
+			prevTickAt := started
 			hbWG.Add(1)
 			go func() {
 				defer hbWG.Done()
@@ -538,16 +544,51 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 						return
 					case now := <-t.C:
 						cacheBytes := dirSizeBytes(npmCacheDir)
-						progressBytes := cacheBytes + dirSizeBytes(stageDir)
+						stageBytes := dirSizeBytes(stageDir)
+						progressBytes := cacheBytes + stageBytes
 						if progressBytes != lastProgressBytes {
 							lastProgressBytes = progressBytes
 							lastProgressAt = now
 						}
 						if n.LogInfo != nil {
-							mb := float64(cacheBytes) / (1024 * 1024)
-							n.LogInfo(i18n.Tf("正在安装 %s... 已用 %ds，临时缓存 %.1f MB", "Installing %s... elapsed %ds, temp cache %.1f MB",
-								pkgSpec, int(now.Sub(started).Seconds()), mb))
+							elapsed := int(now.Sub(started).Seconds())
+							cacheMB := float64(cacheBytes) / (1024 * 1024)
+							stageMB := float64(stageBytes) / (1024 * 1024)
+							cacheGrowing := cacheBytes > prevCacheBytes && cacheBytes >= 100*1024
+							stageGrowing := stageBytes > prevStageBytes && stageBytes >= 100*1024
+							switch {
+							case cacheGrowing:
+								dt := now.Sub(prevTickAt).Seconds()
+								rate := ""
+								if dt > 0 {
+									rate = formatTransferRate(float64(cacheBytes-prevCacheBytes) / dt)
+								}
+								if stageGrowing {
+									n.LogInfo(i18n.Tf("正在下载并解压 %s... %.1f MB%s，已解压 %.1f MB（已用 %ds）", "Downloading & extracting %s... %.1f MB%s, unpacked %.1f MB (elapsed %ds)",
+										pkgSpec, cacheMB, rate, stageMB, elapsed))
+								} else {
+									n.LogInfo(i18n.Tf("正在下载 %s... %.1f MB%s（已用 %ds）", "Downloading %s... %.1f MB%s (elapsed %ds)",
+										pkgSpec, cacheMB, rate, elapsed))
+								}
+								lastLogAt = now
+							case stageGrowing:
+								n.LogInfo(i18n.Tf("正在解压安装 %s... 已下载 %.1f MB，已解压 %.1f MB（已用 %ds）", "Extracting %s... downloaded %.1f MB, unpacked %.1f MB (elapsed %ds)",
+									pkgSpec, cacheMB, stageMB, elapsed))
+								lastLogAt = now
+							case idleLogInterval <= 0 || now.Sub(lastLogAt) >= idleLogInterval:
+								if cacheBytes > 0 {
+									n.LogInfo(i18n.Tf("正在安装 %s... 已下载 %.1f MB（已用 %ds）", "Installing %s... downloaded %.1f MB (elapsed %ds)",
+										pkgSpec, cacheMB, elapsed))
+								} else {
+									n.LogInfo(i18n.Tf("正在安装 %s... 已用 %ds", "Installing %s... elapsed %ds",
+										pkgSpec, elapsed))
+								}
+								lastLogAt = now
+							}
 						}
+						prevCacheBytes = cacheBytes
+						prevStageBytes = stageBytes
+						prevTickAt = now
 						if stallTimeout > 0 && now.Sub(lastProgressAt) >= stallTimeout {
 							stalled.Store(true)
 							if n.LogInfo != nil {
@@ -1082,6 +1123,16 @@ func runNpmInstallCommand(ctx context.Context, workDir, name string, args, extra
 func fileExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
+}
+
+func formatTransferRate(bps float64) string {
+	if bps < 1024 {
+		return ""
+	}
+	if bps >= 1024*1024 {
+		return fmt.Sprintf(" (%.1f MB/s)", bps/(1024*1024))
+	}
+	return fmt.Sprintf(" (%.0f KB/s)", bps/1024)
 }
 
 func dirSizeBytes(root string) int64 {
