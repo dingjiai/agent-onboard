@@ -56,9 +56,11 @@ try {
 
         Invoke-BenchCase -CaseId "f3a-r$round-novpn-login-geoblock" -Suite 'f3a' -Round $round -Dimension 'network-novpn' -Target 'codex-cli' -NetworkProfile 'no-vpn' -Body {
             $r = Invoke-BenchProcess -FilePath $exe -Arguments @('login', '--target', 'codex-cli', '--prepare-only') -TimeoutSec 30
-            # Under no-vpn, auth.openai.com is unreachable -> fast preflight failure/warning expected, must NOT hang
-            $ok = (-not $r.TimedOut) -and ($r.DurationMs -lt 20000)
-            return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "geoblock preflight $($r.DurationMs)ms exit=$($r.ExitCode)"; Output = $r.Combined }
+            # Under no-vpn, auth.openai.com is unreachable -> fast preflight warning/guidance expected, must NOT hang or panic
+            $noPanic = ($r.Combined -notmatch 'panic:|runtime error:')
+            $hasOutput = ($r.Combined.Trim().Length -gt 0)
+            $ok = (-not $r.TimedOut) -and ($r.DurationMs -lt 20000) -and $noPanic -and $hasOutput
+            return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "geoblock preflight $($r.DurationMs)ms exit=$($r.ExitCode) noPanic=$noPanic"; Output = $r.Combined }
         }
     }
 

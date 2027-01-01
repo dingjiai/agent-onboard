@@ -98,6 +98,8 @@ jobs:
       - name: Run Go tests with race detector (Unix)
         if: runner.os != 'Windows'
         shell: pwsh
+        env:
+          AGENT_ONBOARD_REQUIRE_BROWSER_E2E: "1"
         run: |
           & go test -race -count=1 ./...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -107,6 +109,7 @@ jobs:
         shell: pwsh
         env:
           CGO_ENABLED: "1"
+          AGENT_ONBOARD_REQUIRE_BROWSER_E2E: "1"
         run: |
           & go test -race -count=1 ./...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

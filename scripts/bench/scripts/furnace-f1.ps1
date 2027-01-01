@@ -117,11 +117,15 @@ try {
         return @{ Status = $(if ($upgraded) { 'PASS' } else { 'FAIL' }); ExitCode = $exitCode; Summary = "upgrade $($before.Version)->$($after.Version) exit=$($r.ExitCode) upgraded=$upgraded"; Output = ($r.Combined + "`n--- doctor --json ---`n" + $after.Combined) }
     }
 
-    # codex-app in Windows Sandbox (OpenAI direct download is ~745MB; allow 720s for download + MSIX deploy)
+    # codex-app in Windows Sandbox (OpenAI direct download is ~745MB; allow 720s for download + MSIX deploy).
+    # Distinguish expected Windows Sandbox Appx/Store limitations (WARN) from FE3/DisplayCatalog resolution regressions (FAIL).
     Invoke-BenchCase -CaseId 'f1-install-codex-app-sandbox' -Suite 'f1' -Dimension 'install' -Target 'codex-app' -AssertZeroConfigWrite -Body {
         $r = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'codex-app') -TimeoutSec 720
-        $st = if ($r.ExitCode -eq 0) { 'PASS' } else { 'WARN' }
-        return @{ Status = $st; ExitCode = $r.ExitCode; Summary = "sandbox Store/Direct behavior exit=$($r.ExitCode)"; Output = $r.Combined }
+        $zhFe3NoMatch = ([string][char]0x672A + [char]0x8FD4 + [char]0x56DE + [char]0x5339 + [char]0x914D)
+        $fe3ResolverBug = ($r.Combined -match '(?i)DisplayCatalog.*WuCategoryId') -or
+            (($r.Combined -match '(?i)\bFE3\b') -and (($r.Combined -match '(?i)returned no package') -or ($r.Combined.Contains($zhFe3NoMatch))))
+        $st = if ($r.ExitCode -eq 0) { 'PASS' } elseif ($fe3ResolverBug) { 'FAIL' } else { 'WARN' }
+        return @{ Status = $st; ExitCode = $r.ExitCode; Summary = "sandbox Store/Direct behavior exit=$($r.ExitCode) fe3Bug=$fe3ResolverBug"; Output = $r.Combined }
     }
 
     # 5. Offline verbatim configure + vault for all 3 scopes
@@ -278,11 +282,15 @@ try {
             [System.Net.ServicePointManager]::Expect100Continue = $false
             try {
                 $probes = @(
-                    @{ name = 'inspect';    method = 'GET';  path = '/api/inspect'; headers = @{}; body = '' },
-                    @{ name = 'ver';        method = 'GET';  path = '/api/versions?component_id=codex-cli'; headers = @{}; body = '' },
-                    @{ name = 'cfgPost';    method = 'POST'; path = '/api/configure'; headers = @{}; body = '{"target_id":"codex-cli","base_url":"http://127.0.0.1:18080/mode/ok/v1"}' },
-                    @{ name = 'launchPost'; method = 'POST'; path = '/api/workspace'; headers = @{}; body = '{"target_id":"codex-cli"}' },
-                    @{ name = 'badTok';     method = 'GET';  path = '/api/inspect'; headers = @{ 'X-Session-Token' = 'invalid-bench-token' }; body = '' }
+                    @{ name = 'rootNoAuth';  method = 'GET';  path = '/'; headers = @{}; body = '' },
+                    @{ name = 'assetNoAuth'; method = 'GET';  path = '/assets/app.js'; headers = @{}; body = '' },
+                    @{ name = 'inspect';     method = 'GET';  path = '/api/inspect'; headers = @{}; body = '' },
+                    @{ name = 'ver';         method = 'GET';  path = '/api/versions?component_id=codex-cli'; headers = @{}; body = '' },
+                    @{ name = 'cfgPost';     method = 'POST'; path = '/api/configure'; headers = @{}; body = '{"target_id":"codex-cli","base_url":"http://127.0.0.1:18080/mode/ok/v1"}' },
+                    @{ name = 'auditPost';   method = 'POST'; path = '/api/audit'; headers = @{}; body = '{"target_id":"codex-cli","base_url":"http://127.0.0.1:18080/mode/ok/v1","model":"gpt-5.4"}' },
+                    @{ name = 'launchPost';  method = 'POST'; path = '/api/workspace'; headers = @{}; body = '{"target_id":"codex-cli"}' },
+                    @{ name = 'badOrigin';   method = 'POST'; path = '/api/configure'; headers = @{ 'Origin' = 'https://evil.example' }; body = '{"target_id":"codex-cli"}' },
+                    @{ name = 'badTok';      method = 'GET';  path = '/api/inspect'; headers = @{ 'X-Session-Token' = 'invalid-bench-token' }; body = '' }
                 )
                 $allRejected = $true
                 foreach ($pr in $probes) {

@@ -19,14 +19,28 @@ function New-FakeNodeDir {
 }
 
 try {
-    # 1. Dirty Node v16 / v18 / v20 + multiple Nodes in PATH
+    $assertDirtyNodeJSON = {
+        param($r, [string]$wantVer, [int]$wantMajor)
+        if ($r.ExitCode -ne 0 -or ($r.Combined -match 'panic:|runtime error:')) { return @{ Ok = $false; Detail = "exit=$($r.ExitCode)" } }
+        try {
+            $obj = $r.StdOut | ConvertFrom-Json
+            $item = @($obj.report.items | Where-Object { $_.id -eq 'nodejs' }) | Select-Object -First 1
+            $wantSt = if ($wantMajor -lt 18) { 'warn' } else { 'pass' }
+            $ok = ("$($obj.schema_version)" -eq '3') -and ($obj.report.node_found -eq $true) -and ($obj.report.node_major -eq $wantMajor) `
+                -and ("$($obj.report.node_version)" -match [regex]::Escape($wantVer)) -and ($null -ne $item) -and ("$($item.status)" -eq $wantSt)
+            return @{ Ok = $ok; Detail = "node=$($obj.report.node_version) major=$($obj.report.node_major) status=$($item.status)" }
+        } catch { return @{ Ok = $false; Detail = "json err: $($_.Exception.Message)" } }
+    }
+
+    # 1. Dirty Node v16 / v18 / v20 + multiple Nodes in PATH (assert exact doctor --json fields)
     foreach ($ver in @('16.20.2', '18.20.4', '20.18.0')) {
         $fakeDir = Join-Path $env:TEMP ("ao-f4-node-" + ($ver -replace '\.', '_'))
         New-FakeNodeDir -Dir $fakeDir -Version $ver
+        $wantMajor = [int]($ver.Split('.')[0])
         Invoke-BenchCase -CaseId "f4-dirty-node-$ver-doctor" -Suite 'f4' -Dimension 'dirty-deps' -Target 'node' -AssertZeroConfigWrite -Body {
             $r = Invoke-BenchProcess -FilePath $exe -Arguments @('doctor', '--json') -Env @{ PATH = "$fakeDir;$env:PATH" } -TimeoutSec 45
-            $ok = ($r.ExitCode -eq 0)
-            return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "doctor detected fake node v$ver exit=$($r.ExitCode)"; Output = $r.Combined }
+            $chk = & $assertDirtyNodeJSON $r $ver $wantMajor
+            return @{ Status = $(if ($chk.Ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "dirty node v$ver $($chk.Detail)"; Output = $r.Combined }
         }
     }
 
@@ -35,9 +49,8 @@ try {
     New-FakeNodeDir -Dir $fakeBroken -Version '16.14.0' -BrokenNpm
     Invoke-BenchCase -CaseId 'f4-broken-npm-shim-doctor' -Suite 'f4' -Dimension 'dirty-deps' -AssertZeroConfigWrite -Body {
         $r = Invoke-BenchProcess -FilePath $exe -Arguments @('doctor', '--json') -Env @{ PATH = "$fakeBroken;$env:PATH" } -TimeoutSec 45
-        $noPanic = ($r.Combined -notmatch 'panic:|runtime error:')
-        $ok = ($r.ExitCode -eq 0) -and $noPanic
-        return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "broken npm handled exit=$($r.ExitCode)"; Output = $r.Combined }
+        $chk = & $assertDirtyNodeJSON $r '16.14.0' 16
+        return @{ Status = $(if ($chk.Ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "broken npm $($chk.Detail)"; Output = $r.Combined }
     }
 
     # 3. External non-npm CLI takeover protection (must NOT silently overwrite external codex.cmd/claude.cmd)
@@ -50,7 +63,10 @@ try {
         Reset-SandboxAppState
         $r = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'codex-cli') -Env @{ PATH = "$extBin;$env:PATH" } -TimeoutSec 120
         $preserved = (Test-Path -LiteralPath $extCodex) -and ((Get-Content -LiteralPath $extCodex -Raw) -match $extMarker)
-        return @{ Status = $(if ($preserved) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "external non-npm preserved=$preserved exit=$($r.ExitCode)"; Output = $r.Combined }
+        $noPanic = ($r.Combined -notmatch 'panic:|runtime error:')
+        $rejectedTakeover = ($r.ExitCode -ne 0)
+        $ok = $preserved -and $rejectedTakeover -and $noPanic
+        return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "external non-npm preserved=$preserved rejected=$rejectedTakeover exit=$($r.ExitCode)"; Output = $r.Combined }
     }
 
     # 4. Dirty User Configs: custom keys/comments, UTF-8 BOM, corrupted JSON/TOML, existing auth.json

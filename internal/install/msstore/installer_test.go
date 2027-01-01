@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/base64"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -1898,5 +1899,114 @@ func TestDownloadAndInstallMSIXUsesParallelRangeDownload(t *testing.T) {
 	}
 	if headHits.Load() < 1 || rangeHits.Load() < 2 {
 		t.Fatalf("expected parallel Range download (head>=1, range>=2), got head=%d range=%d", headHits.Load(), rangeHits.Load())
+	}
+}
+
+func TestFE3SyncUpdatesIncludesWin10Win11AndArchDetectoidIDs(t *testing.T) {
+	wantCommon := []int{
+		1, 2, 3, 11, 19, 5169044, 8788830, 23110993, 23110994, 54341900,
+		59830006, 59830007, 59830008, 60484010, 62450018, 62450019, 62450020,
+		98959022, 98959023, 98959024, 98959025, 98959026,
+		129905029, 130040030, 130040031, 130040032, 130040033,
+		138372035, 138372036, 139536037, 158941041, 158941042, 158941043, 158941044,
+	}
+	if _, _, _, err := fe3ArchDetectoid("386"); err == nil {
+		t.Fatal("expected unsupported arch 386 to return error")
+	}
+
+	parseIDs := func(xmlBody string) map[int]int {
+		_, after, ok := strings.Cut(xmlBody, "<InstalledNonLeafUpdateIDs>")
+		if !ok {
+			return nil
+		}
+		inner, _, ok := strings.Cut(after, "</InstalledNonLeafUpdateIDs>")
+		if !ok {
+			return nil
+		}
+		var wrap struct {
+			IDs []int `xml:"int"`
+		}
+		if err := xml.Unmarshal([]byte("<r>"+inner+"</r>"), &wrap); err != nil {
+			t.Fatalf("parse InstalledNonLeafUpdateIDs XML: %v", err)
+		}
+		counts := make(map[int]int, len(wrap.IDs))
+		for _, id := range wrap.IDs {
+			counts[id]++
+		}
+		return counts
+	}
+
+	for _, tc := range []struct {
+		name, arch, wantProc, moniker, depMoniker string
+		wantID, forbidID                          int
+		isWT                                      bool
+	}{
+		{"codex-amd64", "amd64", "ProcessorIdentifier=Intel64", "OpenAI.Codex_26.1218.14179.0_x64__2p2nqsd0c76g0", "", 2359974, 133399034, false},
+		{"codex-x86_64", "x86_64", "ProcessorIdentifier=Intel64", "OpenAI.Codex_26.1218.14179.0_x64__2p2nqsd0c76g0", "", 2359974, 133399034, false},
+		{"codex-arm64", "arm64", "ProcessorIdentifier=ARM64", "OpenAI.Codex_26.1218.14179.0_arm64__2p2nqsd0c76g0", "", 133399034, 2359974, false},
+		{"codex-aarch64", "aarch64", "ProcessorIdentifier=ARM64", "OpenAI.Codex_26.1218.14179.0_arm64__2p2nqsd0c76g0", "", 133399034, 2359974, false},
+		{"wt-x64", "amd64", "ProcessorIdentifier=Intel64", "Microsoft.WindowsTerminal_3001.25.3551.0_neutral_~_8wekyb3d8bbwe", "Microsoft.VCLibs.140.00.UWPDesktop_14.0.33728.0_x64__8wekyb3d8bbwe", 2359974, 133399034, true},
+		{"wt-arm64", "arm64", "ProcessorIdentifier=ARM64", "Microsoft.WindowsTerminal_3001.25.3551.0_neutral_~_8wekyb3d8bbwe", "Microsoft.VCLibs.140.00.UWPDesktop_14.0.33728.0_arm64__8wekyb3d8bbwe", 133399034, 2359974, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var syncBody string
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v7.0/products":
+					_, _ = w.Write([]byte(`{"Products":[{"DisplaySkuAvailabilities":[{"Sku":{"Properties":{"FulfillmentData":"{\"WuCategoryId\":\"fdf7dba1-a7bc-4592-ad8e-04aa3b974675\"}"}}}]}]}`))
+				case "/fe3":
+					b, _ := io.ReadAll(r.Body)
+					s := string(b)
+					if strings.Contains(s, "GetCookie") {
+						_, _ = w.Write([]byte(`<EncryptedData>MOCK_COOKIE</EncryptedData>`))
+						return
+					}
+					syncBody = s
+					resp := `<SyncUpdatesResponse><UpdateInfo><Xml>&lt;UpdateIdentity UpdateID="uid-main" RevisionNumber="1" /&gt;&lt;ExtendedProperties PackageMoniker="` + tc.moniker + `" /&gt;</Xml></UpdateInfo>`
+					if tc.depMoniker != "" {
+						resp += `<UpdateInfo><Xml>&lt;UpdateIdentity UpdateID="uid-dep" RevisionNumber="1" /&gt;&lt;ExtendedProperties PackageMoniker="` + tc.depMoniker + `" /&gt;</Xml></UpdateInfo>`
+					}
+					_, _ = w.Write([]byte(resp + `</SyncUpdatesResponse>`))
+				case "/fe3/secured":
+					b, _ := io.ReadAll(r.Body)
+					pkg := "main.msix"
+					if strings.Contains(string(b), "uid-dep") {
+						pkg = "dep.appx"
+					}
+					_, _ = w.Write([]byte(`<GetExtendedUpdateInfo2Response><FileLocations><FileLocation><Url>` + srv.URL + `/` + pkg + `</Url><FileDigest>AAAA</FileDigest></FileLocation></FileLocations></GetExtendedUpdateInfo2Response>`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			base := StoreAppInstaller{
+				TargetOS: "windows", TargetArch: tc.arch, DisplayCatalogBase: srv.URL, FE3Endpoint: srv.URL + "/fe3", HTTPClient: srv.Client(),
+			}
+			inst := NewCodexAppInstaller(base)
+			if tc.isWT {
+				inst = NewWindowsTerminalInstaller(base)
+			}
+			mainPkg, deps, _, err := inst.resolveMicrosoftCDNPackages(context.Background())
+			if err != nil || mainPkg.PackageName != tc.moniker || !strings.HasSuffix(mainPkg.URL, "/main.msix") {
+				t.Fatalf("resolveMicrosoftCDNPackages(%s) = (%+v, deps=%d, err=%v)", tc.name, mainPkg, len(deps), err)
+			}
+			if tc.depMoniker != "" && (len(deps) != 1 || deps[0].PackageName != tc.depMoniker || !strings.HasSuffix(deps[0].URL, "/dep.appx")) {
+				t.Fatalf("unexpected WT deps: %+v", deps)
+			}
+			gotIDs := parseIDs(syncBody)
+			if len(gotIDs) != len(wantCommon)+1 {
+				t.Fatalf("InstalledNonLeafUpdateIDs unique count = %d, want %d", len(gotIDs), len(wantCommon)+1)
+			}
+			for _, id := range append(wantCommon, tc.wantID) {
+				if gotIDs[id] != 1 {
+					t.Fatalf("Detectoid ID %d count = %d, want 1", id, gotIDs[id])
+				}
+			}
+			if gotIDs[tc.forbidID] != 0 || !strings.Contains(syncBody, tc.wantProc) {
+				t.Fatalf("SyncUpdates arch mismatch: want %s without %d", tc.wantProc, tc.forbidID)
+			}
+		})
 	}
 }

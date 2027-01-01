@@ -1375,17 +1375,40 @@ func (c *StoreAppInstaller) matchesMainPackage(lowerMoniker string) bool {
 	return false
 }
 
+func fe3ArchDetectoid(targetArch string) (procID, wantArch, detectoidID string, err error) {
+	switch normalizeMSIXArch(targetArch) {
+	case "x64":
+		return "Intel64", "x64", "2359974", nil // Processor Architecture=9
+	case "arm64":
+		return "ARM64", "arm64", "133399034", nil // Processor Architecture=12
+	default:
+		return "", "", "", fmt.Errorf(i18n.T("FE3 不支持当前系统架构：%s", "FE3 does not support system architecture: %s"), targetArch)
+	}
+}
+
+func fe3InstalledNonLeafIDsXML(archDetectoid string) string {
+	return "<int>1</int><int>2</int><int>3</int><int>11</int><int>19</int><int>" + archDetectoid + "</int>" +
+		"<int>5169044</int><int>8788830</int><int>23110993</int><int>23110994</int><int>54341900</int>" +
+		"<int>59830006</int><int>59830007</int><int>59830008</int><int>60484010</int>" +
+		"<int>62450018</int><int>62450019</int><int>62450020</int>" +
+		"<int>98959022</int><int>98959023</int><int>98959024</int><int>98959025</int><int>98959026</int>" +
+		"<int>129905029</int><int>130040030</int><int>130040031</int><int>130040032</int><int>130040033</int>" +
+		"<int>138372035</int><int>138372036</int><int>139536037</int>" +
+		"<int>158941041</int><int>158941042</int><int>158941043</int><int>158941044</int>"
+}
+
 func (c *StoreAppInstaller) fetchFE3UpdateRevisions(ctx context.Context, cookie, wuCategoryID string) ([]fe3Revision, error) {
 	expires := time.Now().UTC().Add(5 * time.Minute).Format(time.RFC3339)
-	procID, wantArch := "Intel64", "x64"
-	if c.targetArch() == "arm64" {
-		procID, wantArch = "ARM64", "arm64"
+	procID, wantArch, archDetectoid, err := fe3ArchDetectoid(c.targetArch())
+	if err != nil {
+		return nil, err
 	}
+	installedIDs := fe3InstalledNonLeafIDsXML(archDetectoid)
 	body := fmt.Sprintf(`<SyncUpdates xmlns="http://www.microsoft.com/SoftwareDistribution/Server/ClientWebService">
       <cookie><Expiration>%s</Expiration><EncryptedData>%s</EncryptedData></cookie>
       <parameters>
         <ExpressQuery>false</ExpressQuery>
-        <InstalledNonLeafUpdateIDs><int>1</int><int>2</int><int>3</int><int>11</int><int>19</int><int>2359974</int><int>5169044</int><int>8788830</int></InstalledNonLeafUpdateIDs>
+        <InstalledNonLeafUpdateIDs>%s</InstalledNonLeafUpdateIDs>
         <OtherCachedUpdateIDs/><SkipSoftwareSync>false</SkipSoftwareSync><NeedTwoGroupOutOfScopeUpdates>true</NeedTwoGroupOutOfScopeUpdates>
         <FilterAppCategoryIds><CategoryIdentifier><Id>%s</Id></CategoryIdentifier></FilterAppCategoryIds>
         <TreatAppCategoryIdsAsInstalled>true</TreatAppCategoryIdsAsInstalled><AlsoPerformRegularSync>false</AlsoPerformRegularSync><ComputerSpec/>
@@ -1393,7 +1416,7 @@ func (c *StoreAppInstaller) fetchFE3UpdateRevisions(ctx context.Context, cookie,
         <ClientPreferredLanguages><string>en-US</string></ClientPreferredLanguages>
         <ProductsParameters><SyncCurrentVersionOnly>false</SyncCurrentVersionOnly><DeviceAttributes>E:BranchReadinessLevel=CBB&amp;DchuNvidiaGrfxExists=1&amp;ProcessorIdentifier=%s&amp;CurrentBranch=rs_prerelease&amp;DataVer_RS5=1942&amp;FlightRing=Retail&amp;AttrDataVer=57&amp;InstallLanguage=en-US&amp;DchuAmdGrfxExists=1&amp;OSUILocale=en-US&amp;InstallationType=Client&amp;FlightingBranchName=&amp;OSSkuId=48&amp;GStatus=2&amp;DiceTpmVersion=2&amp;App=WU_STORE&amp;CurrentBuild=22631&amp;OSVersion=10.0.22631.1</DeviceAttributes><CallerAttributes>E:Interactive=1&amp;IsSeeker=1&amp;Acquisition=1&amp;SheddingAware=1&amp;</CallerAttributes><Products/></ProductsParameters>
       </parameters>
-    </SyncUpdates>`, expires, html.EscapeString(cookie), html.EscapeString(wuCategoryID), procID)
+    </SyncUpdates>`, expires, html.EscapeString(cookie), installedIDs, html.EscapeString(wuCategoryID), procID)
 
 	raw, err := c.postSOAP(ctx, c.fe3Base(), fe3SOAPEnvelope("SyncUpdates", "22222222-3333-4444-5555-666666666666", c.fe3Base(), body))
 	if err != nil {

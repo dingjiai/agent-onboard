@@ -163,17 +163,76 @@ Set-Content -LiteralPath '$stdResult' -Value (`$log -join "`n") -Encoding ASCII
         }
     }
 
-    # 5. Simulated AV Quarantine (binary deleted after install -> doctor / reinstall must recover cleanly)
+    $probeCodexDoctor = {
+        $dr = Invoke-BenchProcess -FilePath $exe -Arguments @('doctor', '--json', '--target', 'codex-cli') -TimeoutSec 45
+        $inst = $null; $ver = ''
+        if ($dr.ExitCode -eq 0) {
+            try {
+                $j = $dr.StdOut | ConvertFrom-Json
+                if ("$($j.schema_version)" -eq '3') {
+                    $ag = $j.report.agents.PSObject.Properties['codex-cli'].Value
+                    if ($null -ne $ag) { $inst = [bool]$ag.installed; $ver = "$($ag.version)".Trim() }
+                }
+            } catch {}
+        }
+        return [pscustomobject]@{ ExitCode = $dr.ExitCode; Installed = $inst; Version = $ver; Combined = $dr.Combined }
+    }
+
+    # 5. Simulated AV Quarantine (binary deleted -> doctor must detect missing -> reinstall must recover cleanly)
     Invoke-BenchCase -CaseId 'f5-av-quarantine-recovery' -Suite 'f5' -Dimension 'antivirus-sim' -Target 'codex-cli' -AssertZeroConfigWrite -Body {
         Reset-SandboxAppState
         $r1 = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'codex-cli') -TimeoutSec 420
-        # Simulate AV silently deleting managed codex shims under agents\codex-cli\npm
-        $codexNpmDir = Join-Path $env:LOCALAPPDATA 'agent-onboard\agents\codex-cli\npm'
-        Get-ChildItem -Path $codexNpmDir -Filter 'codex*' -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
-        $rDoc = Invoke-BenchProcess -FilePath $exe -Arguments @('doctor', '--json', '--target', 'codex-cli') -TimeoutSec 45
-        $rReinstall = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'codex-cli') -TimeoutSec 420
-        $ok = ($r1.ExitCode -eq 0) -and ($rDoc.ExitCode -eq 0) -and ($rReinstall.ExitCode -eq 0)
-        return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $rReinstall.ExitCode; Summary = "quarantine recovery doctor=$($rDoc.ExitCode) reinstall=$($rReinstall.ExitCode)"; Output = ($rDoc.Combined + "`nREINSTALL:`n" + $rReinstall.Combined) }
+        Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'agent-onboard\agents\codex-cli\npm') -Filter 'codex*' -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+        $d1 = & $probeCodexDoctor
+        $r2 = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'codex-cli') -TimeoutSec 420
+        $d2 = & $probeCodexDoctor
+        $ok = ($r1.ExitCode -eq 0) -and ($d1.Installed -eq $false) -and ($r2.ExitCode -eq 0) -and ($d2.Installed -eq $true) -and ($d2.Version -match '\d+\.\d+\.\d+')
+        return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r2.ExitCode; Summary = "quarantine missing=$($d1.Installed -eq $false) reinstall=$($r2.ExitCode) recovered=$($d2.Installed)($($d2.Version))"; Output = ($d1.Combined + "`nREINSTALL:`n" + $r2.Combined + "`nAFTER:`n" + $d2.Combined) }
+    }
+
+    # 6. Crash / Mid-Install Hard-Kill Recovery (taskkill /F /T during throttled download -> clean recovery)
+    Invoke-BenchCase -CaseId 'f5-crash-kill-mid-install-recovery' -Suite 'f5' -Dimension 'crash-recovery' -Target 'codex-cli' -AssertZeroConfigWrite -Body {
+        Reset-SandboxAppState
+        $cacheDir = Join-Path $env:LOCALAPPDATA 'agent-onboard\cache'
+        $throttle = Start-BenchFaultProxy -Port 18896 -LatencyMs 250 -ThrottleKB 300
+        $killed = $false; $killCode = -1
+        try {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $exe; $psi.Arguments = 'install --target codex-cli'; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+            $psi.EnvironmentVariables['AGENT_ONBOARD_CLI'] = '1'
+            $psi.EnvironmentVariables['HTTP_PROXY'] = $throttle.ProxyURL; $psi.EnvironmentVariables['HTTPS_PROXY'] = $throttle.ProxyURL
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $sawDownload = $false
+            try {
+                $deadline = (Get-Date).AddSeconds(25)
+                while ((-not $p.HasExited) -and ((Get-Date) -lt $deadline)) {
+                    if ((Test-Path -LiteralPath $cacheDir) -and (@(Get-ChildItem -LiteralPath $cacheDir -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 0 }).Count -gt 0)) {
+                        $sawDownload = $true
+                        Start-Sleep -Milliseconds 1000
+                        break
+                    }
+                    Start-Sleep -Milliseconds 250
+                }
+                if ($sawDownload -and (-not $p.HasExited)) {
+                    & taskkill.exe /F /T /PID $p.Id 2>&1 | Out-Null
+                    $killCode = $LASTEXITCODE
+                    $exited = $p.WaitForExit(5000)
+                    $killed = ($killCode -eq 0) -and $exited -and $p.HasExited
+                }
+            } finally { $p.Dispose() }
+        } finally {
+            try {
+                if (-not $throttle.Process.HasExited) { $throttle.Process.Kill(); $throttle.Process.WaitForExit(3000) | Out-Null }
+            } catch {}
+        }
+
+        $rRec = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'codex-cli') -TimeoutSec 420
+        $d = & $probeCodexDoctor
+        $rUn1 = Invoke-BenchProcess -FilePath $exe -Arguments @('uninstall', '--target', 'codex-cli', '--yes') -TimeoutSec 90
+        $rUn2 = Invoke-BenchProcess -FilePath $exe -Arguments @('uninstall', '--target', 'node', '--yes') -TimeoutSec 90
+        $pathClean = ((Get-UserPathValue) -notmatch '(?i)agent-onboard')
+        $ok = $killed -and ($rRec.ExitCode -eq 0) -and ($d.Installed -eq $true) -and ($d.Version -match '\d+\.\d+\.\d+') -and ($rUn1.ExitCode -eq 0) -and ($rUn2.ExitCode -eq 0) -and $pathClean
+        return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $rRec.ExitCode; Summary = "killed=$killed(tk=$killCode) recover=$($rRec.ExitCode) ver=$($d.Version) uninst=$($rUn1.ExitCode)/$($rUn2.ExitCode) pathClean=$pathClean"; Output = ($rRec.Combined + "`nDOCTOR:`n" + $d.Combined) }
     }
 } finally {
     try { if ($mock.Process -and -not $mock.Process.HasExited) { $mock.Process.Kill() } } catch {}

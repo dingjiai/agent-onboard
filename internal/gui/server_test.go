@@ -4861,3 +4861,259 @@ func TestWatchIdleShutdownWaitsForActiveReopenNonce(t *testing.T) {
 		t.Fatal("expected expired reopen nonce at +15s to allow idle shutdown")
 	}
 }
+
+func findHeadlessBrowserForTest() string {
+	if override := strings.TrimSpace(os.Getenv("E2E_BROWSER")); override != "" {
+		return override
+	}
+	var paths []string
+	switch runtime.GOOS {
+	case "windows":
+		for _, env := range []string{"ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"} {
+			if base := os.Getenv(env); base != "" {
+				paths = append(paths,
+					filepath.Join(base, "Microsoft", "Edge", "Application", "msedge.exe"),
+					filepath.Join(base, "Google", "Chrome", "Application", "chrome.exe"),
+				)
+			}
+		}
+	case "darwin":
+		paths = []string{
+			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+		}
+	default:
+		for _, bin := range []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "microsoft-edge-stable"} {
+			if p, err := exec.LookPath(bin); err == nil {
+				return p
+			}
+		}
+	}
+	for _, p := range paths {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			return p
+		}
+	}
+	return ""
+}
+
+func TestGUIBrowserE2ESmoke(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping browser E2E in -short mode")
+	}
+	requireE2E := os.Getenv("AGENT_ONBOARD_REQUIRE_BROWSER_E2E") == "1"
+	envFailOrSkip := func(format string, args ...any) {
+		t.Helper()
+		if requireE2E {
+			t.Fatalf("required browser E2E prerequisite failed: "+format, args...)
+		}
+		t.Skipf("browser E2E unavailable: "+format, args...)
+	}
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		envFailOrSkip("node not found: %v", err)
+	}
+	browserBin := findHeadlessBrowserForTest()
+	if browserBin == "" {
+		envFailOrSkip("no Edge/Chrome binary found")
+	}
+
+	prevLang := i18n.Current()
+	i18n.Set(i18n.LocaleZHCN)
+	t.Cleanup(func() { i18n.Set(prevLang) })
+
+	srv, _, codexHome := newTestGUIServer(t)
+	const secret = "sk-browser-e2e-secret-998877665544"
+	var upstreamHits atomic.Int32
+	mockUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/_hits":
+			_, _ = fmt.Fprintf(w, "%d", upstreamHits.Load())
+			return
+		case "/_set_en":
+			i18n.Set(i18n.LocaleEN)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		upstreamHits.Add(1)
+		if r.URL.Path == "/v1/models" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4"},{"id":"gpt-5-mini"}]}`))
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		body := string(raw)
+		if strings.Contains(body, "pelican riding a bicycle") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			svg := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><g><animateTransform attributeName="transform" type="rotate" from="0 60 60" to="360 60 60" dur="1s" repeatCount="indefinite"/><circle cx="60" cy="60" r="24"/></g></svg>`
+			for _, ch := range []string{svg[:80], svg[80:160], svg[160:]} {
+				b, _ := json.Marshal(ch)
+				_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":%s}\n\n", b)
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+			_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-5.4\",\"status\":\"completed\",\"usage\":{\"input_tokens\":30,\"output_tokens\":80,\"total_tokens\":110}}}\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(body, "confirm_channel") {
+			code := "AO-TEST01"
+			if idx := strings.Index(body, "AO-"); idx >= 0 {
+				end := idx + 3
+				for end < len(body) && ((body[end] >= 'A' && body[end] <= 'Z') || (body[end] >= '0' && body[end] <= '9')) {
+					end++
+				}
+				if end > idx+3 {
+					code = body[idx:end]
+				}
+			}
+			argsJSON, _ := json.Marshal(map[string]string{"code": code})
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model": "gpt-5.4", "status": "completed",
+				"output": []map[string]any{{"type": "function_call", "name": "confirm_channel", "arguments": string(argsJSON)}},
+				"usage":  map[string]any{"input_tokens": 30, "output_tokens": 15, "total_tokens": 45},
+			})
+			return
+		}
+		txt := "OK"
+		if strings.Contains(body, "糖果") || strings.Contains(body, "candies") {
+			txt = "答案是 21。"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "gpt-5.4", "status": "completed",
+			"output": []map[string]any{{"type": "message", "content": []map[string]any{{"type": "output_text", "text": txt}}}},
+			"usage":  map[string]any{"input_tokens": 30, "output_tokens": 15, "total_tokens": 45},
+		})
+	}))
+	defer mockUpstream.Close()
+	srv.eng.HTTPClient = mockUpstream.Client()
+
+	const script = `
+const { spawn } = require('child_process'), fs = require('fs'), path = require('path');
+const envErr = (m) => { console.log('ENV_UNAVAILABLE:' + m); process.exit(0); };
+if (typeof WebSocket !== 'function') envErr('Node < 22 lacks native WebSocket');
+const env = process.env;
+const args = ['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-extensions','--remote-debugging-port=0','--window-size=960,640','--user-data-dir='+env.E2E_PROFILE,'about:blank'];
+if (process.platform === 'linux') args.push('--no-sandbox','--disable-dev-shm-usage');
+let proc;
+try { proc = spawn(env.E2E_BROWSER, args, { stdio: ['ignore','ignore','pipe'], detached: process.platform !== 'win32' }); }
+catch (e) { envErr('spawn sync failed: ' + (e.code || e.message)); }
+if (proc.pid) fs.writeFileSync(env.E2E_PID_FILE, String(proc.pid));
+const kill = () => { try { process.platform !== 'win32' && proc.pid ? process.kill(-proc.pid, 'SIGKILL') : proc.kill('SIGKILL'); } catch {} };
+process.on('exit', kill);
+const snapDir = (dir) => {
+  const out = {};
+  const walk = (d) => { if (!fs.existsSync(d)) return; for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); e.isDirectory() ? walk(p) : (out[path.relative(dir, p)] = fs.readFileSync(p, 'base64')); } };
+  walk(dir); return JSON.stringify(out);
+};
+(async () => {
+  const wsBrowser = await new Promise((res) => {
+    let buf = ''; const t = setTimeout(() => res(''), 8000);
+    proc.on('error', (e) => { clearTimeout(t); res('ERR:' + (e.code || e.message)); });
+    proc.stderr.on('data', (d) => { buf += d; const m = buf.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/\S+)/); if (m) { clearTimeout(t); res(m[1]); } });
+  });
+  if (!wsBrowser || wsBrowser.startsWith('ERR:')) envErr('browser CDP unavailable (' + (wsBrowser || 'timeout') + ')');
+  const host = new URL(wsBrowser).host;
+  let pageWS = '';
+  for (let i = 0; i < 30 && !pageWS; i++) {
+    const list = await fetch('http://' + host + '/json/list').then(r => r.json()).catch(() => []);
+    pageWS = (list.find(x => x.type === 'page' && x.webSocketDebuggerUrl) || {}).webSocketDebuggerUrl || '';
+    if (!pageWS) await new Promise(r => setTimeout(r, 100));
+  }
+  if (!pageWS) throw new Error('no CDP page target');
+  const ws = new WebSocket(pageWS);
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+  let seq = 0; const pend = new Map(), errs = [];
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(String(ev.data));
+    if (m.id && pend.has(m.id)) { const p = pend.get(m.id); pend.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); }
+    else if (m.method === 'Runtime.exceptionThrown') errs.push('exception:' + JSON.stringify(m.params));
+    else if (m.method === 'Runtime.consoleAPICalled' && m.params?.type === 'error') errs.push('console:' + m.params.args.map(a => a.description || a.value).join(' '));
+  };
+  const cdp = (method, params = {}, ms = 15000) => new Promise((res, rej) => {
+    const id = ++seq, t = setTimeout(() => { pend.delete(id); rej(new Error('timeout:' + method)); }, ms);
+    pend.set(id, { res: v => { clearTimeout(t); res(v); }, rej: e => { clearTimeout(t); rej(e); } });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+  const ev = async (expr) => {
+    const r = await cdp('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error('eval:' + r.exceptionDetails.text);
+    return r.result.value;
+  };
+  const wait = async (expr, label) => {
+    for (let i = 0; i < 150; i++) { if (await ev('Boolean(' + expr + ')')) return; await new Promise(r => setTimeout(r, 100)); }
+    throw new Error('wait timeout: ' + label);
+  };
+  try { await cdp('Page.enable', {}, 5000); } catch { envErr('renderer unresponsive to Page.enable'); }
+  await cdp('Runtime.enable');
+  await cdp('Page.navigate', { url: env.E2E_BOOT_URL });
+  await wait("document.getElementById('mainView') && !document.getElementById('mainView').hidden && document.querySelectorAll('#groupTabs button').length === 3", 'workbench');
+  const fetches = await ev("(async()=>{let n=0,f=window.fetch;window.fetch=(...a)=>{n++;return f(...a);};try{const b=[...document.querySelectorAll('#groupTabs button')];b[1].click();b[2].click();b[0].click();await new Promise(r=>setTimeout(r,80));return n;}finally{window.fetch=f;}})()");
+  if (fetches !== 0) throw new Error('brand tab switch fired fetches=' + fetches);
+  const ov = await ev("(()=>{const c=document.getElementById('btnChooseAPIKey');if(c&&!c.closest('#authChoosePane').hidden)c.click();const u=document.getElementById('inpBaseURL'),k=document.getElementById('inpAPIKey');u.value=" + JSON.stringify(env.E2E_UPSTREAM + '/v1') + ";u.dispatchEvent(new Event('input',{bubbles:true}));k.value=" + JSON.stringify(env.E2E_SECRET) + ";k.dispatchEvent(new Event('input',{bubbles:true}));const f=document.querySelector('#authAPIKeyPane .auth-footer');return {footer:f.scrollWidth-f.clientWidth,page:document.documentElement.scrollWidth-document.documentElement.clientWidth};})()");
+  if (ov.footer > 1 || ov.page > 1) throw new Error('layout overflow=' + JSON.stringify(ov));
+  await ev("document.getElementById('btnSaveCfg').click()");
+  await wait("!document.body.classList.contains('is-busy') && !document.getElementById('btnSaveCfg').disabled", 'save');
+  let cfg = ''; for (let i = 0; i < 20 && !cfg; i++) { try { cfg = fs.readFileSync(env.E2E_CFG, 'utf8'); } catch {} if (!cfg) await new Promise(r => setTimeout(r, 50)); }
+  if (!cfg.includes(env.E2E_UPSTREAM + '/v1')) throw new Error('config.toml missing verbatim URL');
+  const hitsAfterSave = Number(await fetch(env.E2E_UPSTREAM + '/_hits').then(r => r.text()));
+  if (hitsAfterSave !== 0) throw new Error('Save must be offline, hits=' + hitsAfterSave);
+  const homeBeforeTest = snapDir(env.E2E_HOME);
+  await ev("document.getElementById('btnTestConn').click()");
+  await wait("document.getElementById('diagDialog').open && !document.getElementById('diagAuditWrap').hidden && !document.body.classList.contains('is-busy')", 'diag');
+  if (snapDir(env.E2E_HOME) !== homeBeforeTest) throw new Error('Test mutated files in codexHome');
+  await ev("document.getElementById('btnOpenAudit').click()");
+  await wait("document.getElementById('auditDialog').open", 'auditDialog');
+  await ev("(()=>{window.__m=0;window.__o=new MutationObserver(()=>window.__m++);window.__o.observe(document.getElementById('auditChecksList'),{childList:true,subtree:true,attributes:true});document.getElementById('btnRunAudit').click();})()");
+  await wait("!document.getElementById('btnRunAudit').disabled && !document.getElementById('btnAuditCopyAI').hidden && document.getElementById('auditChecksList').children.length===10 && Boolean(document.querySelector('#auditPelicanCanvas iframe'))", 'audit10');
+  const a = await ev("(()=>{window.__o?.disconnect();const fr=document.querySelector('#auditPelicanCanvas iframe'),sd=fr?.getAttribute('srcdoc')||'',it=[...document.querySelectorAll('#auditChecksList > *')];return {cls:document.getElementById('auditDiagArea').className,n:it.length,pass:it.filter(e=>/\\bis-pass\\b/.test(e.className)).length,fail:it.filter(e=>/\\bis-fail\\b/.test(e.className)).length,mut:window.__m,sb:fr?.getAttribute('sandbox'),svg:/<svg[\\s>]/i.test(sd),scr:/<script[\\s>]/i.test(sd),leak:document.body.innerText.includes(" + JSON.stringify(env.E2E_SECRET) + ")};})()");
+  if (!/is-(pass|warn)/.test(a.cls) || a.n !== 10 || a.pass < 9 || a.fail !== 0 || a.mut < 2 || a.sb !== '' || !a.svg || a.scr || a.leak) throw new Error('audit DOM check failed: ' + JSON.stringify(a));
+  if (snapDir(env.E2E_HOME) !== homeBeforeTest) throw new Error('Audit mutated files in codexHome');
+  await fetch(env.E2E_UPSTREAM + '/_set_en');
+  await cdp('Page.reload', { ignoreCache: true });
+  await wait("document.documentElement.getAttribute('data-ao-locale')==='en' && !document.getElementById('mainView').hidden", 'enReload');
+  const han = await ev("(document.body.innerText.match(/[\\u4e00-\\u9fff]+/)||[''])[0]");
+  if (han) throw new Error('EN GUI leaked Han: ' + han);
+  if (errs.length) throw new Error('browser errors: ' + errs.join('; '));
+  ws.close(); kill(); process.exit(0);
+})().catch((e) => { console.error(e.stack || e.message); kill(); process.exit(1); });
+`
+	pidFile := filepath.Join(t.TempDir(), "browser.pid")
+	profileDir := t.TempDir()
+	defer func() {
+		// Guaranteed process-tree teardown before t.TempDir() cleanup runs (handles Go context timeout / crashpad children).
+		if raw, err := os.ReadFile(pidFile); err == nil {
+			if pid := strings.TrimSpace(string(raw)); pid != "" {
+				if runtime.GOOS == "windows" {
+					_ = exec.Command("taskkill.exe", "/F", "/T", "/PID", pid).Run()
+				} else {
+					_ = exec.Command("kill", "-9", "-"+pid).Run()
+				}
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, nodeBin, "-e", script)
+	cmd.Env = append(os.Environ(),
+		"E2E_BROWSER="+browserBin,
+		"E2E_PROFILE="+profileDir,
+		"E2E_PID_FILE="+pidFile,
+		"E2E_BOOT_URL="+srv.URL(),
+		"E2E_UPSTREAM="+mockUpstream.URL,
+		"E2E_HOME="+codexHome,
+		"E2E_CFG="+filepath.Join(codexHome, "config.toml"),
+		"E2E_SECRET="+secret,
+	)
+	out, runErr := cmd.CombinedOutput()
+	outStr := strings.TrimSpace(string(out))
+	if runErr != nil {
+		t.Fatalf("browser E2E failed: %v\n%s", runErr, outStr)
+	}
+	if strings.HasPrefix(outStr, "ENV_UNAVAILABLE:") {
+		envFailOrSkip("%s", strings.TrimPrefix(outStr, "ENV_UNAVAILABLE:"))
+	}
+}
