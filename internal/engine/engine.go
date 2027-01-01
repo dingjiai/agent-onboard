@@ -70,6 +70,7 @@ type (
 	TestConfigResult        = netprobe.TestConfigResult
 	AuditModelOptions       = netprobe.AuditModelOptions
 	AuditReport             = netprobe.AuditReport
+	AuditProgressUpdate     = netprobe.AuditProgressUpdate
 	OfficialNetworkStatus   = netprobe.OfficialNetworkStatus
 	WorkspaceLaunchRequest  = launch.WorkspaceLaunchRequest
 )

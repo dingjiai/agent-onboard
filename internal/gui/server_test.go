@@ -3300,13 +3300,17 @@ func TestGUIAuditModelEndpoint(t *testing.T) {
 	defer mockUpstream.Close()
 	srv.eng.HTTPClient = mockUpstream.Client()
 
+	const testRunID = "audit-gui-sse-test-1"
 	goodPayload, _ := json.Marshal(map[string]any{
 		"target_id":        "codex-cli",
 		"base_url":         mockUpstream.URL + "/v1",
 		"api_key":          secret,
 		"model":            "gpt-5-mini",
 		"reasoning_effort": "high",
+		"run_id":           testRunID,
 	})
+	sseCh, _ := srv.hub.Subscribe()
+	defer srv.hub.Unsubscribe(sseCh)
 	type auditCallResult struct {
 		status int
 		body   string
@@ -3375,12 +3379,45 @@ func TestGUIAuditModelEndpoint(t *testing.T) {
 		t.Fatalf("ai_summary_text missing $API_KEY or leaked secret: %s", parsed.Report.AISummaryText)
 	}
 
-	// Verify SSE logHub history has zero plaintext secret.
+	// Verify SSE logHub history has zero plaintext secret and audit_progress events streamed 10 checks cleanly.
 	_, history := srv.hub.Subscribe()
 	for _, line := range history {
 		if strings.Contains(line, secret) {
 			t.Fatalf("SSE logHub leaked plaintext secret in line: %s", line)
 		}
+	}
+	var auditProgressCount int
+	var lastDoneChecks int
+	for {
+		select {
+		case evt := <-sseCh:
+			if evt.Event != "audit_progress" {
+				continue
+			}
+			rawEvt, _ := json.Marshal(evt.Data)
+			if strings.Contains(string(rawEvt), secret) {
+				t.Fatalf("audit_progress SSE leaked plaintext secret: %s", string(rawEvt))
+			}
+			upd, ok := evt.Data.(engine.AuditProgressUpdate)
+			if !ok {
+				t.Fatalf("unexpected audit_progress payload type %T", evt.Data)
+			}
+			if upd.RunID != testRunID {
+				t.Fatalf("unexpected audit_progress run_id=%q, want %q", upd.RunID, testRunID)
+			}
+			done := len(upd.CompletedChecks)
+			if done < lastDoneChecks {
+				t.Fatalf("audit_progress went backwards: %d -> %d", lastDoneChecks, done)
+			}
+			lastDoneChecks = done
+			auditProgressCount++
+		default:
+			goto doneDrainSSE
+		}
+	}
+doneDrainSSE:
+	if auditProgressCount != 5 || lastDoneChecks != 10 {
+		t.Fatalf("expected 5 monotonic audit_progress events reaching 10/10, got count=%d lastDone=%d", auditProgressCount, lastDoneChecks)
 	}
 
 	// Verify zero config files written in any agent home directory.

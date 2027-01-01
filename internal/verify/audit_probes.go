@@ -361,8 +361,15 @@ type probeEvalInput struct {
 	apiKey             string
 }
 
-func evaluateAuditFindings(rep *AuditReport, in probeEvalInput) {
-	findings := make([]AuditFinding, 0, 10)
+func effectiveInputTokens(total, builtinTools int) int {
+	if builtinTools > 0 && builtinTools < total {
+		return total - builtinTools
+	}
+	return total
+}
+
+func evalStep1Findings(rep *AuditReport) []AuditFinding {
+	findings := make([]AuditFinding, 0, 3)
 
 	// 1. Network handshake anomaly (non-reused cold connection)
 	hsTotal := rep.Handshake.DNSMs + rep.Handshake.TCPMs + rep.Handshake.TLSMs
@@ -379,8 +386,316 @@ func evaluateAuditFindings(rep *AuditReport, in probeEvalInput) {
 		})
 	}
 
+	// 2. 5x micro-concurrency throttling or serial queuing
+	c := rep.Concurrency
+	if c.RateLimited >= 1 || c.Succeeded < 4 {
+		findings = append(findings, AuditFinding{
+			ID:       "concurrency",
+			Severity: "error",
+			Title:    i18n.T("并发限流或连接不稳定", "Concurrency throttling or unstable upstream"),
+			Detail: i18n.Tf(
+				"5 路微并发仅成功 %d/5（触发 429/529 限流 %d 次），高并发下极易报错。",
+				"5x micro-concurrency succeeded %d/5 (%d rate-limited with 429/529); prone to failures under parallel Agent calls.",
+				c.Succeeded, c.RateLimited,
+			),
+		})
+	} else if c.MaxMs-c.MinMs >= 1500 && float64(c.MaxMs) >= 2.8*float64(max(int64(100), c.MinMs)) {
+		findings = append(findings, AuditFinding{
+			ID:       "concurrency",
+			Severity: "warn",
+			Title:    i18n.T("疑似单号池串行排队", "Suspected single-account serial queuing"),
+			Detail: i18n.Tf(
+				"5 路同构极短请求完成耗时跨度过大（%d ms ~ %d ms），疑似上游按单号串行排队转发。",
+				"5 identical short requests showed wide latency spread (%d ms ~ %d ms), suggesting serial single-slot queuing.",
+				c.MinMs, c.MaxMs,
+			),
+		})
+	}
+
+	// 3. Implicit system prompt injection / input token bloat (deducting confirmed built-in tool schema)
+	if effectiveBase := effectiveInputTokens(c.BaseInputTokens, c.BuiltinToolInputTokens); effectiveBase >= 150 {
+		findings = append(findings, AuditFinding{
+			ID:       "input_bloat",
+			Severity: "warn",
+			Title:    i18n.T("检测到隐式系统提示注入或输入 Token 膨胀", "Implicit prompt injection or input token bloat"),
+			Detail: i18n.Tf(
+				"极短无系统词请求（\"OK\"）账单输入高达 %d tokens，疑似中转站静默注入前缀或虚报输入计费。",
+				"Minimal prompt without system message billed %d input tokens, suggesting hidden prefix injection or input billing inflation.",
+				effectiveBase,
+			),
+		})
+	}
+	return findings
+}
+
+func evalModelEchoFinding(rep *AuditReport) []AuditFinding {
+	if strings.TrimSpace(rep.ReturnedModel) != "" && !modelsEchoMatch(rep.Model, rep.ReturnedModel) {
+		return []AuditFinding{{
+			ID:       "model_echo",
+			Severity: "warn",
+			Title:    i18n.T("响应回显模型与请求模型不一致", "Echoed response model differs from requested model"),
+			Detail: i18n.Tf(
+				"请求模型为 %s，但上游实际回显模型为 %s，疑似中转站重定向或替换为其他模型。",
+				"Requested %s, but upstream echoed %s; possible relay rerouting or model substitution.",
+				rep.Model, rep.ReturnedModel,
+			),
+		}}
+	}
+	return nil
+}
+
+func evalSystemToolFinding(rep *AuditReport, sysResp *parsedModelResponse, sysErr error, sysCode, apiKey string) []AuditFinding {
+	rep.SystemToolOK = false
+	if sysErr != nil || sysResp == nil {
+		msg := ""
+		if sysErr != nil {
+			msg = redact.ScrubLogText(redact.StripANSI(sysErr.Error()), apiKey)
+		}
+		return []AuditFinding{{
+			ID:       "system_tool",
+			Severity: "error",
+			Title:    i18n.T("原生工具调用协议异常", "Native tool-calling protocol error"),
+			Detail: i18n.Tf(
+				"带 tools 与系统指令的请求失败：%s",
+				"Request with native tools and system instructions failed: %s",
+				msg,
+			),
+		}}
+	}
+	if len(sysResp.ToolCalls) == 0 {
+		return []AuditFinding{{
+			ID:       "system_tool",
+			Severity: "error",
+			Title:    i18n.T("原生工具调用协议失效", "Native tool-calling protocol broken"),
+			Detail: i18n.T(
+				"模型未返回原生 Tool Call 结构，Agent 读写文件与执行命令将无法正常工作。",
+				"Model did not emit a native tool call; Agent file edits and command execution will fail.",
+			),
+		}}
+	}
+	for _, tc := range sysResp.ToolCalls {
+		if tc.Name != auditToolName {
+			continue
+		}
+		if raw, ok := tc.Arguments["code"]; ok && strings.EqualFold(strings.TrimSpace(fmt.Sprint(raw)), sysCode) {
+			rep.SystemToolOK = true
+			return nil
+		}
+		if strings.Contains(strings.ToUpper(tc.RawArgs), sysCode) {
+			rep.SystemToolOK = true
+			return nil
+		}
+	}
+	return []AuditFinding{{
+		ID:       "system_tool",
+		Severity: "error",
+		Title:    i18n.T("System Prompt 疑似被剥离或覆写", "System prompt likely stripped or overridden"),
+		Detail: i18n.T(
+			"模型触发了工具调用，但未能从系统指令中读取动态暗语，疑似中转站丢弃或篡改了系统提示词。",
+			"Model invoked the tool but failed to echo the secret token from system instructions, suggesting system prompt stripping/overwriting.",
+		),
+	}}
+}
+
+func evalVisionFinding(rep *AuditReport, visResp *parsedModelResponse, visErr error, visCode, apiKey string) []AuditFinding {
+	rep.VisionOK = false
+	if visErr != nil || visResp == nil {
+		msg := ""
+		if visErr != nil {
+			msg = redact.ScrubLogText(redact.StripANSI(visErr.Error()), apiKey)
+		}
+		return []AuditFinding{{
+			ID:       "vision",
+			Severity: "warn",
+			Title:    i18n.T("原生多模态看图不可用", "Native vision (image input) unavailable"),
+			Detail: i18n.Tf(
+				"发送内联 PNG 图片探针失败（%s），可能不支持多模态或中转站剥离了图片块。",
+				"Inline PNG vision probe failed (%s); multimodal input may be unsupported or stripped by relay.",
+				msg,
+			),
+		}}
+	}
+	if matchVisionCode(visResp.ReplyText, visCode) {
+		rep.VisionOK = true
+		return nil
+	}
+	return []AuditFinding{{
+		ID:       "vision",
+		Severity: "warn",
+		Title:    i18n.T("多模态识图未通过", "Vision image recognition failed"),
+		Detail: i18n.T(
+			"模型未能正确读出内联 PNG 中的 4 位高对比度字符，疑似图片被忽略、降级为纯文本路由或视觉能力残缺。",
+			"Model failed to read the 4 high-contrast characters from the inline PNG; image payload may be ignored or routed to a text-only backend.",
+		),
+	}}
+}
+
+func evalPelicanFindings(rep *AuditReport, pelResp *parsedModelResponse, pelErr error, apiKey string) []AuditFinding {
+	if pelErr != nil || pelResp == nil {
+		msg := ""
+		if pelErr != nil {
+			msg = redact.ScrubLogText(redact.StripANSI(pelErr.Error()), apiKey)
+		}
+		return []AuditFinding{{
+			ID:       "pelican_svg",
+			Severity: "warn",
+			Title:    i18n.T("动态鹈鹕 SVG 探针请求失败", "Animated Pelican SVG probe failed"),
+			Detail: i18n.Tf(
+				"SVG 流式探针未能完成：%s",
+				"Streaming SVG probe did not complete: %s",
+				msg,
+			),
+		}}
+	}
+	findings := make([]AuditFinding, 0, 3)
+	st := rep.Stream
+	if !st.UsedStream {
+		findings = append(findings, AuditFinding{
+			ID:       "streaming",
+			Severity: "warn",
+			Title:    i18n.T("不支持原生 SSE 流式输出", "Native SSE streaming unavailable"),
+			Detail: i18n.T(
+				"上游拒绝流式或强制回退为一次性 JSON 响应，交互等待体验较差。",
+				"Upstream rejected streaming or forced buffered JSON output, causing poor interactive responsiveness.",
+			),
+		})
+	} else if st.ActualChars >= 300 && st.ContentChunks <= 2 {
+		findings = append(findings, AuditFinding{
+			ID:       "streaming",
+			Severity: "warn",
+			Title:    i18n.T("检测到伪流式缓冲转发", "Buffered pseudo-streaming detected"),
+			Detail: i18n.Tf(
+				"共输出 %d 字符却仅收到 %d 个有效内容分块，疑似中转站攒完结果后整段一次性吐出。",
+				"Received %d chars across only %d content chunks, suggesting relay-side full-response buffering.",
+				st.ActualChars, st.ContentChunks,
+			),
+		})
+	} else if st.MaxStallMs >= 8000 {
+		findings = append(findings, AuditFinding{
+			ID:       "streaming",
+			Severity: "warn",
+			Title:    i18n.T("流式生成中途长停顿", "Long mid-stream stall detected"),
+			Detail: i18n.Tf(
+				"流式输出期间相邻分块最大停顿达 %d ms，可能存在上游队列阻塞或网络断流。",
+				"Maximum inter-chunk stall reached %d ms during streaming, indicating upstream congestion or drops.",
+				st.MaxStallMs,
+			),
+		})
+	}
+
+	// Speed & billing inflation check
+	slowSpeed := (st.TokensPerSec > 0 && st.TokensPerSec < 15) ||
+		(st.TokensPerSec == 0 && st.CharsPerSec > 0 && st.CharsPerSec < 45)
+	slowTTFT := !st.HasThinking && st.TrueTTFTMs >= 15000
+	if slowSpeed || slowTTFT {
+		findings = append(findings, AuditFinding{
+			ID:       "billing_speed",
+			Severity: "warn",
+			Title:    i18n.T("生成速度偏慢或首字等待过长", "Slow generation speed or high TTFT"),
+			Detail: i18n.Tf(
+				"首字耗时 %d ms，实测 %.1f 字符/秒（账单 %.1f t/s），可能处于严重拥堵或限速状态。",
+				"TTFT %d ms, observed %.1f chars/s (billed %.1f tok/s); endpoint may be congested or throttled.",
+				st.TrueTTFTMs, st.CharsPerSec, st.TokensPerSec,
+			),
+		})
+	} else if st.ReasoningTokens == 0 && !st.HasThinking && !st.Truncated && st.OutputTokens >= 300 {
+		estTokens := max(1.0, float64(st.ActualChars)/3.5)
+		if float64(st.OutputTokens)/estTokens >= 3.0 {
+			findings = append(findings, AuditFinding{
+				ID:       "billing_speed",
+				Severity: "warn",
+				Title:    i18n.T("疑似账单输出 Token 虚标", "Suspected output token billing inflation"),
+				Detail: i18n.Tf(
+					"本地仅收到 %d 字符且未观察到思考块，但账单计费高达 %d output tokens（偏离正常比例 ≥3×）。",
+					"Received only %d chars without thinking blocks, yet billed %d output tokens (>=3x normal ratio).",
+					st.ActualChars, st.OutputTokens,
+				),
+			})
+		}
+	}
+
+	if !rep.PelicanValid {
+		detail := i18n.T("模型未输出完整闭合的 <svg>...</svg> 标签，无法渲染画布。", "Model did not output a complete closed <svg>...</svg> block.")
+		if st.Truncated {
+			detail = i18n.T("SVG 输出超出 Token 上限被截断，未能闭合 </svg> 标签。", "SVG output was truncated at the token limit before closing </svg>.")
+		}
+		findings = append(findings, AuditFinding{
+			ID:       "pelican_svg",
+			Severity: "warn",
+			Title:    i18n.T("未生成有效的鹈鹕 SVG 代码", "No valid Pelican SVG generated"),
+			Detail:   detail,
+		})
+	}
+	return findings
+}
+
+func evalCandyFinding(rep *AuditReport, candyResp *parsedModelResponse, candyErr error, apiKey string) []AuditFinding {
+	rep.Candy = AuditCandyResult{}
+	if candyResp != nil {
+		rep.Candy.LatencyMs = candyResp.LatencyMs
+		rep.Candy.OutputTokens = candyResp.Usage.OutputTokens
+		rep.Candy.ReasoningTokens = candyResp.Usage.ReasoningTokens
+	}
+	if candyErr != nil || candyResp == nil {
+		msg := ""
+		if candyErr != nil {
+			msg = redact.ScrubLogText(redact.StripANSI(candyErr.Error()), apiKey)
+		}
+		return []AuditFinding{{
+			ID:       "candy",
+			Severity: "warn",
+			Title:    i18n.T("糖果逻辑题请求失败", "Candy logic probe failed"),
+			Detail: i18n.Tf(
+				"逻辑推理探针未能完成：%s",
+				"Logic reasoning probe did not complete: %s",
+				msg,
+			),
+		}}
+	}
+	cleanCandy := redact.ScrubLogText(redact.StripANSI(candyResp.ReplyText), apiKey)
+	rep.Candy.AnswerExcerpt = summarizeCandyAnswer(cleanCandy)
+	if candyAnswerIs21(cleanCandy) {
+		rep.Candy.Passed = true
+		return nil
+	}
+	detail := i18n.Tf(
+		"最终结论不是正确答案 %s，可能存在模型推理能力不足或被路由至降智模型。",
+		"Final answer did not match expected %s; model reasoning may be weak or routed to a downgraded model.",
+		auditCandyExpected,
+	)
+	if candyResp.Truncated {
+		detail = i18n.T(
+			"推理输出在给出最终答案前被 Token 上限截断。",
+			"Reasoning output was truncated at the token limit before producing a final answer.",
+		)
+	} else if rep.Candy.AnswerExcerpt != "" {
+		detail += " " + i18n.Tf("模型摘录：%s", "Excerpt: %s", rep.Candy.AnswerExcerpt)
+	}
+	return []AuditFinding{{
+		ID:       "candy",
+		Severity: "warn",
+		Title:    i18n.T("糖果逻辑题未答对（正确答案 21）", "Candy logic puzzle incorrect (expected 21)"),
+		Detail:   detail,
+	}}
+}
+
+func evaluateAuditFindings(rep *AuditReport, in probeEvalInput) {
 	// Short-circuit path: Step 1 confirmed auth failure or quota exhaustion on all probes.
 	if in.shortCircuitReason != "" {
+		findings := make([]AuditFinding, 0, 2)
+		hsTotal := rep.Handshake.DNSMs + rep.Handshake.TCPMs + rep.Handshake.TLSMs
+		if !rep.Handshake.Reused && (hsTotal >= 1000 || rep.Handshake.TLSMs >= 800) {
+			findings = append(findings, AuditFinding{
+				ID:       "handshake",
+				Severity: "warn",
+				Title:    i18n.T("建连握手耗时偏高", "High network handshake latency"),
+				Detail: i18n.Tf(
+					"冷连接握手合计 %d ms（DNS %d / TCP %d / TLS %d ms），可能存在多层反代绕路或线路抖动。",
+					"Cold handshake took %d ms (DNS %d / TCP %d / TLS %d ms); possible multi-hop relay routing or network jitter.",
+					hsTotal, rep.Handshake.DNSMs, rep.Handshake.TCPMs, rep.Handshake.TLSMs,
+				),
+			})
+		}
 		rep.SystemToolOK = false
 		rep.VisionOK = false
 		rep.Candy = AuditCandyResult{}
@@ -427,297 +742,13 @@ func evaluateAuditFindings(rep *AuditReport, in probeEvalInput) {
 		return
 	}
 
-	// 2. 5x micro-concurrency throttling or serial queuing
-	c := rep.Concurrency
-	if c.RateLimited >= 1 || c.Succeeded < 4 {
-		findings = append(findings, AuditFinding{
-			ID:       "concurrency",
-			Severity: "error",
-			Title:    i18n.T("并发限流或连接不稳定", "Concurrency throttling or unstable upstream"),
-			Detail: i18n.Tf(
-				"5 路微并发仅成功 %d/5（触发 429/529 限流 %d 次），高并发下极易报错。",
-				"5x micro-concurrency succeeded %d/5 (%d rate-limited with 429/529); prone to failures under parallel Agent calls.",
-				c.Succeeded, c.RateLimited,
-			),
-		})
-	} else if c.MaxMs-c.MinMs >= 1500 && float64(c.MaxMs) >= 2.8*float64(max(int64(100), c.MinMs)) {
-		findings = append(findings, AuditFinding{
-			ID:       "concurrency",
-			Severity: "warn",
-			Title:    i18n.T("疑似单号池串行排队", "Suspected single-account serial queuing"),
-			Detail: i18n.Tf(
-				"5 路同构极短请求完成耗时跨度过大（%d ms ~ %d ms），疑似上游按单号串行排队转发。",
-				"5 identical short requests showed wide latency spread (%d ms ~ %d ms), suggesting serial single-slot queuing.",
-				c.MinMs, c.MaxMs,
-			),
-		})
-	}
-
-	// 3. Implicit system prompt injection / input token bloat
-	if c.BaseInputTokens >= 150 {
-		findings = append(findings, AuditFinding{
-			ID:       "input_bloat",
-			Severity: "warn",
-			Title:    i18n.T("检测到隐式系统提示注入或输入 Token 膨胀", "Implicit prompt injection or input token bloat"),
-			Detail: i18n.Tf(
-				"极短无系统词请求（\"OK\"）账单输入高达 %d tokens，疑似中转站静默注入前缀或虚报输入计费。",
-				"Minimal prompt without system message billed %d input tokens, suggesting hidden prefix injection or input billing inflation.",
-				c.BaseInputTokens,
-			),
-		})
-	}
-
-	// 3b. Returned model echo drift check (zero extra request cost)
-	if strings.TrimSpace(rep.ReturnedModel) != "" && !modelsEchoMatch(rep.Model, rep.ReturnedModel) {
-		findings = append(findings, AuditFinding{
-			ID:       "model_echo",
-			Severity: "warn",
-			Title:    i18n.T("响应回显模型与请求模型不一致", "Echoed response model differs from requested model"),
-			Detail: i18n.Tf(
-				"请求模型为 %s，但上游实际回显模型为 %s，疑似中转站重定向或替换为其他模型。",
-				"Requested %s, but upstream echoed %s; possible relay rerouting or model substitution.",
-				rep.Model, rep.ReturnedModel,
-			),
-		})
-	}
-
-	// 4. System Prompt + Native Tool Calling protocol integrity
-	rep.SystemToolOK = false
-	if in.sysToolErr != nil || in.sysToolResp == nil {
-		msg := ""
-		if in.sysToolErr != nil {
-			msg = redact.ScrubLogText(redact.StripANSI(in.sysToolErr.Error()), in.apiKey)
-		}
-		findings = append(findings, AuditFinding{
-			ID:       "system_tool",
-			Severity: "error",
-			Title:    i18n.T("原生工具调用协议异常", "Native tool-calling protocol error"),
-			Detail: i18n.Tf(
-				"带 tools 与系统指令的请求失败：%s",
-				"Request with native tools and system instructions failed: %s",
-				msg,
-			),
-		})
-	} else if len(in.sysToolResp.ToolCalls) == 0 {
-		findings = append(findings, AuditFinding{
-			ID:       "system_tool",
-			Severity: "error",
-			Title:    i18n.T("原生工具调用协议失效", "Native tool-calling protocol broken"),
-			Detail: i18n.T(
-				"模型未返回原生 Tool Call 结构，Agent 读写文件与执行命令将无法正常工作。",
-				"Model did not emit a native tool call; Agent file edits and command execution will fail.",
-			),
-		})
-	} else {
-		matchedCode := false
-		for _, tc := range in.sysToolResp.ToolCalls {
-			if tc.Name != auditToolName {
-				continue
-			}
-			if raw, ok := tc.Arguments["code"]; ok {
-				if strings.EqualFold(strings.TrimSpace(fmt.Sprint(raw)), in.sysToolCode) {
-					matchedCode = true
-					break
-				}
-			}
-			if strings.Contains(strings.ToUpper(tc.RawArgs), in.sysToolCode) {
-				matchedCode = true
-				break
-			}
-		}
-		if matchedCode {
-			rep.SystemToolOK = true
-		} else {
-			findings = append(findings, AuditFinding{
-				ID:       "system_tool",
-				Severity: "error",
-				Title:    i18n.T("System Prompt 疑似被剥离或覆写", "System prompt likely stripped or overridden"),
-				Detail: i18n.T(
-					"模型触发了工具调用，但未能从系统指令中读取动态暗语，疑似中转站丢弃或篡改了系统提示词。",
-					"Model invoked the tool but failed to echo the secret token from system instructions, suggesting system prompt stripping/overwriting.",
-				),
-			})
-		}
-	}
-
-	// 5. Native Vision (in-memory PNG) probe
-	rep.VisionOK = false
-	if in.visionErr != nil || in.visionResp == nil {
-		msg := ""
-		if in.visionErr != nil {
-			msg = redact.ScrubLogText(redact.StripANSI(in.visionErr.Error()), in.apiKey)
-		}
-		findings = append(findings, AuditFinding{
-			ID:       "vision",
-			Severity: "warn",
-			Title:    i18n.T("原生多模态看图不可用", "Native vision (image input) unavailable"),
-			Detail: i18n.Tf(
-				"发送内联 PNG 图片探针失败（%s），可能不支持多模态或中转站剥离了图片块。",
-				"Inline PNG vision probe failed (%s); multimodal input may be unsupported or stripped by relay.",
-				msg,
-			),
-		})
-	} else if matchVisionCode(in.visionResp.ReplyText, in.visionCode) {
-		rep.VisionOK = true
-	} else {
-		findings = append(findings, AuditFinding{
-			ID:       "vision",
-			Severity: "warn",
-			Title:    i18n.T("多模态识图未通过", "Vision image recognition failed"),
-			Detail: i18n.T(
-				"模型未能正确读出内联 PNG 中的 4 位高对比度字符，疑似图片被忽略、降级为纯文本路由或视觉能力残缺。",
-				"Model failed to read the 4 high-contrast characters from the inline PNG; image payload may be ignored or routed to a text-only backend.",
-			),
-		})
-	}
-
-	// 6 & 7. Streaming integrity, speed/billing & Pelican SVG validity
-	if in.pelicanErr != nil || in.pelicanResp == nil {
-		msg := ""
-		if in.pelicanErr != nil {
-			msg = redact.ScrubLogText(redact.StripANSI(in.pelicanErr.Error()), in.apiKey)
-		}
-		findings = append(findings, AuditFinding{
-			ID:       "pelican_svg",
-			Severity: "warn",
-			Title:    i18n.T("动态鹈鹕 SVG 探针请求失败", "Animated Pelican SVG probe failed"),
-			Detail: i18n.Tf(
-				"SVG 流式探针未能完成：%s",
-				"Streaming SVG probe did not complete: %s",
-				msg,
-			),
-		})
-	} else {
-		st := rep.Stream
-		if !st.UsedStream {
-			findings = append(findings, AuditFinding{
-				ID:       "streaming",
-				Severity: "warn",
-				Title:    i18n.T("不支持原生 SSE 流式输出", "Native SSE streaming unavailable"),
-				Detail: i18n.T(
-					"上游拒绝流式或强制回退为一次性 JSON 响应，交互等待体验较差。",
-					"Upstream rejected streaming or forced buffered JSON output, causing poor interactive responsiveness.",
-				),
-			})
-		} else if st.ActualChars >= 300 && st.ContentChunks <= 2 {
-			findings = append(findings, AuditFinding{
-				ID:       "streaming",
-				Severity: "warn",
-				Title:    i18n.T("检测到伪流式缓冲转发", "Buffered pseudo-streaming detected"),
-				Detail: i18n.Tf(
-					"共输出 %d 字符却仅收到 %d 个有效内容分块，疑似中转站攒完结果后整段一次性吐出。",
-					"Received %d chars across only %d content chunks, suggesting relay-side full-response buffering.",
-					st.ActualChars, st.ContentChunks,
-				),
-			})
-		} else if st.MaxStallMs >= 8000 {
-			findings = append(findings, AuditFinding{
-				ID:       "streaming",
-				Severity: "warn",
-				Title:    i18n.T("流式生成中途长停顿", "Long mid-stream stall detected"),
-				Detail: i18n.Tf(
-					"流式输出期间相邻分块最大停顿达 %d ms，可能存在上游队列阻塞或网络断流。",
-					"Maximum inter-chunk stall reached %d ms during streaming, indicating upstream congestion or drops.",
-					st.MaxStallMs,
-				),
-			})
-		}
-
-		// Speed & billing inflation check
-		slowSpeed := (st.TokensPerSec > 0 && st.TokensPerSec < 15) ||
-			(st.TokensPerSec == 0 && st.CharsPerSec > 0 && st.CharsPerSec < 45)
-		slowTTFT := !st.HasThinking && st.TrueTTFTMs >= 15000
-		if slowSpeed || slowTTFT {
-			findings = append(findings, AuditFinding{
-				ID:       "billing_speed",
-				Severity: "warn",
-				Title:    i18n.T("生成速度偏慢或首字等待过长", "Slow generation speed or high TTFT"),
-				Detail: i18n.Tf(
-					"首字耗时 %d ms，实测 %.1f 字符/秒（账单 %.1f t/s），可能处于严重拥堵或限速状态。",
-					"TTFT %d ms, observed %.1f chars/s (billed %.1f tok/s); endpoint may be congested or throttled.",
-					st.TrueTTFTMs, st.CharsPerSec, st.TokensPerSec,
-				),
-			})
-		} else if st.ReasoningTokens == 0 && !st.HasThinking && !st.Truncated && st.OutputTokens >= 300 {
-			estTokens := max(1.0, float64(st.ActualChars)/3.5)
-			if float64(st.OutputTokens)/estTokens >= 3.0 {
-				findings = append(findings, AuditFinding{
-					ID:       "billing_speed",
-					Severity: "warn",
-					Title:    i18n.T("疑似账单输出 Token 虚标", "Suspected output token billing inflation"),
-					Detail: i18n.Tf(
-						"本地仅收到 %d 字符且未观察到思考块，但账单计费高达 %d output tokens（偏离正常比例 ≥3×）。",
-						"Received only %d chars without thinking blocks, yet billed %d output tokens (>=3x normal ratio).",
-						st.ActualChars, st.OutputTokens,
-					),
-				})
-			}
-		}
-
-		if !rep.PelicanValid {
-			detail := i18n.T("模型未输出完整闭合的 <svg>...</svg> 标签，无法渲染画布。", "Model did not output a complete closed <svg>...</svg> block.")
-			if st.Truncated {
-				detail = i18n.T("SVG 输出超出 Token 上限被截断，未能闭合 </svg> 标签。", "SVG output was truncated at the token limit before closing </svg>.")
-			}
-			findings = append(findings, AuditFinding{
-				ID:       "pelican_svg",
-				Severity: "warn",
-				Title:    i18n.T("未生成有效的鹈鹕 SVG 代码", "No valid Pelican SVG generated"),
-				Detail:   detail,
-			})
-		}
-	}
-
-	// 8. Candy logic puzzle (classic answer: 21) anti-downgrade reasoning probe
-	rep.Candy = AuditCandyResult{}
-	if in.candyResp != nil {
-		rep.Candy.LatencyMs = in.candyResp.LatencyMs
-		rep.Candy.OutputTokens = in.candyResp.Usage.OutputTokens
-		rep.Candy.ReasoningTokens = in.candyResp.Usage.ReasoningTokens
-	}
-	if in.candyErr != nil || in.candyResp == nil {
-		msg := ""
-		if in.candyErr != nil {
-			msg = redact.ScrubLogText(redact.StripANSI(in.candyErr.Error()), in.apiKey)
-		}
-		findings = append(findings, AuditFinding{
-			ID:       "candy",
-			Severity: "warn",
-			Title:    i18n.T("糖果逻辑题请求失败", "Candy logic probe failed"),
-			Detail: i18n.Tf(
-				"逻辑推理探针未能完成：%s",
-				"Logic reasoning probe did not complete: %s",
-				msg,
-			),
-		})
-	} else {
-		cleanCandy := redact.ScrubLogText(redact.StripANSI(in.candyResp.ReplyText), in.apiKey)
-		rep.Candy.AnswerExcerpt = summarizeCandyAnswer(cleanCandy)
-		if candyAnswerIs21(cleanCandy) {
-			rep.Candy.Passed = true
-		} else {
-			detail := i18n.Tf(
-				"最终结论不是正确答案 %s，可能存在模型推理能力不足或被路由至降智模型。",
-				"Final answer did not match expected %s; model reasoning may be weak or routed to a downgraded model.",
-				auditCandyExpected,
-			)
-			if in.candyResp.Truncated {
-				detail = i18n.T(
-					"推理输出在给出最终答案前被 Token 上限截断。",
-					"Reasoning output was truncated at the token limit before producing a final answer.",
-				)
-			} else if rep.Candy.AnswerExcerpt != "" {
-				detail += " " + i18n.Tf("模型摘录：%s", "Excerpt: %s", rep.Candy.AnswerExcerpt)
-			}
-			findings = append(findings, AuditFinding{
-				ID:       "candy",
-				Severity: "warn",
-				Title:    i18n.T("糖果逻辑题未答对（正确答案 21）", "Candy logic puzzle incorrect (expected 21)"),
-				Detail:   detail,
-			})
-		}
-	}
-
+	findings := make([]AuditFinding, 0, 10)
+	findings = append(findings, evalStep1Findings(rep)...)
+	findings = append(findings, evalModelEchoFinding(rep)...)
+	findings = append(findings, evalSystemToolFinding(rep, in.sysToolResp, in.sysToolErr, in.sysToolCode, in.apiKey)...)
+	findings = append(findings, evalVisionFinding(rep, in.visionResp, in.visionErr, in.visionCode, in.apiKey)...)
+	findings = append(findings, evalPelicanFindings(rep, in.pelicanResp, in.pelicanErr, in.apiKey)...)
+	findings = append(findings, evalCandyFinding(rep, in.candyResp, in.candyErr, in.apiKey)...)
 	rep.Findings = findings
 	rep.AllPassed = len(findings) == 0
 	rep.AISummaryText = buildAISummaryText(rep, in.pelicanCurl, in.apiKey)
@@ -778,11 +809,21 @@ func buildAISummaryText(rep *AuditReport, pelicanCurl, apiKey string) string {
 		"Network Handshake: DNS %d ms / TCP %d ms / TLS %d ms (reused=%t)",
 		rep.Handshake.DNSMs, rep.Handshake.TCPMs, rep.Handshake.TLSMs, rep.Handshake.Reused,
 	))
+	inputNote := fmt.Sprintf("%d", rep.Concurrency.BaseInputTokens)
+	if rep.Concurrency.BuiltinToolInputTokens > 0 && rep.Concurrency.BuiltinToolInputTokens < rep.Concurrency.BaseInputTokens {
+		inputNote = i18n.Tf(
+			"%d（正文 %d + 内置工具 %d）",
+			"%d (prompt %d + builtin_tools %d)",
+			rep.Concurrency.BaseInputTokens,
+			rep.Concurrency.BaseInputTokens-rep.Concurrency.BuiltinToolInputTokens,
+			rep.Concurrency.BuiltinToolInputTokens,
+		)
+	}
 	fmt.Fprintf(&b, "%s\n", i18n.Tf(
-		"5 路微并发：成功 %d/%d，429/529=%d，各路耗时=%s，极短输入计费=%d tokens",
-		"5x Concurrency: %d/%d ok, 429/529=%d, latencies=%s, base_input_tokens=%d",
+		"5 路微并发：成功 %d/%d，429/529=%d，各路耗时=%s，极短输入计费=%s tokens",
+		"5x Concurrency: %d/%d ok, 429/529=%d, latencies=%s, base_input_tokens=%s",
 		rep.Concurrency.Succeeded, rep.Concurrency.Total, rep.Concurrency.RateLimited,
-		formatLatencies(rep.Concurrency.LatenciesMs), rep.Concurrency.BaseInputTokens,
+		formatLatencies(rep.Concurrency.LatenciesMs), inputNote,
 	))
 	fmt.Fprintf(&b, "%s\n", i18n.Tf(
 		"Agent 协议：System+Tool=%s | 原生 Vision(PNG)=%s",
@@ -823,7 +864,7 @@ func buildAISummaryText(rep *AuditReport, pelicanCurl, apiKey string) string {
 		))
 	}
 	if len(rep.Findings) == 0 {
-		fmt.Fprintf(&b, "%s\n", i18n.T("异常项（0）：无，全部 9 项体检均通过。", "Anomalies (0): None — all 9 checks passed."))
+		fmt.Fprintf(&b, "%s\n", i18n.T("异常项（0）：无，10 项体检均未发现异常。", "Anomalies (0): None — 10 checks completed with no issues."))
 	} else {
 		fmt.Fprintf(&b, "%s\n", i18n.Tf("异常项（%d）：", "Anomalies (%d):", len(rep.Findings)))
 		for _, f := range rep.Findings {

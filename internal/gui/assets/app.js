@@ -58,6 +58,8 @@
     diagTesting: false,
     activeInstallBtn: '',
     auditRunning: false,
+    auditRunID: '',
+    auditDone: 0,
     auditDiagCtx: null,
     auditZoomMax: false,
     auditAppOrigSize: null,
@@ -377,10 +379,6 @@
       const dl = $('diagLiveLog');
       dl.textContent = dl.textContent ? `${dl.textContent}\n${line}` : line;
       dl.scrollTop = dl.scrollHeight;
-    }
-    if (state.auditRunning && $('auditDialog')?.open) {
-      const clean = String(line).replace(/^[•\s]+/, '').trim();
-      if (clean && /\[[0-9]+\/[0-9]+\]/.test(clean)) $('auditDiagSub').textContent = clean;
     }
     if (state.activeInstallBtn) {
       const clean = String(line).replace(/^[•\s]+/, '').trim();
@@ -2192,7 +2190,7 @@
     const clean = sanitizePelicanSVG(svgMarkup);
     if (!clean) {
       $('auditPelicanCanvas').replaceChildren(mkEl('span', 'muted-xs', t('audit.pelicanInvalid')));
-      return;
+      return false;
     }
     const iframe = document.createElement('iframe');
     iframe.className = 'pelican-frame';
@@ -2200,6 +2198,7 @@
     iframe.setAttribute('referrerpolicy', 'no-referrer');
     iframe.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;"><style>html,body{margin:0;width:100%;height:100%;display:grid;place-items:center;overflow:hidden;background:#fff}svg{max-width:100%;max-height:100%;display:block}</style></head><body>${clean}</body></html>`;
     $('auditPelicanCanvas').replaceChildren(iframe);
+    return true;
   };
 
   const AUDIT_CHECKS = [
@@ -2212,6 +2211,7 @@
     { id: 'streaming', nameKey: 'audit.chkStreamName', descKey: 'audit.chkStreamDesc' },
     { id: 'billing_speed', nameKey: 'audit.chkSpeedName', descKey: 'audit.chkSpeedDesc' },
     { id: 'candy', nameKey: 'audit.chkCandyName', descKey: 'audit.chkCandyDesc' },
+    { id: 'pelican_svg', nameKey: 'audit.chkPelicanName', descKey: 'audit.chkPelicanDesc' },
   ];
 
   const formatEffortLabel = (raw) => {
@@ -2221,8 +2221,9 @@
     return v.charAt(0).toUpperCase() + v.slice(1);
   };
 
-  const evalAuditCheckItem = (chk, rep, byId) => {
+  const evalAuditCheckItem = (chk, rep, byId, pelicanRendered = true) => {
     const skipped = Array.isArray(rep.skipped_probes) && rep.skipped_probes.length > 0;
+    const pelicanProbeFailed = Boolean(byId.pelican_svg && !rep.stream?.used_stream && !rep.stream?.latency_ms);
     const fmtFinding = (f) => (f.title && f.detail ? `${f.title}：${f.detail}` : (f.detail || f.title || ''));
     const statusFromFinding = (f) => (f.severity === 'error' ? 'fail' : 'warn');
     switch (chk.id) {
@@ -2245,6 +2246,13 @@
         const f = byId.input_bloat;
         if (f) return { status: statusFromFinding(f), detail: fmtFinding(f) };
         const toks = rep.concurrency?.base_input_tokens || 0;
+        const builtinTools = rep.concurrency?.builtin_tool_input_tokens || 0;
+        if (builtinTools > 0 && builtinTools < toks) {
+          return {
+            status: 'pass',
+            detail: t('audit.chkInputOkWithTools', { prompt: toks - builtinTools, tools: builtinTools, total: toks }),
+          };
+        }
         return { status: 'pass', detail: toks > 0 ? t('audit.chkInputOk', { tokens: toks }) : t('audit.chkInputOkNoUsage') };
       }
       case 'model_echo': {
@@ -2268,22 +2276,17 @@
       }
       case 'streaming': {
         if (skipped) return { status: 'skip', detail: t('audit.chkSkippedDetail') };
+        if (pelicanProbeFailed) return { status: 'skip', detail: t('audit.chkPelicanDepSkipped') };
         const f = byId.streaming;
         if (f) return { status: statusFromFinding(f), detail: fmtFinding(f) };
-        if (byId.pelican_svg && !rep.stream?.used_stream) return { status: statusFromFinding(byId.pelican_svg), detail: fmtFinding(byId.pelican_svg) };
         const st = rep.stream || {};
         return { status: 'pass', detail: t('audit.chkStreamOk', { chunks: st.content_chunks || 0, stall: st.max_stall_ms || 0 }) };
       }
       case 'billing_speed': {
         if (skipped) return { status: 'skip', detail: t('audit.chkSkippedDetail') };
-        if (!byId.streaming && !rep.stream?.used_stream && byId.pelican_svg) {
-          return { status: 'skip', detail: t(chk.descKey) };
-        }
-        const hits = [byId.billing_speed, byId.pelican_svg].filter(Boolean);
-        if (hits.length) {
-          const status = hits.some((h) => statusFromFinding(h) === 'fail') ? 'fail' : 'warn';
-          return { status, detail: hits.map(fmtFinding).join(' / ') };
-        }
+        if (pelicanProbeFailed) return { status: 'skip', detail: t('audit.chkPelicanDepSkipped') };
+        const f = byId.billing_speed;
+        if (f) return { status: statusFromFinding(f), detail: fmtFinding(f) };
         const st = rep.stream || {};
         if ((st.reasoning_tokens || 0) > 0) {
           return {
@@ -2310,12 +2313,25 @@
         const excerpt = c.answer_excerpt ? t('audit.chkCandyExcerpt', { text: c.answer_excerpt }) : '';
         return { status: 'pass', detail: base + excerpt };
       }
+      case 'pelican_svg': {
+        if (skipped) return { status: 'skip', detail: t('audit.chkSkippedDetail') };
+        const f = byId.pelican_svg;
+        if (f) return { status: statusFromFinding(f), detail: fmtFinding(f) };
+        if (rep.pelican_valid && pelicanRendered) {
+          const bytes = new TextEncoder().encode(rep.pelican_svg || '').length;
+          return {
+            status: 'pass',
+            detail: rep.pelican_animated ? t('audit.chkPelicanOkAnim', { bytes }) : t('audit.chkPelicanOkStatic', { bytes }),
+          };
+        }
+        return { status: 'warn', detail: t('audit.pelicanInvalid') };
+      }
       default:
         return { status: 'pass', detail: '' };
     }
   };
 
-  const renderAuditChecks = (mode, rep = null) => {
+  const renderAuditChecks = (mode, rep = null, completedSet = null, pelicanRendered = true) => {
     const box = $('auditChecksList');
     if (!box) return;
     box.replaceChildren();
@@ -2336,10 +2352,10 @@
     for (const chk of AUDIT_CHECKS) {
       let status = mode;
       let detail = t(chk.descKey);
-      if (mode === 'report' && rep) {
-        const res = evalAuditCheckItem(chk, rep, byId);
-        status = res.status;
-        detail = res.detail;
+      if (rep && (!completedSet || completedSet.has(chk.id))) {
+        ({ status, detail } = evalAuditCheckItem(chk, rep, byId, pelicanRendered));
+      } else if (mode === 'progress') {
+        status = 'running';
       }
       const item = mkEl('div', `audit-check-item is-${status}`);
       const head = mkEl('div', 'audit-check-head');
@@ -2349,6 +2365,42 @@
       );
       item.append(head, mkEl('div', 'audit-check-detail', detail));
       box.appendChild(item);
+    }
+  };
+
+  const renderAuditPelican = (rep) => {
+    const skipped = Array.isArray(rep?.skipped_probes) && rep.skipped_probes.length > 0;
+    if (rep?.pelican_valid) {
+      const rendered = Boolean($('auditPelicanCanvas').querySelector('iframe')) || renderPelicanSandbox(rep.pelican_svg);
+      if (rendered) {
+        const parts = [rep.pelican_animated ? t('audit.pelicanMetaAnim') : t('audit.pelicanMetaStatic')];
+        if ((rep.stream?.reasoning_tokens || 0) > 0) parts.push(t('audit.pelicanMetaThink', { tokens: rep.stream.reasoning_tokens }));
+        setPelicanMeta(parts.join(' · '), 'is-pass');
+        return true;
+      }
+    }
+    if (skipped) {
+      setPelicanMeta(t('audit.stSkip'));
+      $('auditPelicanCanvas').replaceChildren(mkEl('span', 'muted-xs', t('audit.pelicanSkipped')));
+    } else {
+      setPelicanMeta(t('audit.pelicanMetaInvalid'), 'is-warn');
+      $('auditPelicanCanvas').replaceChildren(mkEl('span', 'muted-xs', t('audit.pelicanInvalid')));
+    }
+    return false;
+  };
+
+  const renderAuditProgress = (upd) => {
+    if (!upd || !upd.report || !state.auditRunning || !$('auditDialog')?.open) return;
+    if (state.auditRunID && upd.run_id !== state.auditRunID) return;
+    const completedSet = new Set(Array.isArray(upd.completed_checks) ? upd.completed_checks : []);
+    if (completedSet.size < state.auditDone) return;
+    state.auditDone = completedSet.size;
+    const pelicanRendered = completedSet.has('pelican_svg') ? renderAuditPelican(upd.report) : true;
+    renderAuditChecks('progress', upd.report, completedSet, pelicanRendered);
+    const sub = $('auditDiagSub');
+    if (sub) {
+      sub.textContent = t('audit.progressLive', { done: completedSet.size, total: AUDIT_CHECKS.length });
+      sub.hidden = false;
     }
   };
 
@@ -2383,9 +2435,14 @@
   const renderAuditReport = (rep) => {
     state.lastAuditSummary = rep.ai_summary_text || '';
     $('btnAuditCopyAI').hidden = !state.lastAuditSummary;
+    const pelicanRendered = renderAuditPelican(rep);
+    renderAuditChecks('report', rep, null, pelicanRendered);
+    const renderFailed = Boolean(rep.pelican_valid && !pelicanRendered);
+    const passed = Boolean(rep.all_passed && !renderFailed);
+    const issueCount = (rep.findings || []).length + (renderFailed ? 1 : 0);
     const diag = $('auditDiagArea');
     const head = $('auditDiagHead');
-    if (rep.all_passed) {
+    if (passed) {
       diag.className = 'audit-diag is-pass';
       const dot = mkEl('span', 'status-dot');
       dot.setAttribute('aria-hidden', 'true');
@@ -2395,7 +2452,7 @@
       diag.className = 'audit-diag ' + (hasErr ? 'is-fail' : 'is-warn');
       const dot = mkEl('span', 'status-dot ' + (hasErr ? 'err' : 'warn'));
       dot.setAttribute('aria-hidden', 'true');
-      head.replaceChildren(dot, document.createTextNode(t('audit.issuesHead', { count: (rep.findings || []).length })));
+      head.replaceChildren(dot, document.createTextNode(t('audit.issuesHead', { count: issueCount })));
     }
     const skipped = Array.isArray(rep.skipped_probes) && rep.skipped_probes.length > 0;
     const sub = $('auditDiagSub');
@@ -2408,19 +2465,7 @@
     } else {
       sub.hidden = true;
     }
-    renderAuditChecks('report', rep);
-    if (rep.pelican_valid) {
-      const parts = [rep.pelican_animated ? t('audit.pelicanMetaAnim') : t('audit.pelicanMetaStatic')];
-      if ((rep.stream?.reasoning_tokens || 0) > 0) parts.push(t('audit.pelicanMetaThink', { tokens: rep.stream.reasoning_tokens }));
-      setPelicanMeta(parts.join(' · '), 'is-pass');
-      renderPelicanSandbox(rep.pelican_svg);
-    } else if (skipped) {
-      setPelicanMeta(t('audit.stSkip'));
-      $('auditPelicanCanvas').replaceChildren(mkEl('span', 'muted-xs', t('audit.pelicanSkipped')));
-    } else {
-      setPelicanMeta(t('audit.pelicanMetaInvalid'), 'is-warn');
-      $('auditPelicanCanvas').replaceChildren(mkEl('span', 'muted-xs', t('audit.pelicanInvalid')));
-    }
+    return { passed, issueCount };
   };
 
   const openAuditModal = () => {
@@ -2496,6 +2541,7 @@
     const model = $('selAuditModel').value.trim();
     const reasoningEffort = $('selAuditEffort')?.value || '';
     const form = readConfigForm(tg);
+    const runID = `audit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const payload = {
       target_id: state.auditDiagCtx?.target_id || form.target_id,
       base_url: state.auditDiagCtx?.base_url || form.base_url,
@@ -2503,17 +2549,20 @@
       model: model || state.auditDiagCtx?.tested_model || form.model,
       auth_mode: state.auditDiagCtx?.auth_mode || form.auth_mode,
       reasoning_effort: reasoningEffort,
+      run_id: runID,
     };
     auditAbortCtrl = new AbortController();
     await runLocalOp(t('audit.runningTitle', { model: payload.model }), async () => {
       state.auditRunning = true;
+      state.auditRunID = runID;
+      state.auditDone = 0;
       $('btnAuditCancel').hidden = false;
       $('btnAuditCopyAI').hidden = true;
       setBtnLoading($('btnRunAudit'), t('audit.runningBtn'));
       const diag = $('auditDiagArea');
       diag.className = 'audit-diag is-idle';
-      setPelicanMeta();
-      $('auditPelicanCanvas').replaceChildren(mkEl('span', 'muted-xs', t('audit.pelicanEmpty')));
+      setPelicanMeta(t('audit.stRunning'));
+      $('auditPelicanCanvas').replaceChildren(mkEl('span', 'muted-xs', t('audit.pelicanRunning')));
       renderAuditChecks('running');
       $('auditDiagHead').textContent = '';
       const sp = document.createElement('span');
@@ -2524,8 +2573,8 @@
       try {
         const res = await apiPost('/api/audit', payload, auditAbortCtrl.signal);
         if (res.ok && res.report) {
-          renderAuditReport(res.report);
-          setStatus(res.report.all_passed ? t('audit.allPass', { ttft: res.report.stream?.true_ttft_ms || 0, tps: res.report.stream?.tokens_per_sec || 0 }) : t('audit.issuesHead', { count: (res.report.findings || []).length }), res.report.all_passed ? 'ok' : 'warn', false);
+          const { passed, issueCount } = renderAuditReport(res.report);
+          setStatus(passed ? t('audit.allPass', { ttft: res.report.stream?.true_ttft_ms || 0, tps: res.report.stream?.tokens_per_sec || 0 }) : t('audit.issuesHead', { count: issueCount }), passed ? 'ok' : 'warn', false);
         } else {
           diag.className = 'audit-diag is-fail';
           const errDot = mkEl('span', 'status-dot err');
@@ -2558,6 +2607,8 @@
         }
       } finally {
         state.auditRunning = false;
+        state.auditRunID = '';
+        state.auditDone = 0;
         auditAbortCtrl = null;
         $('btnAuditCancel').hidden = true;
         $('btnRunAudit').textContent = t('audit.runBtn');
@@ -3428,6 +3479,11 @@
       try {
         const update = JSON.parse(e.data);
         setSelfUpdate(update.version, update.ready);
+      } catch (_) {}
+    });
+    es.addEventListener('audit_progress', (e) => {
+      try {
+        renderAuditProgress(JSON.parse(e.data));
       } catch (_) {}
     });
   };

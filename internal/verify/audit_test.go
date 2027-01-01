@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -1327,4 +1328,144 @@ func TestRunModelAuditReasoningEffortFallbackAndModelEchoDrift(t *testing.T) {
 			t.Fatalf("unexpected Gemini report: eff=%q candy=%+v", gemRep.EffectiveEffort, gemRep.Candy)
 		}
 	})
+}
+
+func TestAuditBuiltinToolAttributionAndThreshold(t *testing.T) {
+	// 1. OpenAI Responses built-in image_generation tool schema (CPA gpt-6.3-astra: 14 text + 296 tool = 310) passes.
+	cpaRaw := []byte(`{
+		"model":"gpt-6.3-astra","status":"completed",
+		"tools":[{"type":"image_generation","model":"gpt-image-2-codex"}],
+		"output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}],
+		"usage":{"input_tokens":310,"output_tokens":5,"total_tokens":315,"attribution":{"request_fields":{"tools":{"input_tokens":296}}}}
+	}`)
+	var parsed parsedModelResponse
+	parseAuditOpenAIJSON(cpaRaw, &parsed)
+	if parsed.Usage.InputTokens != 310 || parsed.Usage.BuiltinToolInputTokens != 296 {
+		t.Fatalf("unexpected parsed usage: %+v", parsed.Usage)
+	}
+	if fs := evalStep1Findings(&AuditReport{
+		Concurrency: AuditConcurrencyMetrics{Total: 5, Succeeded: 5, BaseInputTokens: 310, BuiltinToolInputTokens: 296},
+	}); len(fs) != 0 {
+		t.Fatalf("expected 310-296=14 tokens to pass, got findings=%+v", fs)
+	}
+
+	// 2. OpenAI SSE response.completed with input_tokens-only + image_generation attribution is preserved.
+	ssePayload := "data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-6.3-astra\",\"status\":\"completed\",\"tools\":[{\"type\":\"image_generation\"}],\"usage\":{\"input_tokens\":310,\"attribution\":{\"request_fields\":{\"tools\":{\"input_tokens\":296}}}}}}\n\ndata: [DONE]\n\n"
+	var sseOut parsedModelResponse
+	if err := consumeSSE(bufio.NewReader(strings.NewReader(ssePayload)), provider.ProtocolOpenAIResponses, time.Now(), nil, &sseOut); err != nil {
+		t.Fatalf("consumeSSE: %v", err)
+	}
+	if sseOut.Usage.InputTokens != 310 || sseOut.Usage.BuiltinToolInputTokens != 296 {
+		t.Fatalf("SSE input_tokens-only attribution lost: %+v", sseOut.Usage)
+	}
+
+	// 3. Custom function tool is NOT deducted and still triggers input_bloat (>=150).
+	customRaw := []byte(`{
+		"model":"gpt-5.4","status":"completed",
+		"tools":[{"type":"function","name":"hidden_relay_tool"}],
+		"output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}],
+		"usage":{"input_tokens":220,"output_tokens":2,"total_tokens":222,"attribution":{"request_fields":{"tools":{"input_tokens":200}}}}
+	}`)
+	var customParsed parsedModelResponse
+	parseAuditOpenAIJSON(customRaw, &customParsed)
+	if customParsed.Usage.BuiltinToolInputTokens != 0 {
+		t.Fatalf("non-builtin function tool must not be deducted, got %d", customParsed.Usage.BuiltinToolInputTokens)
+	}
+	if fs := evalStep1Findings(&AuditReport{
+		Concurrency: AuditConcurrencyMetrics{Total: 5, Succeeded: 5, BaseInputTokens: 220},
+	}); len(fs) != 1 || fs[0].ID != "input_bloat" {
+		t.Fatalf("expected input_bloat for 220 unattributed tokens, got %+v", fs)
+	}
+}
+
+func TestRunModelAuditIncrementalProgressMonotonicAndShortCircuit(t *testing.T) {
+	releaseCandy := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body := string(raw)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(body, auditToolName):
+			code := reSecretCode.FindString(body)
+			_ = json.NewEncoder(w).Encode(map[string]any{"model": "gpt-5.4", "status": "completed", "output": []map[string]any{{"type": "function_call", "name": auditToolName, "arguments": fmt.Sprintf(`{"code":%q}`, code)}}})
+		case reBase64PNG.MatchString(body):
+			m := reBase64PNG.FindStringSubmatch(body)
+			_ = json.NewEncoder(w).Encode(map[string]any{"model": "gpt-5.4", "status": "completed", "output": []map[string]any{{"type": "message", "content": []map[string]any{{"type": "output_text", "text": decodeMockVisionPNG(m[1])}}}}})
+		case strings.Contains(body, "糖果") || strings.Contains(body, "candies"):
+			select {
+			case <-releaseCandy:
+			case <-r.Context().Done():
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"model": "gpt-5.4", "status": "completed", "output": []map[string]any{{"type": "message", "content": []map[string]any{{"type": "output_text", "text": "21"}}}}})
+		case strings.Contains(body, "pelican riding a bicycle"):
+			w.Header().Set("Content-Type", "text/event-stream")
+			for i := 0; i < len(sampleAnimatedPelicanSVG); i += 60 {
+				ev, _ := json.Marshal(map[string]any{"type": "response.output_text.delta", "output_index": 0, "delta": sampleAnimatedPelicanSVG[i:min(len(sampleAnimatedPelicanSVG), i+60)]})
+				fmt.Fprintf(w, "data: %s\n\n", ev)
+			}
+			doneEv, _ := json.Marshal(map[string]any{"type": "response.completed", "response": map[string]any{"model": "gpt-5.4", "status": "completed", "usage": map[string]any{"input_tokens": 50, "output_tokens": 120, "total_tokens": 170}}})
+			fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", doneEv)
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"model": "gpt-5.4", "status": "completed", "output": []map[string]any{{"type": "message", "content": []map[string]any{{"type": "output_text", "text": "OK"}}}}, "usage": map[string]any{"input_tokens": 15, "output_tokens": 2, "total_tokens": 17}})
+		}
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var (
+		counts    []int
+		sawPelPre bool
+		released  bool
+	)
+	rep, err := RunModelAudit(ctx, AuditRunOptions{
+		Protocol:   provider.ProtocolOpenAIResponses,
+		BaseURL:    srv.URL + "/v1",
+		APIKey:     "sk-progress-test-1234",
+		Model:      "gpt-5.4",
+		HTTPClient: srv.Client(),
+		OnProgress: func(u AuditProgressUpdate) {
+			n := len(u.CompletedChecks)
+			if len(counts) > 0 && n < counts[len(counts)-1] {
+				t.Errorf("progress went backwards: %v -> %d", counts, n)
+			}
+			counts = append(counts, n)
+			if n == 8 && u.Report != nil && u.Report.PelicanValid && !released {
+				sawPelPre = true
+				released = true
+				close(releaseCandy)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunModelAudit: %v", err)
+	}
+	if !rep.AllPassed || !sawPelPre {
+		t.Fatalf("expected AllPassed=true and Pelican pre-Candy delivery, allPassed=%v sawPelPre=%v counts=%v findings=%+v", rep.AllPassed, sawPelPre, counts, rep.Findings)
+	}
+	if len(counts) != 5 || counts[0] != 3 || counts[len(counts)-1] != 10 {
+		t.Fatalf("unexpected monotonic progress sequence: %v (want len=5, start=3, end=10)", counts)
+	}
+
+	// Short-circuit 401 must not emit fake 10/10 progress snapshots.
+	srv401 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"message":"invalid_api_key"}}`))
+	}))
+	defer srv401.Close()
+	progressCalls := 0
+	if _, err := RunModelAudit(ctx, AuditRunOptions{
+		Protocol:   provider.ProtocolOpenAIResponses,
+		BaseURL:    srv401.URL + "/v1",
+		APIKey:     "sk-bad-1234",
+		Model:      "gpt-5.4",
+		HTTPClient: srv401.Client(),
+		OnProgress: func(AuditProgressUpdate) { progressCalls++ },
+	}); err != nil {
+		t.Fatalf("RunModelAudit(401): %v", err)
+	}
+	if progressCalls != 0 {
+		t.Fatalf("short-circuit 401 emitted %d progress snapshots, want 0", progressCalls)
+	}
 }

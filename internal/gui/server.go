@@ -1680,6 +1680,7 @@ func (s *Server) handleAuditModel(w http.ResponseWriter, r *http.Request) {
 		Model           string `json:"model"`
 		AuthMode        string `json:"auth_mode,omitempty"`
 		ReasoningEffort string `json:"reasoning_effort,omitempty"`
+		RunID           string `json:"run_id,omitempty"`
 	}
 	if !decodeOrBadRequest(w, r, &req) {
 		return
@@ -1687,6 +1688,7 @@ func (s *Server) handleAuditModel(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.APIKey) != "" {
 		s.eng.UI.RegisterSecret(req.APIKey)
 	}
+	runID := strings.TrimSpace(req.RunID)
 	auditReq := engine.AuditModelOptions{
 		Agent:           catalog.ResolveAlias(req.TargetID),
 		BaseURL:         req.BaseURL,
@@ -1694,6 +1696,10 @@ func (s *Server) handleAuditModel(w http.ResponseWriter, r *http.Request) {
 		Model:           req.Model,
 		AuthMode:        req.AuthMode,
 		ReasoningEffort: req.ReasoningEffort,
+		OnProgress: func(upd engine.AuditProgressUpdate) {
+			upd.RunID = runID
+			s.hub.BroadcastAuditProgress(upd)
+		},
 	}
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		rep, err := s.eng.AuditModelDirect(r.Context(), auditReq)
@@ -2223,6 +2229,12 @@ func (h *logHub) BroadcastSelfUpdate(version string, ready bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.broadcastLocked(sseEvent{Event: "self_update", Data: map[string]any{"version": version, "ready": ready}})
+}
+
+func (h *logHub) BroadcastAuditProgress(update engine.AuditProgressUpdate) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.broadcastLocked(sseEvent{Event: "audit_progress", Data: update})
 }
 
 func (h *logHub) broadcastLocked(evt sseEvent) {

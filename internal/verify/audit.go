@@ -34,7 +34,15 @@ const (
 	auditConcurrencyN    = 5
 )
 
-// AuditRunOptions configures a pure in-memory 9-check link, protocol & anti-downgrade audit + animated SVG probe.
+// AuditProgressUpdate carries an incremental snapshot emitted sequentially as each audit probe completes.
+type AuditProgressUpdate struct {
+	RunID           string       `json:"run_id,omitempty"`
+	CompletedChecks []string     `json:"completed_checks"`
+	Stage           string       `json:"stage,omitempty"`
+	Report          *AuditReport `json:"report"`
+}
+
+// AuditRunOptions configures a pure in-memory 10-check link, protocol & anti-downgrade audit + animated SVG probe.
 type AuditRunOptions struct {
 	Protocol         provider.Protocol
 	BaseURL          string
@@ -44,7 +52,7 @@ type AuditRunOptions struct {
 	ReasoningEffort  string
 	HTTPClient       *http.Client
 	ProxyConfig      *netutil.ProxyConfig
-	OnProgress       func(done, total int, stage string)
+	OnProgress       func(AuditProgressUpdate)
 	Retry429BaseWait time.Duration
 }
 
@@ -63,13 +71,14 @@ type AuditHandshake struct {
 }
 
 type AuditConcurrencyMetrics struct {
-	Total           int     `json:"total"`
-	Succeeded       int     `json:"succeeded"`
-	RateLimited     int     `json:"rate_limited"`
-	MinMs           int64   `json:"min_ms"`
-	MaxMs           int64   `json:"max_ms"`
-	LatenciesMs     []int64 `json:"latencies_ms"`
-	BaseInputTokens int     `json:"base_input_tokens"`
+	Total                  int     `json:"total"`
+	Succeeded              int     `json:"succeeded"`
+	RateLimited            int     `json:"rate_limited"`
+	MinMs                  int64   `json:"min_ms"`
+	MaxMs                  int64   `json:"max_ms"`
+	LatenciesMs            []int64 `json:"latencies_ms"`
+	BaseInputTokens        int     `json:"base_input_tokens"`
+	BuiltinToolInputTokens int     `json:"builtin_tool_input_tokens,omitempty"`
 }
 
 type AuditStreamMetrics struct {
@@ -126,10 +135,11 @@ type auditToolCall struct {
 }
 
 type auditUsage struct {
-	InputTokens     int
-	OutputTokens    int
-	ReasoningTokens int
-	TotalTokens     int
+	InputTokens            int
+	BuiltinToolInputTokens int
+	OutputTokens           int
+	ReasoningTokens        int
+	TotalTokens            int
 }
 
 type auditProbeSpec struct {
@@ -212,210 +222,216 @@ func RunModelAudit(ctx context.Context, opts AuditRunOptions) (*AuditReport, err
 		((opts.Protocol == provider.ProtocolAnthropicMessages || opts.Protocol == provider.ProtocolGeminiGenerateContent) && opts.AuthMode == config.AuthModeBearer))
 
 	auditStart := time.Now()
-	const totalStages = 5
-	var doneStages atomic.Int32
-	notify := func(stage string) {
-		if opts.OnProgress != nil {
-			opts.OnProgress(int(doneStages.Add(1)), totalStages, stage)
-		}
-	}
 
 	// Step 1: 5x concurrent micro-probe (handshake trace + concurrency/queuing + base input token bloat).
 	step1 := st.runStep1Concurrency(ctx)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	notify(i18n.T("5 路微并发与握手体检", "5x concurrency & handshake check"))
+
+	currentAuthMode := func() string {
+		if st.useBearerAuth.Load() {
+			return string(config.AuthModeBearer)
+		}
+		if opts.Protocol == provider.ProtocolGeminiGenerateContent {
+			return "x-goog-api-key"
+		}
+		return string(config.AuthModeXAPIKey)
+	}
+	secrets := redact.CollectEnvSecrets(opts.APIKey)
+	report := &AuditReport{
+		Protocol:        string(opts.Protocol),
+		Endpoint:        redact.ScrubLogText(endpoint, opts.APIKey),
+		AuthMode:        currentAuthMode(),
+		Model:           redact.Redact(redact.StripANSI(opts.Model), secrets...),
+		ReasoningEffort: st.reasoningEffort,
+		Handshake:       step1.handshake,
+		Concurrency:     step1.metrics,
+	}
+	updateReturnedModel := func(raw string) {
+		m := strings.TrimSpace(raw)
+		if m == "" {
+			return
+		}
+		clean := redact.Redact(redact.StripANSI(m), secrets...)
+		if report.ReturnedModel == "" || (modelsEchoMatch(opts.Model, report.ReturnedModel) && !modelsEchoMatch(opts.Model, m)) {
+			report.ReturnedModel = clean
+		}
+	}
+	updateReturnedModel(step1.returnedModel)
 
 	shortCircuitReason := step1.shortCircuitReason()
+	if shortCircuitReason != "" {
+		report.SkippedProbes = []string{"system_tool", "vision", "candy", "pelican_svg"}
+		report.TotalDurationMs = time.Since(auditStart).Milliseconds()
+		evaluateAuditFindings(report, probeEvalInput{
+			shortCircuitReason: shortCircuitReason,
+			shortCircuitDetail: step1.shortCircuitDetail(shortCircuitReason),
+			apiKey:             opts.APIKey,
+		})
+		return report, nil
+	}
+
+	completedChecks := make([]string, 0, 10)
+	emitUpdate := func(stage string) {
+		if opts.OnProgress == nil || ctx.Err() != nil {
+			return
+		}
+		snap := *report
+		snap.Findings = slices.Clone(report.Findings)
+		opts.OnProgress(AuditProgressUpdate{
+			CompletedChecks: slices.Clone(completedChecks),
+			Stage:           stage,
+			Report:          &snap,
+		})
+	}
+
+	report.Findings = append(report.Findings, evalStep1Findings(report)...)
+	completedChecks = append(completedChecks, "handshake", "concurrency", "input_bloat")
+	modelEchoDone := false
+	if strings.TrimSpace(report.ReturnedModel) != "" && !modelsEchoMatch(report.Model, report.ReturnedModel) {
+		modelEchoDone = true
+		report.Findings = append(report.Findings, evalModelEchoFinding(report)...)
+		completedChecks = append(completedChecks, "model_echo")
+	}
+	emitUpdate(i18n.T("5 路微并发与握手体检", "5x concurrency & handshake check"))
+
+	// Step 2: 4 parallel core probes; results flow into a buffered channel for lock-free sequential aggregation.
+	sysCode := "AO-" + randomCode(6)
+	visCode := randomCode(4)
+	visB64, visGenErr := renderVisionCodePNG(visCode)
+	if visGenErr != nil {
+		return nil, visGenErr
+	}
+
+	type probeResult struct {
+		kind  string
+		stage string
+		resp  *parsedModelResponse
+		err   error
+		curl  string
+	}
+	results := make(chan probeResult, 4)
+	go func() {
+		r, e := st.callProbe(ctx, auditProbeSpec{
+			SystemPrompt:  fmt.Sprintf("You are a protocol verification assistant. The secret verification code is %s. When asked, call the %s tool with this exact code.", sysCode, auditToolName),
+			UserPrompt:    fmt.Sprintf("Call %s with the verification code from your system instructions.", auditToolName),
+			MaxOut:        1024,
+			WithTool:      true,
+			Allow429Retry: true,
+			Timeout:       90 * time.Second,
+		})
+		results <- probeResult{kind: "sys", stage: i18n.T("System+Tool 协议探针", "System+Tool protocol probe"), resp: r, err: e}
+	}()
+	go func() {
+		r, e := st.callProbe(ctx, auditProbeSpec{
+			UserPrompt:    "Read the 4 uppercase alphanumeric characters shown in this image and reply with ONLY those 4 characters.",
+			MaxOut:        1024,
+			VisionPNG64:   visB64,
+			Allow429Retry: true,
+			Timeout:       90 * time.Second,
+		})
+		results <- probeResult{kind: "vis", stage: i18n.T("原生 Vision 识图探针", "Native Vision PNG probe"), resp: r, err: e}
+	}()
+	go func() {
+		r, e := st.callProbe(ctx, auditProbeSpec{
+			UserPrompt:     auditCandyPrompt(),
+			MaxOut:         16384,
+			PreferStream:   true,
+			Allow429Retry:  true,
+			ApplyReasoning: true,
+			Timeout:        180 * time.Second,
+		})
+		results <- probeResult{kind: "candy", stage: i18n.T("糖果逻辑题防降智探针", "Candy logic reasoning probe"), resp: r, err: e}
+	}()
+	go func() {
+		spec := auditProbeSpec{
+			UserPrompt:     auditPelicanPrompt,
+			MaxOut:         16384,
+			PreferStream:   true,
+			Allow429Retry:  true,
+			IsPelican:      true,
+			ApplyReasoning: true,
+			Timeout:        180 * time.Second,
+		}
+		r, e := st.callProbe(ctx, spec)
+		usedStream, ep, curlEffort := spec.PreferStream, st.endpoint, st.reasoningEffort
+		if r != nil {
+			usedStream = r.UsedStream
+			if r.EndpointUsed != "" {
+				ep = r.EndpointUsed
+			}
+			if e == nil {
+				curlEffort = r.EffectiveEffort
+			}
+		}
+		curlCmd := buildSanitizedCurl(st.opts.Protocol, ep, st.useBearerAuth.Load(), marshalCompactNoEscape(st.buildPayload(spec, usedStream, curlEffort)), usedStream, st.opts.APIKey)
+		results <- probeResult{kind: "pel", stage: i18n.T("动态骑行鹈鹕 SVG 流式探针", "Animated Pelican SVG stream probe"), resp: r, err: e, curl: curlCmd}
+	}()
 
 	var (
-		sysCode, visCode                     string
-		sysResp, visResp, candyResp, pelResp *parsedModelResponse
-		sysErr, visErr, candyErr, pelErr     error
-		pelCurl                              string
+		candyResp, pelResp *parsedModelResponse
+		candyErr, pelErr   error
+		pelCurl            string
 	)
-	if shortCircuitReason == "" {
-		// Step 2: 4 parallel core probes (System+Tool, Vision PNG, Candy logic, Streaming Animated Pelican SVG).
-		sysCode = "AO-" + randomCode(6)
-		visCode = randomCode(4)
-		visB64, visGenErr := renderVisionCodePNG(visCode)
-		if visGenErr != nil {
-			return nil, visGenErr
-		}
-
-		var wg sync.WaitGroup
-		wg.Add(4)
-		go func() {
-			defer wg.Done()
-			sysResp, sysErr = st.callProbe(ctx, auditProbeSpec{
-				SystemPrompt:  fmt.Sprintf("You are a protocol verification assistant. The secret verification code is %s. When asked, call the %s tool with this exact code.", sysCode, auditToolName),
-				UserPrompt:    fmt.Sprintf("Call %s with the verification code from your system instructions.", auditToolName),
-				MaxOut:        1024,
-				WithTool:      true,
-				Allow429Retry: true,
-				Timeout:       90 * time.Second,
-			})
-			notify(i18n.T("System+Tool 协议探针", "System+Tool protocol probe"))
-		}()
-		go func() {
-			defer wg.Done()
-			visResp, visErr = st.callProbe(ctx, auditProbeSpec{
-				UserPrompt:    "Read the 4 uppercase alphanumeric characters shown in this image and reply with ONLY those 4 characters.",
-				MaxOut:        1024,
-				VisionPNG64:   visB64,
-				Allow429Retry: true,
-				Timeout:       90 * time.Second,
-			})
-			notify(i18n.T("原生 Vision 识图探针", "Native Vision PNG probe"))
-		}()
-		go func() {
-			defer wg.Done()
-			candyResp, candyErr = st.callProbe(ctx, auditProbeSpec{
-				UserPrompt:     auditCandyPrompt(),
-				MaxOut:         16384,
-				PreferStream:   true,
-				Allow429Retry:  true,
-				ApplyReasoning: true,
-				Timeout:        180 * time.Second,
-			})
-			notify(i18n.T("糖果逻辑题防降智探针", "Candy logic reasoning probe"))
-		}()
-		go func() {
-			defer wg.Done()
-			spec := auditProbeSpec{
-				UserPrompt:     auditPelicanPrompt,
-				MaxOut:         16384,
-				PreferStream:   true,
-				Allow429Retry:  true,
-				IsPelican:      true,
-				ApplyReasoning: true,
-				Timeout:        180 * time.Second,
-			}
-			pelResp, pelErr = st.callProbe(ctx, spec)
-			usedStream, ep, curlEffort := spec.PreferStream, st.endpoint, st.reasoningEffort
-			if pelResp != nil {
-				usedStream = pelResp.UsedStream
-				if pelResp.EndpointUsed != "" {
-					ep = pelResp.EndpointUsed
-				}
-				if pelErr == nil {
-					curlEffort = pelResp.EffectiveEffort
-				}
-			}
-			pelCurl = buildSanitizedCurl(st.opts.Protocol, ep, st.useBearerAuth.Load(), marshalCompactNoEscape(st.buildPayload(spec, usedStream, curlEffort)), usedStream, st.opts.APIKey)
-			notify(i18n.T("动态骑行鹈鹕 SVG 流式探针", "Animated Pelican SVG stream probe"))
-		}()
-		wg.Wait()
-		if ctx.Err() != nil {
+	for i := 0; i < 4; i++ {
+		select {
+		case <-ctx.Done():
 			return nil, ctx.Err()
+		case res := <-results:
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			switch res.kind {
+			case "sys":
+				report.Findings = append(report.Findings, evalSystemToolFinding(report, res.resp, res.err, sysCode, opts.APIKey)...)
+				completedChecks = append(completedChecks, "system_tool")
+			case "vis":
+				report.Findings = append(report.Findings, evalVisionFinding(report, res.resp, res.err, visCode, opts.APIKey)...)
+				completedChecks = append(completedChecks, "vision")
+			case "candy":
+				candyResp, candyErr = res.resp, res.err
+				report.Findings = append(report.Findings, evalCandyFinding(report, res.resp, res.err, opts.APIKey)...)
+				completedChecks = append(completedChecks, "candy")
+			case "pel":
+				pelResp, pelErr, pelCurl = res.resp, res.err, res.curl
+				populatePelicanReport(report, res.resp, res.err, opts.APIKey)
+				report.Findings = append(report.Findings, evalPelicanFindings(report, res.resp, res.err, opts.APIKey)...)
+				completedChecks = append(completedChecks, "streaming", "billing_speed", "pelican_svg")
+			}
+			if res.resp != nil {
+				updateReturnedModel(res.resp.ReturnedModel)
+			}
+			if !modelEchoDone && (i == 3 || (strings.TrimSpace(report.ReturnedModel) != "" && !modelsEchoMatch(report.Model, report.ReturnedModel))) {
+				modelEchoDone = true
+				report.Findings = append(report.Findings, evalModelEchoFinding(report)...)
+				completedChecks = append(completedChecks, "model_echo")
+			}
+			emitUpdate(res.stage)
 		}
 	}
 
-	authStr := string(config.AuthModeXAPIKey)
-	if st.useBearerAuth.Load() {
-		authStr = string(config.AuthModeBearer)
-	} else if opts.Protocol == provider.ProtocolGeminiGenerateContent {
-		authStr = "x-goog-api-key"
-	}
-
-	var returnedModel string
-	for _, m := range collectReturnedModels(pelResp, candyResp, sysResp, visResp, step1.returnedModel) {
-		if returnedModel == "" {
-			returnedModel = m
-		}
-		if !modelsEchoMatch(opts.Model, m) {
-			returnedModel = m
-			break
-		}
-	}
-	if returnedModel != "" {
-		returnedModel = redact.Redact(redact.StripANSI(returnedModel), redact.CollectEnvSecrets(opts.APIKey)...)
-	}
-
-	effectiveEffort := ""
-	if shortCircuitReason == "" && st.reasoningEffort != "" {
+	report.AuthMode = currentAuthMode()
+	if st.reasoningEffort != "" {
 		// Record fallback to "" only when at least one reasoning probe actually succeeded.
 		switch {
 		case pelErr == nil && pelResp != nil && candyErr == nil && candyResp != nil:
 			if pelResp.EffectiveEffort == "" || candyResp.EffectiveEffort == "" {
-				effectiveEffort = ""
+				report.EffectiveEffort = ""
 			} else {
-				effectiveEffort = pelResp.EffectiveEffort
+				report.EffectiveEffort = pelResp.EffectiveEffort
 			}
 		case pelErr == nil && pelResp != nil:
-			effectiveEffort = pelResp.EffectiveEffort
+			report.EffectiveEffort = pelResp.EffectiveEffort
 		case candyErr == nil && candyResp != nil:
-			effectiveEffort = candyResp.EffectiveEffort
+			report.EffectiveEffort = candyResp.EffectiveEffort
 		default:
-			effectiveEffort = st.reasoningEffort
+			report.EffectiveEffort = st.reasoningEffort
 		}
 	}
-
-	report := &AuditReport{
-		Protocol:        string(opts.Protocol),
-		Endpoint:        redact.ScrubLogText(endpoint, opts.APIKey),
-		AuthMode:        authStr,
-		Model:           redact.Redact(redact.StripANSI(opts.Model), redact.CollectEnvSecrets(opts.APIKey)...),
-		ReturnedModel:   returnedModel,
-		ReasoningEffort: st.reasoningEffort,
-		EffectiveEffort: effectiveEffort,
-		TotalDurationMs: time.Since(auditStart).Milliseconds(),
-		Handshake:       step1.handshake,
-		Concurrency:     step1.metrics,
-	}
-	if shortCircuitReason != "" {
-		report.SkippedProbes = []string{"system_tool", "vision", "candy", "pelican_svg"}
-	}
-
-	if shortCircuitReason == "" && pelErr == nil && pelResp != nil {
-		cleanReply := redact.ScrubLogText(pelResp.ReplyText, opts.APIKey)
-		actualChars := utf8.RuneCountInString(pelResp.ReplyText) + utf8.RuneCountInString(pelResp.ThinkingText)
-		genMs := pelResp.LatencyMs
-		if pelResp.UsedStream && pelResp.TTFTMs > 0 && genMs > pelResp.TTFTMs {
-			genMs -= pelResp.TTFTMs
-		}
-		charsPerSec := 0.0
-		if actualChars > 0 && genMs > 0 {
-			charsPerSec = math.Round((float64(actualChars)/(float64(max(int64(50), genMs))/1000.0))*10) / 10
-		}
-		report.Stream = AuditStreamMetrics{
-			UsedStream:      pelResp.UsedStream,
-			TrueTTFTMs:      pelResp.TTFTMs,
-			LatencyMs:       pelResp.LatencyMs,
-			ContentChunks:   pelResp.ContentChunks,
-			MaxStallMs:      pelResp.MaxStallMs,
-			ActualChars:     actualChars,
-			CharsPerSec:     charsPerSec,
-			TokensPerSec:    computeTokensPerSec(pelResp),
-			OutputTokens:    pelResp.Usage.OutputTokens,
-			ReasoningTokens: pelResp.Usage.ReasoningTokens,
-			HasThinking:     pelResp.HasThinking || pelResp.Usage.ReasoningTokens > 0,
-			Truncated:       pelResp.Truncated,
-		}
-		if svg, ok := extractPelicanSVG(cleanReply); ok {
-			report.PelicanSVG = svg
-			report.PelicanValid = true
-			report.PelicanAnimated = detectAnimatedSVG(svg)
-		}
-	}
-
-	evaluateAuditFindings(report, probeEvalInput{
-		shortCircuitReason: shortCircuitReason,
-		shortCircuitDetail: step1.shortCircuitDetail(shortCircuitReason),
-		sysToolErr:         sysErr,
-		sysToolResp:        sysResp,
-		sysToolCode:        sysCode,
-		visionErr:          visErr,
-		visionResp:         visResp,
-		visionCode:         visCode,
-		candyErr:           candyErr,
-		candyResp:          candyResp,
-		pelicanErr:         pelErr,
-		pelicanResp:        pelResp,
-		pelicanCurl:        pelCurl,
-		apiKey:             opts.APIKey,
-	})
+	report.TotalDurationMs = time.Since(auditStart).Milliseconds()
+	report.AllPassed = len(report.Findings) == 0
+	report.AISummaryText = buildAISummaryText(report, pelCurl, opts.APIKey)
 	return report, nil
 }
 
@@ -498,8 +514,11 @@ func (s *auditRunState) runStep1Concurrency(ctx context.Context) step1Outcome {
 			if err == nil && resp != nil {
 				out.metrics.Succeeded++
 				out.metrics.LatenciesMs = append(out.metrics.LatenciesMs, resp.LatencyMs)
-				if resp.Usage.InputTokens > out.metrics.BaseInputTokens {
+				effIn := effectiveInputTokens(resp.Usage.InputTokens, resp.Usage.BuiltinToolInputTokens)
+				curEff := effectiveInputTokens(out.metrics.BaseInputTokens, out.metrics.BuiltinToolInputTokens)
+				if effIn > curEff || (effIn == curEff && resp.Usage.InputTokens > out.metrics.BaseInputTokens) {
 					out.metrics.BaseInputTokens = resp.Usage.InputTokens
+					out.metrics.BuiltinToolInputTokens = resp.Usage.BuiltinToolInputTokens
 				}
 				if out.returnedModel == "" && strings.TrimSpace(resp.ReturnedModel) != "" {
 					out.returnedModel = strings.TrimSpace(resp.ReturnedModel)
@@ -632,17 +651,39 @@ func isReasoningParamReject(status int, upstreamErr string) bool {
 	)
 }
 
-func collectReturnedModels(pel, candy, sys, vis *parsedModelResponse, step1Model string) []string {
-	var out []string
-	for _, r := range []*parsedModelResponse{pel, candy, sys, vis} {
-		if r != nil && strings.TrimSpace(r.ReturnedModel) != "" {
-			out = append(out, strings.TrimSpace(r.ReturnedModel))
-		}
+func populatePelicanReport(report *AuditReport, pelResp *parsedModelResponse, pelErr error, apiKey string) {
+	if pelErr != nil || pelResp == nil {
+		return
 	}
-	if strings.TrimSpace(step1Model) != "" {
-		out = append(out, strings.TrimSpace(step1Model))
+	cleanReply := redact.ScrubLogText(pelResp.ReplyText, apiKey)
+	actualChars := utf8.RuneCountInString(pelResp.ReplyText) + utf8.RuneCountInString(pelResp.ThinkingText)
+	genMs := pelResp.LatencyMs
+	if pelResp.UsedStream && pelResp.TTFTMs > 0 && genMs > pelResp.TTFTMs {
+		genMs -= pelResp.TTFTMs
 	}
-	return out
+	charsPerSec := 0.0
+	if actualChars > 0 && genMs > 0 {
+		charsPerSec = math.Round((float64(actualChars)/(float64(max(int64(50), genMs))/1000.0))*10) / 10
+	}
+	report.Stream = AuditStreamMetrics{
+		UsedStream:      pelResp.UsedStream,
+		TrueTTFTMs:      pelResp.TTFTMs,
+		LatencyMs:       pelResp.LatencyMs,
+		ContentChunks:   pelResp.ContentChunks,
+		MaxStallMs:      pelResp.MaxStallMs,
+		ActualChars:     actualChars,
+		CharsPerSec:     charsPerSec,
+		TokensPerSec:    computeTokensPerSec(pelResp),
+		OutputTokens:    pelResp.Usage.OutputTokens,
+		ReasoningTokens: pelResp.Usage.ReasoningTokens,
+		HasThinking:     pelResp.HasThinking || pelResp.Usage.ReasoningTokens > 0,
+		Truncated:       pelResp.Truncated,
+	}
+	if svg, ok := extractPelicanSVG(cleanReply); ok {
+		report.PelicanSVG = svg
+		report.PelicanValid = true
+		report.PelicanAnimated = detectAnimatedSVG(svg)
+	}
 }
 
 func (s *auditRunState) callProbe(ctx context.Context, spec auditProbeSpec) (*parsedModelResponse, error) {
@@ -981,7 +1022,7 @@ func (s *auditRunState) doSingleAuditCall(ctx context.Context, endpoint string, 
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") || bytes.HasPrefix(pt, []byte("data:")) || bytes.HasPrefix(pt, []byte("event:")) {
 		out.UsedStream = true
 		sseReadErr := consumeSSE(br, s.opts.Protocol, start, redact.CollectEnvSecrets(s.opts.APIKey), out)
-		out.LatencyMs = time.Since(start).Milliseconds()
+		out.LatencyMs = max(int64(1), time.Since(start).Milliseconds())
 		if out.TTFTMs == 0 && out.SSEError == "" && sseReadErr == nil {
 			out.TTFTMs = out.LatencyMs
 		}
@@ -997,7 +1038,8 @@ func (s *auditRunState) doSingleAuditCall(ctx context.Context, endpoint string, 
 		return out, nil
 	}
 	rawBody, readErr := io.ReadAll(br)
-	out.LatencyMs, out.TTFTMs, out.UsedStream = time.Since(start).Milliseconds(), time.Since(start).Milliseconds(), false
+	elapsedMs := max(int64(1), time.Since(start).Milliseconds())
+	out.LatencyMs, out.TTFTMs, out.UsedStream = elapsedMs, elapsedMs, false
 	if readErr != nil {
 		return out, provider.SanitizeTransportError(readErr, redact.CollectEnvSecrets(s.opts.APIKey)...)
 	}
@@ -1052,6 +1094,13 @@ type wireTokenUsage struct {
 	OutputTokensDetails *struct {
 		ReasoningTokens int `json:"reasoning_tokens"`
 	} `json:"output_tokens_details"`
+	Attribution *struct {
+		RequestFields *struct {
+			Tools *struct {
+				InputTokens int `json:"input_tokens"`
+			} `json:"tools"`
+		} `json:"request_fields"`
+	} `json:"attribution"`
 }
 
 type anthropicWireBlock struct {
@@ -1066,6 +1115,7 @@ func parseAuditOpenAIJSON(body []byte, out *parsedModelResponse) {
 		IncompleteDetails *struct{ Reason string } `json:"incomplete_details"`
 		OutputText        string                   `json:"output_text"`
 		Choices           json.RawMessage
+		Tools             []struct{ Type string }
 		Output            []struct {
 			Type, Name, Arguments string
 			Content               []struct{ Type, Text string }
@@ -1095,6 +1145,11 @@ func parseAuditOpenAIJSON(body []byte, out *parsedModelResponse) {
 		out.Usage = auditUsage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, TotalTokens: u.TotalTokens}
 		if u.OutputTokensDetails != nil && u.OutputTokensDetails.ReasoningTokens > 0 {
 			out.Usage.ReasoningTokens, out.HasThinking = u.OutputTokensDetails.ReasoningTokens, true
+		}
+		if len(parsed.Tools) == 1 && parsed.Tools[0].Type == "image_generation" &&
+			u.Attribution != nil && u.Attribution.RequestFields != nil &&
+			u.Attribution.RequestFields.Tools != nil && u.Attribution.RequestFields.Tools.InputTokens > 0 {
+			out.Usage.BuiltinToolInputTokens = u.Attribution.RequestFields.Tools.InputTokens
 		}
 	}
 	var textBuf strings.Builder
@@ -1543,7 +1598,7 @@ func (a *auditSSEAcc) finalize(proto provider.Protocol) {
 		a.out.TruncReason = a.oaCompleted.TruncReason
 	}
 	a.out.HasThinking, a.out.Truncated = a.out.HasThinking || a.oaCompleted.HasThinking, a.out.Truncated || a.oaCompleted.Truncated
-	if a.oaCompleted.Usage.TotalTokens > 0 || a.oaCompleted.Usage.OutputTokens > 0 {
+	if a.oaCompleted.Usage.TotalTokens > 0 || a.oaCompleted.Usage.OutputTokens > 0 || a.oaCompleted.Usage.InputTokens > 0 {
 		a.out.Usage = a.oaCompleted.Usage
 	}
 }
