@@ -20,18 +20,15 @@
 
 全程**免 WSL、免管理员权限、免预装 Node.js**，运行时内置国内外多源镜像竞速；Windows 双击即开图形工作台，终端一行命令即开交互菜单。**无后台常驻、无本地代理劫持、零遥测、零内置商业中转**——装配完成后即可退出，甚至只卸载它自己并完整保留所有助手环境。
 
-<table align="center">
-  <tr>
-    <td align="center" width="44%">
-      <img src=".github/assets/gui-codex.png" alt="agent-onboard Windows 图形工作台预览" width="310"><br>
-      <sub><b>Windows 图形工作台</b>（桌面 App / CLI 切换 · 官方与 API Key 双轨）</sub>
-    </td>
-    <td align="center" width="56%">
-      <img src=".github/assets/cli-menu.png" alt="agent-onboard 跨平台终端交互菜单预览" width="440"><br>
-      <sub><b>跨平台终端菜单</b>（Windows / macOS / Linux · 免 root 一行启动）</sub>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img src=".github/assets/gui-codex.png" alt="agent-onboard Windows 图形工作台预览" width="720"><br>
+  <sub><b>Windows 图形工作台</b>（桌面 App / CLI 切换 · 官方与 API Key 双轨）</sub>
+</p>
+
+<p align="center">
+  <img src=".github/assets/cli-menu.png" alt="agent-onboard 跨平台终端交互菜单预览" width="720"><br>
+  <sub><b>跨平台终端菜单</b>（Windows / macOS / Linux · 免 root 一行启动）</sub>
+</p>
 
 ---
 
@@ -87,15 +84,15 @@ Windows 下另支持按需独立托管便携版 **Git for Windows / Git Bash**�
 
 - **用户态纯净环境托管**：所有托管依赖仅装在当前用户目录（Windows `%LOCALAPPDATA%\agent-onboard`、macOS `~/Library/Application Support/agent-onboard`、Linux `~/.config/agent-onboard`）并只维护用户级 `PATH`（Unix 写入可完整移除的 `# >>> agent-onboard >>>` 围栏块）；自动复用本机合格 Node.js，不静默覆盖外部已装 CLI。针对高频安装痛点内置专项处理：Windows 启动 Claude Code 时**仅在子进程内存动态注入 `CLAUDE_CODE_GIT_BASH_PATH`**（不向 `settings.json` 写死易失效路径）；自动识破关闭 VPN 后残留的无效 WinINET 系统代理并回退直连；下载支持断点续传与完成后自动清缓存。
 - **官方登录与第三方 API Key 毫秒级无损切换**：切换回官方账号时自动将当前 API Key 快照至上述用户目录下的 `profiles/` 本地私密档案库（macOS/Linux 设 `0600` 权限），支持 `<10ms` 互切而无需重登或重填。官方登录前执行 3.5 秒连通性/锁区预检，只读提示注册表与环境变量覆盖冲突；按“未配置才写入”原则提供首启免打扰预设，保留原有未知字段、Hooks 与插件，遇到语法损坏配置先留存 `.corrupt`。
-- **离线保存与 7 项中转协议体检严格分离**：保存配置（Save / `configure`）**100% 离线原样原子落盘**，零网络请求、不篡改 URL；主动探活（`⚡ 检测` / `verify`）与图形界面 **7 项协议深度体检**全程**纯内存只读**，一次查清中转站冷建连握手、5 路并发限流、隐式前缀与输入 Token 虚报、System + 原生 Tool Call、PNG 多模态看图、真/假 SSE 流式缓冲，以及真实 TTFT + 零脚本隔离画布现场生成**骑车鹈鹕 SVG**（支持一键复制脱敏诊断报告）。
+- **离线保存与 10 项中转协议体检严格分离**：保存配置（Save / `configure`）**100% 离线原样原子落盘**，零网络请求、不篡改 URL；主动探活（`⚡ 检测` / `verify`）与图形界面 **10 项协议深度体检**全程**纯内存只读**并逐项实时反馈，一次查清冷建连握手、5 路并发限流、隐式前缀与输入 Token 归因、响应模型回显、System + 原生 Tool Call、PNG 多模态看图、真/假 SSE 流式缓冲、真实 TTFT 与速度/思考计费、糖果逻辑防降智题，以及零脚本隔离画布现场生成**动态骑行鹈鹕 SVG**（支持思考深度切换与一键复制脱敏诊断报告）。
 - **先验签后执行，按需退出不留痕**：安装包、脚本与自更新强制执行 SHA-256 / SHA-512 / Apple `codesign` 校验、严格 SemVer 2.0.0 防降级与防 HTTPS 降级重定向；日志与 `doctor --json` 自动打码脱敏。卸载前强制核对精确副本路径与影响范围，点谁卸谁；执行 `agent-onboard uninstall --target self` 可仅移除工具本体。
 
 <details>
-<summary>查看 7 项协议深度体检与鹈鹕 SVG 沙箱界面预览</summary>
+<summary>查看 10 项协议深度体检与鹈鹕 SVG 沙箱界面预览</summary>
 
 <p align="center">
-  <img src=".github/assets/gui-audit.png" alt="agent-onboard 7 项协议深度体检与鹈鹕 SVG 沙箱画布预览" width="720"><br>
-  <sub>7 项协议深度体检界面（左侧鹈鹕为示意画布，实际检测时由目标模型现场生成）</sub>
+  <img src=".github/assets/gui-audit.png" alt="agent-onboard 10 项协议深度体检与鹈鹕 SVG 沙箱画布预览" width="720"><br>
+  <sub>10 项协议深度体检界面（左侧鹈鹕为目标模型现场生成，零脚本沙箱隔离渲染）</sub>
 </p>
 
 </details>

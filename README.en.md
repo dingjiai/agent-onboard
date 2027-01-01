@@ -20,18 +20,15 @@
 
 It requires **no WSL, no admin rights, and no pre-installed Node.js**, with built-in multi-mirror racing for portable runtimes. Double-click on Windows for the native GUI workbench, or run a single command in any terminal for the interactive CLI. **Zero background daemons, zero local proxy interception, zero telemetry, and zero bundled commercial relays** — set up your environment and close it, or uninstall `agent-onboard` itself while keeping everything you installed.
 
-<table align="center">
-  <tr>
-    <td align="center" width="44%">
-      <img src=".github/assets/gui-codex.png" alt="agent-onboard Windows GUI workbench preview" width="310"><br>
-      <sub><b>Windows GUI Workbench</b> (Desktop App / CLI toggle · Official OAuth &amp; API Key)</sub>
-    </td>
-    <td align="center" width="56%">
-      <img src=".github/assets/cli-menu.png" alt="agent-onboard cross-platform terminal menu preview" width="440"><br>
-      <sub><b>Cross-Platform CLI Menu</b> (Windows / macOS / Linux · rootless one-liner)</sub>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img src=".github/assets/gui-codex.png" alt="agent-onboard Windows GUI workbench preview" width="720"><br>
+  <sub><b>Windows GUI Workbench</b> (Desktop App / CLI toggle · Official OAuth &amp; API Key)</sub>
+</p>
+
+<p align="center">
+  <img src=".github/assets/cli-menu.png" alt="agent-onboard cross-platform terminal menu preview" width="720"><br>
+  <sub><b>Cross-Platform CLI Menu</b> (Windows / macOS / Linux · rootless one-liner)</sub>
+</p>
 
 ---
 
@@ -87,15 +84,15 @@ On Windows, portable **Git for Windows / Git Bash** (`git`), **PowerShell 7** (`
 
 - **Clean user-space runtime management**: Managed runtimes install strictly under user directories (`%LOCALAPPDATA%\agent-onboard` on Windows, `~/Library/Application Support/agent-onboard` on macOS, `~/.config/agent-onboard` on Linux) and touch user-level `PATH` only (via removable `# >>> agent-onboard >>>` shell fences on Unix). Compatible existing Node.js is reused automatically, and external CLIs are never silently hijacked. Handles common platform blockers out of the box: injects `CLAUDE_CODE_GIT_BASH_PATH` **strictly in child-process memory** on Windows Claude Code launch (never hardcoded in `settings.json`), recovers automatically from dead Windows WinINET system proxies after closing a VPN, resumes interrupted downloads, and cleans temporary caches after installation.
 - **`<10ms` lossless switching between Official OAuth & API Keys**: Switching to Official sign-in snapshots your active API key into the `profiles/` local vault inside that user directory (mode `0600` on macOS/Linux) for instant round-trip switching without re-logging in or re-entering keys. Includes a 3.5s pre-login reachability/geo-block check, read-only registry/env conflict alerts, and non-destructive "set-if-absent" presets (preserving hooks/plugins and rescuing malformed files to `.corrupt`).
-- **Offline verbatim save vs. 7-check in-memory protocol audit**: Saving (`configure` / GUI Save) is **100% offline verbatim** with atomic multi-file commits and zero HTTP requests. Active probing (`verify` / `⚡ Test`) and the GUI **7-check protocol audit** run **purely in memory** with zero disk writes — testing cold DNS/TCP/TLS handshake, 5x concurrency throttling, silent prompt injection / input token inflation, System + native Tool Call, Vision PNG input, genuine vs. buffered SSE streaming, and true TTFT + live **Pelican-on-a-Bicycle SVG** generation in a zero-script isolated canvas (with one-click redacted report copy).
+- **Offline verbatim save vs. 10-check in-memory protocol audit**: Saving (`configure` / GUI Save) is **100% offline verbatim** with atomic multi-file commits and zero HTTP requests. Active probing (`verify` / `⚡ Test`) and the GUI **10-check protocol audit** run **purely in memory** with live per-check progress — testing cold DNS/TCP/TLS handshake, 5x concurrency throttling, silent prompt injection / input token attribution, echoed response model, System + native Tool Call, Vision PNG input, genuine vs. buffered SSE streaming, true TTFT / speed & thinking billing, a classic candy logic anti-downgrade puzzle, and live **Animated Pelican-on-a-Bicycle SVG** generation in a zero-script isolated canvas (with reasoning-effort selection and one-click redacted report copy).
 - **Verify-first security & single-item uninstall**: Enforces SHA-256 / SHA-512 / Apple `codesign` verification, strict SemVer 2.0.0 anti-downgrade, and anti-HTTPS-downgrade redirects, while automatically masking secrets in logs and `doctor --json`. Uninstalls verify the exact binary path and impact of a single target — including `agent-onboard uninstall --target self` to remove only `agent-onboard`.
 
 <details>
-<summary>Preview the 7-check protocol audit &amp; Pelican SVG sandbox UI</summary>
+<summary>Preview the 10-check protocol audit &amp; Pelican SVG sandbox UI</summary>
 
 <p align="center">
-  <img src=".github/assets/gui-audit.png" alt="agent-onboard 7-check protocol audit and Pelican SVG sandbox preview" width="720"><br>
-  <sub>7-check protocol audit UI (left Pelican SVG is an illustrative demo; live runs render real model output)</sub>
+  <img src=".github/assets/gui-audit.png" alt="agent-onboard 10-check protocol audit and Pelican SVG sandbox preview" width="720"><br>
+  <sub>10-check protocol audit UI (left Pelican SVG is generated live by the target model in a zero-script sandbox)</sub>
 </p>
 
 </details>

@@ -8,6 +8,7 @@
 *供应商*.txt
 *.secret*
 AUDIT_*.md
+AUDIT-*.md
 /scripts/bench/payload/
 /scripts/bench/runs/
 .dev.vars

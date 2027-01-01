@@ -108,14 +108,14 @@
                 <div class="muted-xs" id="oauthDesc"></div>
                 <div class="oauth-note is-ok" id="oauthActiveNote" hidden data-i18n="auth.oauthActiveNote">✓ 已使用官方账号登录</div>
                 <div class="oauth-note" id="oauthConflictNote" hidden></div>
+                <label class="dev-code-chk" id="deviceAuthWrap" title="启用设备码登录 (--device-auth)，需先在 ChatGPT 账号安全设置中开启设备码登录开关" data-i18n-title="auth.deviceAuthTitle" hidden>
+                  <input class="input" type="checkbox" id="chkDeviceAuth">
+                  <span data-i18n="auth.deviceAuthLabel">设备码</span>
+                </label>
               </div>
               <div class="auth-footer">
                 <button type="button" class="adv-ghost-btn" id="btnOAuthAdvOptions"><span data-i18n="cfg.advBtn">高级选项</span><span class="adv-custom-tag" id="oauthAdvCustomTag" hidden></span></button>
                 <div class="auth-actions">
-                  <label class="dev-code-chk" id="deviceAuthWrap" title="启用设备码登录 (--device-auth)，需先在 ChatGPT 账号安全设置中开启设备码登录开关" data-i18n-title="auth.deviceAuthTitle" hidden>
-                    <input class="input" type="checkbox" id="chkDeviceAuth">
-                    <span data-i18n="auth.deviceAuthLabel">设备码</span>
-                  </label>
                   <button type="button" class="btn" data-size="sm" id="btnUseOAuth" hidden data-i18n="auth.useOAuthBtn">启用官方账号</button>
                   <button type="button" class="btn" data-size="sm" id="btnOfficialLogin" data-i18n="auth.loginBtn">官方账号登录</button>
                 </div>
