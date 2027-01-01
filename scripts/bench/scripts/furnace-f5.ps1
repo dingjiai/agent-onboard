@@ -204,11 +204,13 @@ Set-Content -LiteralPath '$stdResult' -Value (`$log -join "`n") -Encoding ASCII
             $p = [System.Diagnostics.Process]::Start($psi)
             $sawDownload = $false
             try {
-                $deadline = (Get-Date).AddSeconds(25)
+                # cache\ is empty until download begins (state/lock/logs live outside cache\);
+                # do not filter Length > 0 because Windows NTFS FindFirstFile may report 0 on open .part files.
+                $deadline = (Get-Date).AddSeconds(60)
                 while ((-not $p.HasExited) -and ((Get-Date) -lt $deadline)) {
-                    if ((Test-Path -LiteralPath $cacheDir) -and (@(Get-ChildItem -LiteralPath $cacheDir -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 0 }).Count -gt 0)) {
+                    if ((Test-Path -LiteralPath $cacheDir) -and (@(Get-ChildItem -LiteralPath $cacheDir -Recurse -File -ErrorAction SilentlyContinue).Count -gt 0)) {
                         $sawDownload = $true
-                        Start-Sleep -Milliseconds 1000
+                        Start-Sleep -Milliseconds 1500
                         break
                     }
                     Start-Sleep -Milliseconds 250
@@ -219,7 +221,14 @@ Set-Content -LiteralPath '$stdResult' -Value (`$log -join "`n") -Encoding ASCII
                     $exited = $p.WaitForExit(5000)
                     $killed = ($killCode -eq 0) -and $exited -and $p.HasExited
                 }
-            } finally { $p.Dispose() }
+            } finally {
+                # Always reap any still-running child tree so a missed window never leaks the instance lock.
+                if (-not $p.HasExited) {
+                    & taskkill.exe /F /T /PID $p.Id 2>&1 | Out-Null
+                    $p.WaitForExit(5000) | Out-Null
+                }
+                $p.Dispose()
+            }
         } finally {
             try {
                 if (-not $throttle.Process.HasExited) { $throttle.Process.Kill(); $throttle.Process.WaitForExit(3000) | Out-Null }
