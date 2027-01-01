@@ -812,18 +812,16 @@ func tryDownloadParallelRanges(ctx context.Context, client *http.Client, opts Op
 	}
 	close(jobs)
 
-	var totalDone atomic.Int64
+	var totalDone int64
 	var progMu sync.Mutex
 	reportDelta := func(delta int64) {
-		if delta <= 0 {
+		if delta <= 0 || opts.Progress == nil {
 			return
 		}
-		cur := totalDone.Add(delta)
-		if opts.Progress != nil {
-			progMu.Lock()
-			opts.Progress(cur, total)
-			progMu.Unlock()
-		}
+		progMu.Lock()
+		totalDone += delta
+		opts.Progress(totalDone, total)
+		progMu.Unlock()
 	}
 
 	var firstErr error
